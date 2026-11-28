@@ -356,6 +356,10 @@ def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         KeyboardButton(text=t("menu_admin_manage_admins", lang)),
     )
     builder.row(
+        KeyboardButton(text=t("menu_announcement", lang)),
+        KeyboardButton(text=t("menu_homework", lang)),
+    )
+    builder.row(
         KeyboardButton(text=t("menu_admin_courses", lang)),
     )
     builder.row(
@@ -377,6 +381,10 @@ def teacher_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     )
     builder.row(
         KeyboardButton(text=t("menu_teacher_payments", lang)),
+        KeyboardButton(text=t("menu_announcement", lang)),
+    )
+    builder.row(
+        KeyboardButton(text=t("menu_homework", lang)),
     )
     builder.row(
         KeyboardButton(text=t("menu_profile", lang)),

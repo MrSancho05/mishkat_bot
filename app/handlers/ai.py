@@ -110,6 +110,28 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
     except Exception:
         logger.debug("typing action failed", exc_info=True)
 
+    # Live "AI thinking" bubble: 🧠 -> 🔍 -> ⚙️, replaced by the answer at the end.
+    bubble: Message | None = None
+    bubble_text = ai.tr("think_1", lang)
+    try:
+        bubble = await message.answer(bubble_text, parse_mode=None)
+    except Exception:
+        logger.debug("could not send thinking bubble", exc_info=True)
+
+    async def _progress(stage_text: str) -> None:
+        nonlocal bubble_text
+        if bubble is None or stage_text == bubble_text:
+            return
+        bubble_text = stage_text
+        try:
+            await bubble.edit_text(stage_text, parse_mode=None)
+        except Exception:
+            logger.debug("thinking bubble edit failed", exc_info=True)
+        try:
+            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+        except Exception:
+            logger.debug("typing action failed", exc_info=True)
+
     logger.info(
         "[AI] -> Gemini user=%s role=%s kind=%s chars=%d audio_bytes=%d",
         user_id,
@@ -126,16 +148,55 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         text=text,
         audio=audio,
         bot=message.bot,
+        progress=_progress,
     )
     logger.info(
-        "[AI] <- reply user=%s chars=%d drafts=%s",
+        "[AI] <- reply user=%s chars=%d drafts=%s contacts=%d cards=%d",
         user_id,
         len(reply.text or ""),
         [d["action"] for d in reply.drafts],
+        len(reply.contacts),
+        len(reply.info_cards),
     )
+    answered_in_bubble = False
     if reply.text:
         # Model text is plain text: escape it for the bot's HTML parse mode.
-        await message.answer(html.escape(reply.text), disable_web_page_preview=True)
+        safe_text = html.escape(reply.text)
+        if bubble is not None:
+            try:
+                await bubble.edit_text(safe_text, disable_web_page_preview=True)
+                answered_in_bubble = True
+            except Exception:
+                logger.debug("could not turn bubble into the answer", exc_info=True)
+        if not answered_in_bubble:
+            await message.answer(safe_text, disable_web_page_preview=True)
+            answered_in_bubble = True
+    if bubble is not None and not answered_in_bubble:
+        try:
+            await bubble.delete()
+        except Exception:
+            logger.debug("could not delete thinking bubble", exc_info=True)
+    if reply.menu_lang:
+        # Instant Latin <-> Cyrillic switch: re-send the role menu in the new script.
+        from app.handlers.start import build_main_menu
+
+        await message.answer(
+            ai.tr("lang_switched", reply.menu_lang),
+            reply_markup=build_main_menu(role, reply.menu_lang),
+        )
+    for card in reply.info_cards:
+        await message.answer(card, disable_web_page_preview=True)
+    for contact in reply.contacts:
+        # Native contact card: Telegram shows a green 📞 Call button (1 tap).
+        try:
+            await message.answer_contact(
+                phone_number=contact["phone_number"],
+                first_name=contact["first_name"] or "Mishkat",
+                last_name=contact.get("last_name") or None,
+            )
+        except Exception:
+            logger.exception("Could not send contact card %s", contact.get("phone_number"))
+            await message.answer(f"📞 {html.escape(contact['phone_number'])}")
     for draft in reply.drafts:
         await message.answer(
             ai.render_draft_card(draft["action"], draft["payload"], reply.lang),

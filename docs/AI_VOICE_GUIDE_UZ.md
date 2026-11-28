@@ -17,7 +17,7 @@ har qanday o‘zgarishni **avval qoralama karta** ko‘rinishida ko‘rsatadi.
 | 🗣 Ovozli xabar | 15 MB gacha. Aniq va sekinroq gapiring; guruh va talaba ismini to‘liq ayting. |
 | 🔗 Bir nechta amal | Bitta xabarda bir nechta buyruq berish mumkin — har biri uchun alohida karta chiqadi (masalan: yo‘qlama + qarz + mavzu). |
 | 🚫 Mavzudan tashqari | Ob-havo, hazil, dasturlash, yangiliklar kabi savollarga bot javob bermaydi: *«⚠️ Men faqat Mishkat o'quv markazi … savollarga javob beraman.»* |
-| ⏳ «AI band» | Ikkala model ham band bo‘lsa chiqadi — biroz kutib qayta yozing. Bot menyusi har doim ishlaydi. |
+| 🧠 Kutish | Javob tayyorlanayotganda «🧠 Tahlil qilyapman… → 🔍 Ma’lumotlarni tekshiryapman… → ⚙️ Tayyorlayapman…» yozuvi ko‘rinadi. Server band bo‘lsa, bot o‘zi biroz kutib qayta urinadi. |
 | 📅 Sanalar | «bugun», «kecha», «ertaga», «25.11», «25.11.2026». Yo‘qlama uchun **kelajak sanasi qabul qilinmaydi**. |
 | ✍️ Yozuv | Lotin yoki kirill alifbosida yozing — javob shu alifboda keladi. |
 
@@ -103,7 +103,33 @@ To‘lov tasdiqlanganda jadval yashil bo‘ladi, qarz olib tashlanadi; bekor qil
 - «#15 lid bilan bog‘lanildi deb belgila»
 - «#16 lidni o‘chir, spam ekan»
 
-### 2.10. Bir xabarda bir nechta amal
+### 2.10. 📞 Telefon qilish va 👤 to‘liq ma’lumot
+- Qo‘ng‘iroq: «**Ali Valiyevga telefon qil**», «**Sardorning otasiga qo‘ng‘iroq qil**», «Ali ning onasiga telefon»
+  → bot Telegram kontakt kartasini yuboradi, ustidagi yashil **📞 Call** tugmasi bilan bir bosishda qo‘ng‘iroq qilasiz (raqam telefoningizda saqlanmagan bo‘lsa ham).
+- Ma’lumot: «**Ali Valiyevning umumiy ma’lumotlarini ber**», «Sardor haqida ma’lumot»
+  → guruh, holat, qarz, to‘lanmagan sikllar va bosiladigan raqamlar (+998…) hamda Telegram profil havolalari (talaba, ota, ona).
+
+### 2.11. 📢 E’lonlar va 🎉 bayram (dars qoldirish)
+- Oddiy e’lon: «**Frontend_1 guruhiga e’lon ber: ertaga noutbuk bilan kelinglar**», «Barcha guruhlarga e’lon: …» (faqat admin)
+- Bayram: «**8-dekabr Konstitutsiya kuni munosabati bilan Frontend_1 da dars qoldiriladi**»
+  → o‘sha kun jadvalda «Bayram» deb belgilanadi (hisoblanmaydi, to‘lov olinmaydi), sikl oxiriga bitta qo‘shimcha dars qo‘shiladi va guruh chati, ustoz, talabalar va ota-onalarga yangi sana bilan xabar boradi.
+- Menyu orqali: **📢 E’lon berish** → guruh → «📢 Oddiy e’lon» yoki «🎉 Bayram / Dars qoldirish» → (sana) → matn → ✅ Tasdiqlash.
+
+### 2.12. 📝 Mavzu va 📚 Uyga vazifa (alohida xabarlar)
+- «Frontend_1 bugungi mavzu: Loops» → «📝 Mavzu:» xabari
+- «Frontend_1 ga uyga vazifa: 12–15-mashqlar» → «📚 Uyga vazifa:» xabari
+- Ikkalasi birga: «Mavzu Loops, uyga vazifa 12-mashq» → ikkita alohida karta va ikkita alohida xabar.
+- Menyu: **📚 Uyga vazifa** tugmasi (mavzu — oldingidek 📝 menyusidan).
+
+### 2.13. 🔔 Shaxsiy qarz eslatmasi
+- «**Ali Valiyev va Sardor Aliyevga qarz eslatmasi yubor**», «Frontend_1 dagi barcha qarzdorlarga eslatma yubor»
+  → faqat o‘sha talabalar va ularning ota-onalariga shaxsiy xabar (guruh chatiga emas). Javobda nechta odamga yetkazilgani aytiladi.
+
+### 2.14. 👑 Adminlar va 🌐 til
+- «Yangi admin uchun taklif havolasi», «Adminlar ro‘yxati», «Jasurni adminlikdan olib tashla»
+- «Kirillchaga o‘t» / «Lotinchaga o‘t» → menyu darhol tanlangan yozuvda qayta chiqadi.
+
+### 2.15. Bir xabarda bir nechta amal
 - «Frontend_1 da bugun hamma keldi faqat Ali kelmadi, keyin Aliga avvalgi 2 oylik 900 ming qarz qo‘shib qo‘y»
 - «Ali Valiyevning Noyabr to‘lovini tasdiqla va Frontend_1 dars mavzusini Loops deb saqla»
 
@@ -123,6 +149,11 @@ Ustoz uchun ruxsat etilgan buyruqlar:
 - To‘lov: «Ali Valiyevning to‘lovini tasdiqla», «Ali ning Noyabr to‘lovini bekor qil»
 - Mavzu: «Bugungi mavzu: Loops, reja: amaliy mashq», «25.11 mavzusini o‘chir»
 - Talabalar: «Ali ning telefonini o‘zgartir», «Ali uchun ulash havolasi», «Ali ni zaxiraga o‘tkaz», «Ali ni Frontend_2 ga o‘tkaz» (ikkala guruh ham sizniki bo‘lishi kerak), «Guruh uchun taklif havolasi»
+- Qo‘ng‘iroq va ma’lumot: «Ali ga telefon qil», «Ali ning otasiga qo‘ng‘iroq», «Ali haqida to‘liq ma’lumot»
+- E’lon va bayram (faqat o‘z guruhlaringiz): «Guruhimga e’lon: ertaga test», «8-dekabr bayram, dars bo‘lmaydi»
+- Uyga vazifa: «Uyga vazifa: 12-mashq»
+- Qarz eslatmasi: «Ali ga qarz eslatmasi yubor», «Guruhimdagi barcha qarzdorlarga eslatma»
+- Til: «Kirillchaga o‘t»
 
 ---
 

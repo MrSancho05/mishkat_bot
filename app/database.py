@@ -281,6 +281,19 @@ async def init_db() -> None:
             );
             """
         )
+        # 📚 Uyga vazifa (homework) log — sent separately from the lesson topic.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS homework (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_name TEXT NOT NULL,
+                lesson_date TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL,
+                created_by INTEGER,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
         # One-time teacher reminder for "Kelishilgan vaqtda" groups (day before).
         await db.execute(
             """
@@ -756,6 +769,9 @@ AUDIT_LEGACY_DEBT = "📜 Avvalgi qarz"
 AUDIT_ATTENDANCE_CLEARED = "🧹 Yo'qlama tozalandi"
 AUDIT_LEAD_DELETED = "🗑 Lid o'chirildi"
 AUDIT_TOPIC_DELETED = "🗑 Dars mavzusi o'chirildi"
+AUDIT_HOLIDAY = "🎉 Bayram / dars qoldirildi"
+AUDIT_ANNOUNCEMENT = "📢 E'lon yuborildi"
+AUDIT_DEBT_NOTICE = "🔔 Qarz eslatmasi yuborildi"
 
 
 async def resolve_audit_actor(
@@ -2508,6 +2524,19 @@ async def claim_ai_draft(draft_id: str, chat_id: int, new_status: str) -> tuple[
         if cursor.rowcount == 0:
             return "done", draft
         return "ok", draft
+
+
+async def save_homework(
+    group_name: str, lesson_date: str, text: str, created_by: Optional[int] = None
+) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "INSERT INTO homework (group_name, lesson_date, text, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?);",
+            (group_name.strip(), lesson_date.strip(), text.strip(), created_by, now_tashkent().isoformat()),
+        )
+        await db.commit()
+        return int(cursor.lastrowid)
 
 
 async def save_callback_token(token: str, data: str) -> None:

@@ -53,6 +53,8 @@ _MAIN_MENU_KEYS = (
     "btn_change_lang",
     "menu_admin_courses",
     "btn_role_switch",
+    "menu_announcement",
+    "menu_homework",
     "menu_guest_courses",
     "menu_guest_enroll",
     "menu_guest_contact",

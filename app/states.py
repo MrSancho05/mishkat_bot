@@ -190,3 +190,11 @@ class CourseManageStates(StatesGroup):
     entering_price = State()
     entering_duration = State()
     editing_price = State()
+
+
+class AnnouncementStates(StatesGroup):
+    choosing_group = State()
+    choosing_mode = State()
+    entering_date = State()
+    entering_text = State()
+    confirming = State()
