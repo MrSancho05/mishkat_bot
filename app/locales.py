@@ -774,6 +774,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_grp_edit_count": "🔢 Oylik darslar sonini o‘zgartirish",
         "btn_grp_edit_chat": "💬 Guruh chat ID ni o‘zgartirish",
         "btn_grp_edit_start": "📅 Boshlanish sanasini o‘zgartirish",
+        "menu_announcement": "📢 E'lon berish",
+        "menu_homework": "📚 Uyga vazifa",
         "btn_grp_edit_daily": "🔁 Kunlik darslar sonini o‘zgartirish",
         "teacher_unchanged": "ℹ️ Ustoz o‘zgarmadi (avvalgi ustoz saqlab qolindi).",
         # Lessons per day / agreed time
@@ -2225,6 +2227,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_grp_edit_count": "🔢 Ойлик дарслар сонини ўзгартириш",
         "btn_grp_edit_chat": "💬 Гуруҳ чат ID ни ўзгартириш",
         "btn_grp_edit_start": "📅 Бошланиш санасини ўзгартириш",
+        "menu_announcement": "📢 Эълон бериш",
+        "menu_homework": "📚 Уйга вазифа",
         "btn_grp_edit_daily": "🔁 Кунлик дарслар сонини ўзгартириш",
         "teacher_unchanged": "ℹ️ Устоз ўзгармади (аввалги устоз сақлаб қолинди).",
         # Lessons per day / agreed time

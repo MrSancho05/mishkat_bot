@@ -6038,8 +6038,12 @@ class SheetsManager:
         year: Optional[int] = None,
         session: Optional[int] = None,
         muted: bool = False,
+        mark_text: Optional[str] = None,
     ) -> dict[str, Any]:
         """
+        `mark_text` (muted mode) is written into every student cell — default
+        "Qoldirildi"; holidays use "Bayram". The lesson is never counted in
+        Otilgan_Dars_Hisoblagich and no extra debt is charged.
         Cancels one lesson column of the active cycle and appends ONE replacement
         lesson column (next slot after the cycle's last lesson, following
         Dars_Kunlari / Kunlik_Dars_Soni) right before To'lov, so the cycle keeps
@@ -6150,7 +6154,7 @@ class SheetsManager:
                     value_updates.append(
                         {
                             "range": f"{_col_letter(cancel_col_idx)}{s_row['row_idx'] + 1}",
-                            "values": [[CANCELLED_LESSON_TEXT]],
+                            "values": [[mark_text or CANCELLED_LESSON_TEXT]],
                         }
                     )
             self._execute_with_retry(

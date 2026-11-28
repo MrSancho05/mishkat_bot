@@ -121,8 +121,8 @@ _LOCAL_SCHED_TEXTS: dict[str, dict[str, str]] = {
         "sched_detail_error": "❌ Ma'lumotni yuklab bo'lmadi. Keyinroq qayta urinib ko'ring.",
         "label_group": "📚 Guruh:",
         "label_date": "📅 Sana:",
-        "label_topic": "📖 Mavzu:",
-        "label_plan": "📝 Dars mazmuni / Uyga vazifa:",
+        "label_topic": "📝 Mavzu:",
+        "label_plan": "📋 Dars rejasi:",
     },
     "cyrl": {
         "no_groups": "ℹ️ Сизга бириктирилган гуруҳлар топилмади.",
@@ -186,8 +186,8 @@ _LOCAL_SCHED_TEXTS: dict[str, dict[str, str]] = {
         "sched_detail_error": "❌ Маълумотни юклаб бўлмади. Кейинроқ қайта уриниб кўринг.",
         "label_group": "📚 Гуруҳ:",
         "label_date": "📅 Сана:",
-        "label_topic": "📖 Мавзу:",
-        "label_plan": "📝 Дарс мазмуни / Уйга вазифа:",
+        "label_topic": "📝 Мавзу:",
+        "label_plan": "📋 Дарс режаси:",
     },
 }
 
