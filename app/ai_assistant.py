@@ -229,9 +229,37 @@ TEXTS: dict[str, dict[str, str]] = {
 }
 
 
+# Internal failure codes -> human text. Raw codes / exception messages are
+# never shown to users ("Zero raw English errors").
+FAIL_REASONS: dict[str, tuple[str, str]] = {
+    "future_date": ("kelajakdagi sana uchun yo‘qlama qilib bo‘lmaydi", "келажакдаги сана учун йўқлама қилиб бўлмайди"),
+    "student_not_found": ("talaba topilmadi", "талаба топилмади"),
+    "transfer_failed": ("talabani ko‘chirib bo‘lmadi", "талабани кўчириб бўлмади"),
+    "group_not_found": ("guruh topilmadi", "гуруҳ топилмади"),
+    "topic_not_found": ("bu sana uchun mavzu topilmadi", "бу сана учун мавзу топилмади"),
+    "legacy_debt_not_found": ("eski qarz yozuvi topilmadi", "эски қарз ёзуви топилмади"),
+    "already_paid": ("bu sikl allaqachon to‘langan", "бу цикл аллақачон тўланган"),
+    "not_paid_yet": ("bu sikl hali to‘lanmagan", "бу цикл ҳали тўланмаган"),
+    "cycle_not_found": ("sikl topilmadi", "цикл топилмади"),
+    "no_permission": ("bu amal uchun ruxsat yo‘q", "бу амал учун рухсат йўқ"),
+    "sheets_failed": ("Google Sheets bilan aloqa uzildi, birozdan so‘ng qayta urinib ko‘ring", "Google Sheets билан алоқа узилди, бироздан сўнг қайта уриниб кўринг"),
+    "date_not_in_cycle": ("bu sana joriy sikl jadvalida yo‘q", "бу сана жорий цикл жадвалида йўқ"),
+    "needs_extra": ("bu sana joriy sikl jadvalida yo‘q", "бу сана жорий цикл жадвалида йўқ"),
+    "failed": ("sanani jadvalga qo‘shib bo‘lmadi", "санани жадвалга қўшиб бўлмади"),
+    "internal": ("texnik nosozlik, birozdan so‘ng qayta urinib ko‘ring", "техник носозлик, бироздан сўнг қайта уриниб кўринг"),
+}
+
+
+def friendly_reason(code: Any, lang: str) -> str:
+    pair = FAIL_REASONS.get(str(code or "").strip()) or FAIL_REASONS["internal"]
+    return pair[1] if lang == "cyrl" else pair[0]
+
+
 def tr(key: str, lang: str, **kwargs: Any) -> str:
     table = TEXTS.get(lang) or TEXTS["latn"]
     template = table.get(key) or TEXTS["latn"].get(key, key)
+    if key == "exec_failed" and "reason" in kwargs:
+        kwargs = {**kwargs, "reason": friendly_reason(html.unescape(str(kwargs["reason"])), lang)}
     return template.format(**kwargs) if kwargs else template
 
 
@@ -401,8 +429,27 @@ class ToolContext:
         return self._students
 
 
+# Uzbek / Russian Cyrillic -> Uzbek Latin, so "Кидс 2" == "Kids 2" and
+# "Алиев" == "Aliyev"-ish (the fuzzy matcher absorbs the remaining 1-letter gaps).
+_CYR_TO_LAT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo",
+    "ж": "j", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "x", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "'",
+    "ы": "i", "ь": "", "э": "e", "ю": "yu", "я": "ya", "ў": "o'", "қ": "q",
+    "ғ": "g'", "ҳ": "h",
+}
+_CYR_TABLE = str.maketrans(_CYR_TO_LAT)
+
+
+def translit_to_latin(text: Any) -> str:
+    """Lower-cased Uzbek Latin form of `text` (Cyrillic letters transliterated)."""
+    return str(text or "").casefold().translate(_CYR_TABLE)
+
+
 def _norm(text: Any) -> str:
-    return " ".join(str(text or "").replace("’", "'").replace("‘", "'").split()).casefold()
+    cleaned = str(text or "").replace("’", "'").replace("‘", "'").replace("ʻ", "'").replace("ʼ", "'")
+    return " ".join(translit_to_latin(cleaned).split())
 
 
 async def _match_group(ctx: ToolContext, query: str) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
@@ -1259,11 +1306,23 @@ async def tool_prepare_attendance(
         entries = [
             e for e in cat.get("past_lessons") or [] if e.get("full_date") == lesson_day.isoformat()
         ]
+    date_status = "present"
     if not entries:
-        return {
-            "error": "not_a_lesson_date_of_active_cycle",
-            "recent_lesson_dates": [e.get("full_date_dmy") for e in (cat.get("past_lessons") or [])[:8]],
-        }
+        info = await asyncio.to_thread(sheets.classify_lesson_date, name, lesson_day)
+        date_status = str(info.get("status") or "")
+        if date_status == "present":
+            # Column exists (e.g. an old numeric header) -> save works directly.
+            entries = [{"session": None, "is_marked": False, "is_cancelled": False}]
+        elif date_status in {"after_end", "inside", "before_start", "no_cycle"} and (
+            today - lesson_day
+        ).days <= 31:
+            # Confirming the card opens the next cycle / adds an extra lesson.
+            entries = [{"session": None, "is_marked": False, "is_cancelled": False}]
+        else:
+            return {
+                "error": "not_a_lesson_date_of_active_cycle",
+                "recent_lesson_dates": [e.get("full_date_dmy") for e in (cat.get("past_lessons") or [])[:8]],
+            }
     with_session = [e for e in entries if e.get("session")]
     chosen = entries[0]
     if len(with_session) > 1:
@@ -1289,6 +1348,7 @@ async def tool_prepare_attendance(
         "date_dmy": lesson_day.strftime("%d.%m.%Y"),
         "session": int(chosen.get("session") or 0) or None,
         "already_marked": bool(chosen.get("is_marked")),
+        "date_status": date_status,
         "marks": marks,
         "names": {str(s["Talaba_ID"]): str(s.get("F.I.O.") or "") for s in roster},
     }
@@ -2192,7 +2252,7 @@ async def dispatch_tool(ctx: ToolContext, name: str, args: dict[str, Any]) -> di
         return await spec[3](ctx, **clean_args)
     except Exception as exc:
         logger.exception("AI tool %s failed", name)
-        return {"error": "tool_failed", "detail": str(exc)[:200]}
+        return {"error": "tool_failed", "detail": type(exc).__name__}
 
 
 # ----------------------------------------------------------------------
@@ -2595,13 +2655,26 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         ]
         if payload.get("already_marked"):
             lines.append("♻️ Avval belgilangan — qayta yangilanadi" if not cy else "♻️ Аввал белгиланган — қайта янгиланади")
+        date_status = str(payload.get("date_status") or "present")
+        if date_status in {"after_end", "no_cycle"}:
+            lines.append(
+                "🔄 Joriy sikl tugagan — tasdiqlansa yangi sikl ochiladi"
+                if not cy
+                else "🔄 Жорий цикл тугаган — тасдиқланса янги цикл очилади"
+            )
+        elif date_status in {"inside", "before_start"}:
+            lines.append(
+                "➕ Jadvalda yo‘q sana — qo‘shimcha dars sifatida qo‘shiladi"
+                if not cy
+                else "➕ Жадвалда йўқ сана — қўшимча дарс сифатида қўшилади"
+            )
         lines.append("")
         for sid, mark in payload["marks"].items():
             name = esc(str(payload["names"].get(sid) or sid))
             if mark == "✅":
-                lines.append(f"🟢 {name} — {'Қатнашди' if cy else 'Qatnashdi'}")
+                lines.append(f"🟢 {name} — {'Келган' if cy else 'Kelgan'}")
             else:
-                lines.append(f"🔴 {name} — {'Келмади' if cy else 'Kelmadi'}")
+                lines.append(f"🔴 {name} — {'Келмаган' if cy else 'Kelmagan'}")
     elif action == "group_create":
         lines += [
             f"{tr('lbl_group', lang)}: <b>{esc(payload['group'])}</b>",
@@ -2878,6 +2951,16 @@ async def _execute_draft_inner(
         lesson_day = date.fromisoformat(str(payload["date"]))
         if lesson_day > today_tashkent():
             return tr("exec_failed", lang, reason="future_date")
+        from app.handlers.attendance import ensure_lesson_date_ready
+
+        marks = {str(k): str(v) for k, v in payload["marks"].items()}
+        if payload.get("date_status") in {"after_end", "inside", "before_start", "no_cycle"}:
+            # The confirmed card said the date is opened (next cycle / extra lesson).
+            ready = await ensure_lesson_date_ready(
+                bot, actor_id, group_name, lesson_day, payload.get("session"), allow_extra=True
+            )
+            if ready["status"] not in {"ok", "rolled_over", "extra_added"}:
+                return tr("exec_failed", lang, reason=ready["status"])
         result = await submit_attendance(
             bot,
             actor_id,
@@ -2885,9 +2968,11 @@ async def _execute_draft_inner(
             lang,
             group_name,
             lesson_day,
-            {str(k): str(v) for k, v in payload["marks"].items()},
+            marks,
             session=payload.get("session"),
         )
+        if not result.get("ok", True):
+            return tr("exec_failed", lang, reason=str(result.get("reason") or "failed"))
         return str(result.get("text") or "")
 
     if action == "to_zaxira":

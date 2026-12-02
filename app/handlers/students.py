@@ -1424,7 +1424,7 @@ async def _show_reserve_students_panel(
 
 
 @router.message(
-    F.text.in_({t("menu_admin_students", "latn"), t("menu_admin_students", "cyrl")})
+    F.text.in_(button_texts("menu_admin_students"))
 )
 async def admin_students_menu(message: Message, state: FSMContext) -> None:
     if not message.from_user:

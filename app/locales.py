@@ -205,7 +205,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_lang_latn": "🇺🇿 O'zbekcha",
         "btn_lang_cyrl": "🇺🇿 Ўзбекча",
         "lang_saved": "✅ Til muvaffaqiyatli tanlandi: O'zbekcha (Lotin).",
-        "btn_change_lang": "🌐 Tilni o'zgartirish",
+        "btn_change_lang": "🌐 Til",
         "self_marker": "(siz)",
 
         # FSM Lock Middleware
@@ -863,6 +863,38 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
+        "menu_more": "➕ Boshqa",
+        "btn_home": "🏠 Asosiy menyu",
+        "menu_teacher_salary": "💰 Oylik / Darslarim",
+        "menu_admin_money": "💳 To‘lovlar & Qarzdorlar",
+        "menu_admin_reports": "📊 Hisobotlar",
+        "menu_rahbar_today": "📊 Bugungi holat",
+        "menu_rahbar_cash": "💰 Kassa & Qarzdorlar",
+        "menu_rahbar_attendance": "📋 Yo‘qlama nazorati",
+        "menu_rahbar_manage": "🛠 Boshqaruv",
+        "role_switch_rahbar": "🧭 Rahbar",
+        "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
+        "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash yoki qarzdorlar ro‘yxati:",
+        "home_menu_title": "🏠 Asosiy menyu",
+        "rahbar_menu_title": "🧭 <b>Rahbar paneli</b>\nBir qarashda: bugungi holat, kassa va yo‘qlama nazorati.",
+        "manage_menu_title": "🛠 <b>Boshqaruv</b> — to‘liq admin menyusi.",
+        "report_loading": "⏳ Hisobot tayyorlanmoqda...",
+        "report_today_title": "📊 <b>Bugungi holat — {date}</b>",
+        "report_groups_line": "📚 Guruhlar: <b>{total}</b> | bugun darsi bor: <b>{today}</b>",
+        "report_att_line": "📋 Yo‘qlama: ✅ <b>{done}</b> ta qilingan, ⏳ <b>{pending}</b> ta kutilmoqda",
+        "report_pending_groups": "⏳ Kutilayotgan guruhlar: {groups}",
+        "report_students_line": "👥 Faol talabalar: <b>{active}</b> | ⏸ Zaxirada: <b>{reserve}</b>",
+        "report_cash_today": "💵 Bugun tasdiqlangan to‘lovlar: <b>{count}</b> ta — <b>{amount}</b> so‘m",
+        "report_cash_month": "💰 {month} oyi kassasi: <b>{count}</b> ta to‘lov — <b>{amount}</b> so‘m",
+        "report_att_control_title": "📋 <b>Yo‘qlama nazorati — {date}</b>",
+        "report_att_control_empty": "ℹ️ Bugun darsi bor guruh yo‘q.",
+        "report_att_row_done": "✅ {group} — {teacher}",
+        "report_att_row_pending": "⏳ {group} — {teacher} (hali belgilanmagan)",
+        "teacher_lessons_title": "💰 <b>Oylik / Darslarim</b>",
+        "teacher_lessons_row": "📚 <b>{group}</b>: joriy siklda <b>{done}</b> / {total} dars o‘tildi",
+        "teacher_lessons_total": "🧮 Jami joriy sikllarda: <b>{done}</b> ta dars",
+        "teacher_lessons_note": "ℹ️ Oylik summasi administrator tomonidan hisoblanadi; bu yerda o‘tilgan darslaringiz soni ko‘rsatiladi.",
+        "teacher_lessons_empty": "ℹ️ Sizga biriktirilgan guruh topilmadi.",
         "role_switch_prompt": "🔄 <b>Rolni almashtirish</b>\n\nQaysi rol menyusiga o‘tasiz?",
         "role_switch_admin": "👑 Admin",
         "role_switch_teacher": "👨‍🏫 Ustoz",
@@ -997,16 +1029,16 @@ TEXTS: dict[str, dict[str, str]] = {
 
         # Admin menu buttons
         "menu_admin_groups": "📚 Guruhlar",
-        "menu_admin_students": "👥 Talabalar",
+        "menu_admin_students": "👥 Talabalar & Zaxira",
         "menu_admin_schedule": "📅 Dars jadvali",
         "menu_admin_cancel_lesson": "🚫 Darsni bekor qilish",
-        "menu_admin_attendance": "📋 Yo‘qlama qilish",
+        "menu_admin_attendance": "📋 Yo‘qlama",
         "menu_admin_payments": "💳 To‘lovlar",
         "menu_admin_debtors": "⚠️ Qarzdorlar",
 
         # Teacher menu buttons
         "menu_teacher_topic": "📝 Dars mavzusi",
-        "menu_teacher_groups": "👥 Guruhlarim",
+        "menu_teacher_groups": "📚 Mening guruhlarim",
         "menu_teacher_attendance": "📋 Yo‘qlama qilish",
         "menu_teacher_add_student": "➕ Talaba qo‘shish",
         "menu_teacher_schedule": "📅 Dars jadvali",
@@ -1324,7 +1356,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "attendance_mark_title": (
             "📋 <b>Yo‘qlama: {group}</b> ({date})\n"
-            "Har bir talaba holatini belgilang va «✅ Yakunlash» tugmasini bosing:"
+            "🟢 Kelgan / 🔴 Kelmagan — ismga bir bosish holatni almashtiradi.\n"
+            "Tayyor bo‘lgach «✅ Yakunlash»ni bosing:"
         ),
         "attendance_pending_5min": (
             "⏳ <b>{group}</b> guruhi yo‘qlamasi navbatga qo‘yildi.\n"
@@ -1332,10 +1365,28 @@ TEXTS: dict[str, dict[str, str]] = {
             "🟢 Qatnashdi: <b>{present_count}</b> | 🔴 Kelmadi: <b>{absent_count}</b>"
         ),
         "attendance_saved_instant": (
-            "✅ <b>{group}</b> guruhi ({date}) yo‘qlamasi darhol saqlandi "
-            "va barcha xabarnomalar yuborildi!\n\n"
-            "🟢 Qatnashdi: <b>{present_count}</b> | 🔴 Kelmadi: <b>{absent_count}</b>"
+            "✅ <b>Saqlandi!</b> {group} ({date}): "
+            "<b>{present_count}</b> ta keldi, <b>{absent_count}</b> ta kelmadi\n"
+            "📨 Talaba va ota-onalarga xabar yuborildi."
         ),
+        "att_date_not_in_cycle": (
+            "📅 <b>{date}</b> — «{group}» guruhining joriy siklida bunday dars sanasi yo‘q.\n\n"
+            "Bu qo‘shimcha (o‘rniga o‘tilgan) dars bo‘lsa, pastdagi tugma bilan "
+            "bir bosishda qo‘shing — keyin yo‘qlama ochiladi."
+        ),
+        "att_btn_add_extra": "➕ {date} qo‘shimcha dars sifatida qo‘shish",
+        "att_btn_extra_today": "➕ Bugun ({date}) qo‘shimcha dars",
+        "att_extra_added": "✅ <b>{date}</b> «{group}» guruhiga qo‘shimcha dars sifatida qo‘shildi.",
+        "att_cycle_rolled": "🔄 «{group}»: oldingi sikl yakunlandi, yangi sikl ochildi — <b>{cycle}</b>.",
+        "att_save_failed": (
+            "⚠️ Yo‘qlama hozir saqlanmadi (Google Sheets bilan aloqa uzildi). "
+            "Belgilar saqlab qolindi — «✅ Yakunlash»ni qayta bosing."
+        ),
+        "att_date_unavailable": (
+            "⚠️ «{group}» guruhi uchun {date} sanasini ochib bo‘lmadi. "
+            "Guruh jadvalini tekshiring yoki administratorga murojaat qiling."
+        ),
+        "error_friendly": "⚠️ Kechirasiz, amal bajarilmadi. Birozdan so‘ng qayta urinib ko‘ring.",
         "attendance_updated_instant": (
             "🔄 <b>{group}</b> guruhi ({date}) yo‘qlamasi qayta tekshirilib yangilandi!\n\n"
             "🟢 Qatnashdi: <b>{present_count}</b> | 🔴 Kelmadi: <b>{absent_count}</b>"
@@ -1658,7 +1709,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_lang_latn": "🇺🇿 O'zbekcha",
         "btn_lang_cyrl": "🇺🇿 Ўзбекча",
         "lang_saved": "✅ Тил муваффақиятли танланди: Ўзбекча (Кирилл).",
-        "btn_change_lang": "🌐 Тилни ўзгартириш",
+        "btn_change_lang": "🌐 Тил",
         "self_marker": "(сиз)",
 
         # FSM Lock Middleware
@@ -2316,6 +2367,38 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",
+        "menu_more": "➕ Бошқа",
+        "btn_home": "🏠 Асосий меню",
+        "menu_teacher_salary": "💰 Ойлик / Дарсларим",
+        "menu_admin_money": "💳 Тўловлар & Қарздорлар",
+        "menu_admin_reports": "📊 Ҳисоботлар",
+        "menu_rahbar_today": "📊 Бугунги ҳолат",
+        "menu_rahbar_cash": "💰 Касса & Қарздорлар",
+        "menu_rahbar_attendance": "📋 Йўқлама назорати",
+        "menu_rahbar_manage": "🛠 Бошқарув",
+        "role_switch_rahbar": "🧭 Раҳбар",
+        "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
+        "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш ёки қарздорлар рўйхати:",
+        "home_menu_title": "🏠 Асосий меню",
+        "rahbar_menu_title": "🧭 <b>Раҳбар панели</b>\nБир қарашда: бугунги ҳолат, касса ва йўқлама назорати.",
+        "manage_menu_title": "🛠 <b>Бошқарув</b> — тўлиқ админ менюси.",
+        "report_loading": "⏳ Ҳисобот тайёрланмоқда...",
+        "report_today_title": "📊 <b>Бугунги ҳолат — {date}</b>",
+        "report_groups_line": "📚 Гуруҳлар: <b>{total}</b> | бугун дарси бор: <b>{today}</b>",
+        "report_att_line": "📋 Йўқлама: ✅ <b>{done}</b> та қилинган, ⏳ <b>{pending}</b> та кутилмоқда",
+        "report_pending_groups": "⏳ Кутилаётган гуруҳлар: {groups}",
+        "report_students_line": "👥 Фаол талабалар: <b>{active}</b> | ⏸ Захирада: <b>{reserve}</b>",
+        "report_cash_today": "💵 Бугун тасдиқланган тўловлар: <b>{count}</b> та — <b>{amount}</b> сўм",
+        "report_cash_month": "💰 {month} ойи кассаси: <b>{count}</b> та тўлов — <b>{amount}</b> сўм",
+        "report_att_control_title": "📋 <b>Йўқлама назорати — {date}</b>",
+        "report_att_control_empty": "ℹ️ Бугун дарси бор гуруҳ йўқ.",
+        "report_att_row_done": "✅ {group} — {teacher}",
+        "report_att_row_pending": "⏳ {group} — {teacher} (ҳали белгиланмаган)",
+        "teacher_lessons_title": "💰 <b>Ойлик / Дарсларим</b>",
+        "teacher_lessons_row": "📚 <b>{group}</b>: жорий циклда <b>{done}</b> / {total} дарс ўтилди",
+        "teacher_lessons_total": "🧮 Жами жорий циклларда: <b>{done}</b> та дарс",
+        "teacher_lessons_note": "ℹ️ Ойлик суммаси администратор томонидан ҳисобланади; бу ерда ўтилган дарсларингиз сони кўрсатилади.",
+        "teacher_lessons_empty": "ℹ️ Сизга бириктирилган гуруҳ топилмади.",
         "role_switch_prompt": "🔄 <b>Ролни алмаштириш</b>\n\nҚайси рол менюсига ўтасиз?",
         "role_switch_admin": "👑 Админ",
         "role_switch_teacher": "👨‍🏫 Устоз",
@@ -2450,16 +2533,16 @@ TEXTS: dict[str, dict[str, str]] = {
 
         # Admin menu buttons
         "menu_admin_groups": "📚 Гуруҳлар",
-        "menu_admin_students": "👥 Талабалар",
+        "menu_admin_students": "👥 Талабалар & Захира",
         "menu_admin_schedule": "📅 Дарс жадвали",
         "menu_admin_cancel_lesson": "🚫 Дарсни бекор қилиш",
-        "menu_admin_attendance": "📋 Йўқлама қилиш",
+        "menu_admin_attendance": "📋 Йўқлама",
         "menu_admin_payments": "💳 Тўловлар",
         "menu_admin_debtors": "⚠️ Қарздорлар",
 
         # Teacher menu buttons
         "menu_teacher_topic": "📝 Дарс мавзуси",
-        "menu_teacher_groups": "👥 Гуруҳларим",
+        "menu_teacher_groups": "📚 Менинг гуруҳларим",
         "menu_teacher_attendance": "📋 Йўқлама қилиш",
         "menu_teacher_add_student": "➕ Талаба қўшиш",
         "menu_teacher_schedule": "📅 Дарс жадвали",
@@ -2777,7 +2860,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "attendance_mark_title": (
             "📋 <b>Йўқлама: {group}</b> ({date})\n"
-            "Ҳар бир талаба ҳолатини белгиланг ва «✅ Якунлаш» тугмасини босинг:"
+            "🟢 Келган / 🔴 Келмаган — исмга бир босиш ҳолатни алмаштиради.\n"
+            "Тайёр бўлгач «✅ Якунлаш»ни босинг:"
         ),
         "attendance_pending_5min": (
             "⏳ <b>{group}</b> гуруҳи йўқламаси навбатга қўйилди.\n"
@@ -2785,10 +2869,28 @@ TEXTS: dict[str, dict[str, str]] = {
             "🟢 Қатнашди: <b>{present_count}</b> | 🔴 Келмади: <b>{absent_count}</b>"
         ),
         "attendance_saved_instant": (
-            "✅ <b>{group}</b> гуруҳи ({date}) йўқламаси дарҳол сақланди "
-            "ва барча хабарномалар юборилди!\n\n"
-            "🟢 Қатнашди: <b>{present_count}</b> | 🔴 Келмади: <b>{absent_count}</b>"
+            "✅ <b>Сақланди!</b> {group} ({date}): "
+            "<b>{present_count}</b> та келди, <b>{absent_count}</b> та келмади\n"
+            "📨 Талаба ва ота-оналарга хабар юборилди."
         ),
+        "att_date_not_in_cycle": (
+            "📅 <b>{date}</b> — «{group}» гуруҳининг жорий циклида бундай дарс санаси йўқ.\n\n"
+            "Бу қўшимча (ўрнига ўтилган) дарс бўлса, пастдаги тугма билан "
+            "бир босишда қўшинг — кейин йўқлама очилади."
+        ),
+        "att_btn_add_extra": "➕ {date} қўшимча дарс сифатида қўшиш",
+        "att_btn_extra_today": "➕ Бугун ({date}) қўшимча дарс",
+        "att_extra_added": "✅ <b>{date}</b> «{group}» гуруҳига қўшимча дарс сифатида қўшилди.",
+        "att_cycle_rolled": "🔄 «{group}»: олдинги цикл якунланди, янги цикл очилди — <b>{cycle}</b>.",
+        "att_save_failed": (
+            "⚠️ Йўқлама ҳозир сақланмади (Google Sheets билан алоқа узилди). "
+            "Белгилар сақлаб қолинди — «✅ Якунлаш»ни қайта босинг."
+        ),
+        "att_date_unavailable": (
+            "⚠️ «{group}» гуруҳи учун {date} санасини очиб бўлмади. "
+            "Гуруҳ жадвалини текширинг ёки администраторга мурожаат қилинг."
+        ),
+        "error_friendly": "⚠️ Кечирасиз, амал бажарилмади. Бироздан сўнг қайта уриниб кўринг.",
         "attendance_updated_instant": (
             "🔄 <b>{group}</b> гуруҳи ({date}) йўқламаси қайта текширилиб янгиланди!\n\n"
             "🟢 Қатнашди: <b>{present_count}</b> | 🔴 Келмади: <b>{absent_count}</b>"
@@ -3109,6 +3211,12 @@ TEXTS: dict[str, dict[str, str]] = {
 LEGACY_BUTTON_TEXTS: dict[str, tuple[str, ...]] = {
     "btn_change_lang": (
         "🌐 Tilni o‘zgartirish",
+        "🌐 Tilni o'zgartirish",
+        "🌐 Тилни ўзгартириш",
+    ),
+    "menu_admin_students": (
+        "👥 Talabalar",
+        "👥 Талабалар",
     ),
     "btn_switch_to_parent": (
         "👨‍👩‍👧 Ota-ona rejimiga o'tish",
@@ -3120,6 +3228,8 @@ LEGACY_BUTTON_TEXTS: dict[str, tuple[str, ...]] = {
     ),
     "menu_admin_attendance": (
         "📋 Yo'qlama qilish",
+        "📋 Yo‘qlama qilish",
+        "📋 Йўқлама қилиш",
     ),
     "menu_admin_manage_admins": (
         "👑 Adminlar boshqaruvi",
@@ -3168,6 +3278,8 @@ LEGACY_BUTTON_TEXTS: dict[str, tuple[str, ...]] = {
     "menu_teacher_groups": (
         "👥 Mening guruhlarim",
         "👥 Менинг гуруҳларим",
+        "👥 Guruhlarim",
+        "👥 Гуруҳларим",
     ),
     "menu_teacher_payments": (
         "💳 To'lovlarni tasdiqlash",

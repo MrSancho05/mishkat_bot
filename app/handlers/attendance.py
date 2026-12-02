@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 
 import aiosqlite
@@ -57,6 +57,7 @@ from app.locales import (
     t,
 )
 from app.sheets import (
+    LessonDateNotFound,
     SheetsManager,
     get_group_daily_lessons,
     get_next_lesson_date_after,
@@ -409,6 +410,22 @@ async def _filter_today_groups(
             )
             if cat.get("today_lessons"):
                 matched.append(grp)
+                continue
+            # The active cycle already ended but today is a lesson weekday:
+            # still offer the group (the next cycle opens automatically).
+            try:
+                today_d = datetime.strptime(today_str, "%d.%m.%Y").date()
+            except ValueError:
+                continue
+            if today_d.weekday() not in parse_weekdays(grp.get("Dars_Kunlari", "")):
+                continue
+            try:
+                info = sheets.classify_lesson_date(g_name, today_d)
+            except Exception:
+                logger.exception("classify_lesson_date failed for %s", g_name)
+                continue
+            if info.get("status") in {"after_end", "present"}:
+                matched.append(grp)
         return matched
 
     return await asyncio.to_thread(_filter_sync)
@@ -610,7 +627,9 @@ async def _safe_send(
 
 
 def _past_attendance_dates_kb(
-    past_lessons: list[dict[str, Any]], lang: str
+    past_lessons: list[dict[str, Any]],
+    lang: str,
+    extra_today: Optional[date] = None,
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     buttons: list[InlineKeyboardButton] = []
@@ -651,6 +670,18 @@ def _past_attendance_dates_kb(
         )
     for i in range(0, len(buttons), 2):
         builder.row(*buttons[i : i + 2])
+    if extra_today is not None:
+        # 1 tap: today is not a lesson of this group -> add it as an extra lesson.
+        builder.row(
+            InlineKeyboardButton(
+                text=t(
+                    "att_btn_extra_today",
+                    lang,
+                    date=extra_today.strftime("%d.%m"),
+                ),
+                callback_data=f"att_extra:{extra_today.isoformat()}",
+            )
+        )
     builder.row(
         InlineKeyboardButton(
             text=t("btn_back", lang), callback_data="att_date:__back__"
@@ -668,6 +699,23 @@ def _no_groups_nav_kb(lang: str) -> InlineKeyboardMarkup:
         InlineKeyboardButton(
             text=t("btn_back", lang), callback_data="att_grp:__back__"
         ),
+        InlineKeyboardButton(
+            text=t("btn_cancel", lang), callback_data="att_grp:__cancel__"
+        ),
+    )
+    return builder.as_markup()
+
+
+def _extra_lesson_prompt_kb(lesson_date: date, lang: str, back_cb: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text=t("att_btn_add_extra", lang, date=lesson_date.strftime("%d.%m")),
+            callback_data=f"att_extra:{lesson_date.isoformat()}",
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(text=t("btn_back", lang), callback_data=back_cb),
         InlineKeyboardButton(
             text=t("btn_cancel", lang), callback_data="att_grp:__cancel__"
         ),
@@ -944,6 +992,85 @@ async def _trigger_cycle_completion(
         )
 
 
+async def ensure_lesson_date_ready(
+    bot: Any,
+    user_id: int,
+    group_name: str,
+    lesson_date: date,
+    session: Optional[int] = None,
+    allow_extra: bool = False,
+) -> dict[str, Any]:
+    """
+    Makes sure `lesson_date` has an attendance column in the group's sheet.
+
+    - date already has a column            -> {"status": "ok"}
+    - date is after the active cycle's end -> the cycle is closed exactly like
+      a normally finished one (debts, notices) and the NEXT cycle is opened
+      from this date's week                -> {"status": "rolled_over", "cycle_title"}
+    - date is off-schedule (extra/makeup)  -> allow_extra=True inserts the
+      column                               -> {"status": "extra_added"};
+      otherwise                            -> {"status": "needs_extra"}
+    - anything else                        -> {"status": "failed"}
+    """
+    sheets = get_sheets_manager()
+    info = await asyncio.to_thread(sheets.classify_lesson_date, group_name, lesson_date, session)
+    status = str(info.get("status") or "")
+    if status == "present":
+        return {"status": "ok", "cycle_title": info.get("cycle_title", "")}
+
+    if status == "no_cycle":
+        group = await sheets.a_get_group(group_name)
+        lesson_days = parse_weekdays((group or {}).get("Dars_Kunlari", ""))
+        start = lesson_date
+        if lesson_days and lesson_date.weekday() not in lesson_days:
+            start = get_next_lesson_date_after(lesson_date, lesson_days)
+        await asyncio.to_thread(sheets.create_cycle_table, group_name, start)
+        sheets.invalidate_all_caches()
+        info = await asyncio.to_thread(sheets.classify_lesson_date, group_name, lesson_date, session)
+        status = str(info.get("status") or "")
+        if status == "present":
+            return {"status": "rolled_over", "cycle_title": info.get("cycle_title", "")}
+
+    if status == "after_end":
+        group = await sheets.a_get_group(group_name)
+        if not group:
+            return {"status": "failed", "reason": "group_not_found"}
+        old_title = str(info.get("cycle_title") or "")
+        all_students = await asyncio.to_thread(
+            sheets.get_all_students, group_name=group_name, active_only=False
+        )
+        students_by_id = {str(s["Talaba_ID"]).strip(): s for s in all_students}
+        # reference = the day before -> the next cycle starts on the first
+        # lesson day ON/AFTER lesson_date (lesson_date itself on a lesson day).
+        await _trigger_cycle_completion(
+            bot,
+            sheets,
+            group,
+            group_name,
+            old_title,
+            lesson_date - timedelta(days=1),
+            students_by_id,
+            user_id,
+        )
+        sheets.invalidate_all_caches()
+        logger.info(
+            "Attendance rollover: %s cycle %r closed for %s", group_name, old_title, lesson_date
+        )
+        info = await asyncio.to_thread(sheets.classify_lesson_date, group_name, lesson_date, session)
+        status = str(info.get("status") or "")
+        if status == "present":
+            return {"status": "rolled_over", "cycle_title": info.get("cycle_title", "")}
+
+    if status in {"inside", "before_start", "after_end"}:
+        if not allow_extra:
+            return {"status": "needs_extra", "cycle_title": info.get("cycle_title", "")}
+        res = await asyncio.to_thread(sheets.add_extra_lesson_column, group_name, lesson_date)
+        sheets.invalidate_all_caches()
+        if res.get("ok"):
+            return {"status": "extra_added", "cycle_title": res.get("cycle_title", "")}
+    return {"status": "failed", "reason": status or "unknown"}
+
+
 # ----------------------------------------------------------------------
 # Attendance Handlers (📋 Yo'qlama qilish) — Two-Button Mode Entry
 # ----------------------------------------------------------------------
@@ -1104,10 +1231,52 @@ async def cb_attendance_select_group(
     if att_mode == "today":
         today_lessons = categorized.get("today_lessons") or []
         if not today_lessons:
-            await callback.answer(
-                t("attendance_no_groups_today", lang), show_alert=True
-            )
-            return
+            await callback.answer("⏳")
+            try:
+                ready = await ensure_lesson_date_ready(
+                    callback.bot, user_id, group_name, today_date
+                )
+            except Exception:
+                logger.exception("ensure_lesson_date_ready failed for %s", group_name)
+                ready = {"status": "failed"}
+            if ready["status"] in {"ok", "rolled_over"}:
+                if ready["status"] == "rolled_over":
+                    await callback.message.answer(
+                        t(
+                            "att_cycle_rolled",
+                            lang,
+                            group=html.escape(group_name),
+                            cycle=html.escape(str(ready.get("cycle_title") or "")),
+                        )
+                    )
+                categorized = await sheets.a_get_group_lesson_dates_categorized(
+                    group_name, today_str=today_str, lang=lang
+                )
+                cycle_title = categorized.get("cycle_title", "")
+                today_lessons = categorized.get("today_lessons") or []
+            if not today_lessons:
+                await state.update_data(group_name=group_name, cycle_title_hint=cycle_title)
+                if ready["status"] == "failed":
+                    await callback.message.edit_text(
+                        t(
+                            "att_date_unavailable",
+                            lang,
+                            group=html.escape(group_name),
+                            date=today_date.strftime("%d.%m.%Y"),
+                        ),
+                        reply_markup=_no_groups_nav_kb(lang),
+                    )
+                    return
+                await callback.message.edit_text(
+                    t(
+                        "att_date_not_in_cycle",
+                        lang,
+                        group=html.escape(group_name),
+                        date=today_date.strftime("%d.%m.%Y"),
+                    ),
+                    reply_markup=_extra_lesson_prompt_kb(today_date, lang, "att_grp:__back__"),
+                )
+                return
 
         lesson_date = today_date
         try:
@@ -1134,6 +1303,7 @@ async def cb_attendance_select_group(
 
     # Mode == "other": ONLY strictly past lesson dates (< today_dd_mm_yyyy)
     past_lessons = categorized.get("past_lessons") or []
+    extra_today = None if categorized.get("today_lessons") else today_date
     await state.set_state(ATT_SELECTING_DATE)
     await state.update_data(
         group_name=group_name,
@@ -1143,7 +1313,7 @@ async def cb_attendance_select_group(
     if not past_lessons:
         await callback.message.edit_text(
             _lt("no_past_lessons", lang, group=html.escape(group_name)),
-            reply_markup=_past_attendance_dates_kb([], lang),
+            reply_markup=_past_attendance_dates_kb([], lang, extra_today=extra_today),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -1151,7 +1321,7 @@ async def cb_attendance_select_group(
 
     await callback.message.edit_text(
         _lt("select_past_date_title", lang, group=html.escape(group_name)),
-        reply_markup=_past_attendance_dates_kb(past_lessons, lang),
+        reply_markup=_past_attendance_dates_kb(past_lessons, lang, extra_today=extra_today),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -1388,9 +1558,25 @@ async def submit_attendance(
     prev_was_marked = any(v in {"✅", "❌"} for v in previous_marks.values())
 
     # Each session of a double-lesson day is its own column (+1 counter each).
-    mark_result = await sheets.a_save_attendance_for_date(
-        group_name, date_dm, marks_map, session=lesson_session
-    )
+    try:
+        mark_result = await sheets.a_save_attendance_for_date(
+            group_name, date_dm, marks_map, session=lesson_session, lesson_date=lesson_date
+        )
+    except LessonDateNotFound:
+        # Ended cycle -> open the next one automatically, then save again.
+        ready = await ensure_lesson_date_ready(
+            bot, user_id, group_name, lesson_date, lesson_session, allow_extra=False
+        )
+        if ready["status"] not in {"ok", "rolled_over"}:
+            key = "att_date_not_in_cycle" if ready["status"] == "needs_extra" else "att_date_unavailable"
+            return {
+                "ok": False,
+                "reason": ready["status"],
+                "text": t(key, lang, group=html.escape(group_name), date=sana_dmy),
+            }
+        mark_result = await sheets.a_save_attendance_for_date(
+            group_name, date_dm, marks_map, session=lesson_session, lesson_date=lesson_date
+        )
     cycle_title = mark_result.get("cycle_title") or cycle_title_hint
     was_unmarked = mark_result.get("was_unmarked")
     is_resubmit = (
@@ -1683,7 +1869,7 @@ async def submit_attendance(
         "attendance_saved_instant",
         lang,
         group=html.escape(group_name),
-        date=date_display,
+        date=sana_dmy + _session_suffix(lesson_session, lang),
         present_count=present_count,
         absent_count=absent_count,
     )
@@ -1776,6 +1962,7 @@ async def submit_attendance(
         )
 
     return {
+        "ok": True,
         "text": saved_text,
         "present_count": present_count,
         "absent_count": absent_count,
@@ -1810,19 +1997,125 @@ async def cb_attendance_finish_instant(
         await state.clear()
         await callback.message.edit_text(saved_text, parse_mode="HTML")
 
-    await submit_attendance(
-        callback.bot,
-        user_id,
-        callback.from_user.full_name or str(user_id),
+    await callback.answer("⏳")
+    try:
+        result = await submit_attendance(
+            callback.bot,
+            user_id,
+            callback.from_user.full_name or str(user_id),
+            lang,
+            group_name,
+            lesson_date,
+            marks_map,
+            session=_parse_int(data.get("lesson_session")),
+            cycle_title_hint=cycle_title_hint,
+            on_saved=_on_saved,
+        )
+    except Exception:
+        logger.exception("Attendance save failed for %s %s", group_name, lesson_date)
+        if await state.get_state() is not None:
+            # Marks stay in the FSM: one more tap on ✅ Yakunlash retries.
+            await callback.message.answer(t("att_save_failed", lang))
+        else:
+            await callback.message.answer(t("error_friendly", lang))
+        return
+    if not result.get("ok", True):
+        back_cb = str(data.get("att_back_cb") or "att_back:group")
+        markup = (
+            _extra_lesson_prompt_kb(lesson_date, lang, back_cb)
+            if result.get("reason") == "needs_extra"
+            else _no_groups_nav_kb(lang)
+        )
+        await callback.message.edit_text(str(result["text"]), reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("att_extra:"))
+async def cb_attendance_add_extra_lesson(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    """1 tap: adds the date as an extra / makeup lesson column, then continues."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    data = await state.get_data()
+    group_name = str(data.get("group_name") or "")
+    try:
+        lesson_date = date.fromisoformat((callback.data or "").split(":", 1)[1])
+    except ValueError:
+        await callback.answer(t("error_friendly", lang), show_alert=True)
+        return
+    if not group_name:
+        await callback.answer(t("callback_token_expired", lang), show_alert=True)
+        return
+    if not await _can_manage_group(user_id, group_name):
+        await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+    if lesson_date > today_tashkent():
+        await callback.answer(_lt("future_date_forbidden", lang), show_alert=True)
+        return
+    await callback.answer("⏳")
+    try:
+        ready = await ensure_lesson_date_ready(
+            callback.bot,
+            user_id,
+            group_name,
+            lesson_date,
+            _parse_int(data.get("lesson_session")),
+            allow_extra=True,
+        )
+    except Exception:
+        logger.exception("Extra lesson column failed for %s %s", group_name, lesson_date)
+        ready = {"status": "failed"}
+    if ready["status"] not in {"ok", "rolled_over", "extra_added"}:
+        await callback.message.edit_text(
+            t(
+                "att_date_unavailable",
+                lang,
+                group=html.escape(group_name),
+                date=lesson_date.strftime("%d.%m.%Y"),
+            ),
+            reply_markup=_no_groups_nav_kb(lang),
+        )
+        return
+    if ready["status"] == "extra_added":
+        await callback.message.answer(
+            t(
+                "att_extra_added",
+                lang,
+                group=html.escape(group_name),
+                date=lesson_date.strftime("%d.%m.%Y"),
+            )
+        )
+    if data.get("marks_map") and str(data.get("lesson_date") or "") == lesson_date.isoformat():
+        # Came from ✅ Yakunlash: the marks are ready, save them now.
+        await state.set_state(AttendanceStates.marking_students)
+        await _render_marking_screen(callback.message, state, lang)
+        return
+    sheets = get_sheets_manager()
+    sheets.invalidate_all_caches()
+    categorized = await sheets.a_get_group_lesson_dates_categorized(
+        group_name, today_str=today_tashkent().strftime("%d.%m.%Y"), lang=lang
+    )
+    entries = [
+        e
+        for e in (categorized.get("today_lessons") or []) + (categorized.get("past_lessons") or [])
+        if str(e.get("full_date") or "") == lesson_date.isoformat()
+    ]
+    await state.update_data(
+        group_name=group_name,
+        cycle_title_hint=categorized.get("cycle_title", ""),
+    )
+    await _open_marking_or_session_picker(
+        callback.message,
+        state,
         lang,
         group_name,
         lesson_date,
-        marks_map,
-        session=_parse_int(data.get("lesson_session")),
-        cycle_title_hint=cycle_title_hint,
-        on_saved=_on_saved,
+        entries,
+        back_cb="att_back:group",
     )
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("att_rep_toggle:"))

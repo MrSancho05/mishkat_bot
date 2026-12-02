@@ -8,11 +8,13 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from app.config import BOT_TOKEN
 from app.database import init_db
+from app.errors import on_unhandled_error
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
 from app.handlers.attendance import router as attendance_router
 from app.handlers.groups_info import router as groups_info_router
 from app.handlers.guest import router as guest_router
+from app.handlers.menus import router as menus_router
 from app.handlers.payments import router as payments_router
 from app.handlers.schedule import router as schedule_router
 from app.handlers.start import router as start_router
@@ -69,6 +71,7 @@ async def main() -> None:
     dp.callback_query.outer_middleware(state_guard)
 
     dp.include_router(start_router)
+    dp.include_router(menus_router)
     dp.include_router(guest_router)
     dp.include_router(schedule_router)
     dp.include_router(students_router)
@@ -79,6 +82,8 @@ async def main() -> None:
     # MUST stay last: the AI assistant only gets private text/voice that no
     # command, menu button, callback or active FSM state handled above.
     dp.include_router(ai_router)
+    # Never leave a user with silence or a raw error text.
+    dp.errors.register(on_unhandled_error)
 
     loop = asyncio.get_running_loop()
 
