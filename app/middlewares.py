@@ -58,6 +58,15 @@ _MAIN_MENU_KEYS = (
     "menu_guest_courses",
     "menu_guest_enroll",
     "menu_guest_contact",
+    "menu_more",
+    "btn_home",
+    "menu_teacher_salary",
+    "menu_admin_money",
+    "menu_admin_reports",
+    "menu_rahbar_today",
+    "menu_rahbar_cash",
+    "menu_rahbar_attendance",
+    "menu_rahbar_manage",
 )
 
 # Current labels plus legacy ones (older reply keyboards may still be on screen).
@@ -289,7 +298,7 @@ class CallbackTokenResolverMiddleware(BaseMiddleware):
 # ----------------------------------------------------------------------
 
 ROLE_SWITCH_TEXTS: set[str] = button_texts("btn_role_switch")
-_MAIN_MENU_MARKER_TEXTS: set[str] = button_texts("btn_change_lang")
+_MAIN_MENU_MARKER_TEXTS: set[str] = button_texts("btn_change_lang", "btn_home")
 
 
 class MainAdminRoleSwitchMenuMiddleware(BaseRequestMiddleware):

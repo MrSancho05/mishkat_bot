@@ -247,7 +247,8 @@ WEEKDAY_MAP: dict[str, int] = {
 }
 
 CYCLE_TITLE_RE = re.compile(r"^(?P<title>.+\(Sikl #(?P<num>\d+)\))$")
-DATE_HEADER_RE = re.compile(r"^\d{2}\.\d{2}$")
+# (legacy name kept; the real date-header parser is normalize_date_header below)
+SIMPLE_DATE_HEADER_RE = re.compile(r"^\d{2}\.\d{2}$")
 
 PRESENT_MARKS = {"✅", "keldi", "келди"}
 ABSENT_MARKS = {"❌", "kelmadi", "келмади", "yo'q", "yoq", "йўқ"}
@@ -472,14 +473,72 @@ CANCELLED_LESSON_TEXT = "Qoldirildi"
 CANCELLED_MUTED_BG = {"red": 0.851, "green": 0.851, "blue": 0.851}
 
 
+_SESSION_SUFFIX_RE = re.compile(r"^(?P<body>.*?)\s*\(\s*(?P<session>[12])\s*\)\s*$")
+
+
+def normalize_date_header(raw: Any) -> tuple[Optional[str], Optional[int], Optional[int]]:
+    """
+    Robust reader for a cycle date header -> ('DD.MM', session, year) or
+    (None, None, None) when it is not a date.
+
+    Google Sheets turns a USER_ENTERED "02.12" into the NUMBER 2.12 and shows
+    it as "2.12" (and "10.10" as "10.1"). Every one of these spellings is read
+    back as the same lesson date:
+      "02.12", "2.12", " 02.12 ", "02.12.2026", "2.12.26", "2026-12-02",
+      "02/12/2026", "2,12", "10.1" (= 10.10, trailing zero dropped),
+      "02.12 (1)" / "02.12(2)" (double lessons).
+    """
+    text = str(raw or "").strip().lstrip("'").strip()
+    if not text:
+        return None, None, None
+    session: Optional[int] = None
+    m = _SESSION_SUFFIX_RE.match(text)
+    if m:
+        text, session = m.group("body").strip(), int(m.group("session"))
+    year: Optional[int] = None
+    iso = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if iso:
+        year, month_s, day_s = int(iso.group(1)), iso.group(2), iso.group(3)
+    else:
+        parts = re.fullmatch(r"(\d{1,2})[.,/](\d{1,2})(?:[.,/](\d{2,4}))?", text)
+        if not parts:
+            return None, None, None
+        day_s, month_s, year_s = parts.group(1), parts.group(2), parts.group(3)
+        if year_s:
+            year = int(year_s) + (2000 if len(year_s) == 2 else 0)
+        elif len(month_s) == 1 and month_s == "1" and "," not in text and "/" not in text:
+            # A number like 10.1 was "10.10": Sheets dropped the trailing zero.
+            month_s = "10"
+    try:
+        day, month = int(day_s), int(month_s)
+        date(year or 2000, month, day)
+    except ValueError:
+        return None, None, None
+    return f"{day:02d}.{month:02d}", session, year
+
+
+class LessonDateNotFound(ValueError):
+    """The lesson date has no column in the group's cycle sheet (never shown raw)."""
+
+    def __init__(self, group_name: str, date_str: str) -> None:
+        super().__init__(f"Date '{date_str}' not found in active cycle for group '{group_name}'")
+        self.group_name = group_name
+        self.date_str = date_str
+
+
 def split_date_header(header: str) -> tuple[str, Optional[int]]:
-    """'05.11 (2)' -> ('05.11', 2); '05.11' -> ('05.11', None); other -> (raw, None)."""
-    raw = str(header or "").strip()
-    match = DATE_HEADER_RE.match(raw)
-    if not match:
-        return raw, None
-    session = match.group("session")
-    return match.group("date"), (int(session) if session else None)
+    """'05.11 (2)' -> ('05.11', 2); '5.11' -> ('05.11', None); other -> (raw, None)."""
+    pure, session, _year = normalize_date_header(header)
+    if pure is None:
+        return str(header or "").strip(), None
+    return pure, session
+
+
+def literal_header(label: str) -> str:
+    """Date header written as TEXT (leading apostrophe) so Sheets never turns
+    "02.12" into the number 2.12 again."""
+    text = str(label or "")
+    return text if not text or text.startswith("'") or text == "To'lov" else "'" + text
 
 
 def get_group_daily_lessons(group: Optional[dict[str, Any]]) -> int:
@@ -4773,6 +4832,11 @@ class SheetsManager:
                                 "date_str": pure_date,
                                 "session": session,
                                 "label": val,
+                                # Clean text form ("02.12" / "02.12 (1)") used for
+                                # rewrites and to heal numeric headers ("2.12").
+                                "canonical": (
+                                    f"{pure_date} ({session})" if session else pure_date
+                                ),
                             }
                         )
 
@@ -5274,7 +5338,9 @@ class SheetsManager:
             cycle_title = format_cycle_title(lesson_dates, cycle_number)
             # "DD.MM" per lesson, or "DD.MM (1)" / "DD.MM (2)" for double lessons.
             date_strs = slot_headers(slots, daily_lessons)
-            header_row = ["Talaba_ID", "F.I.O.", *date_strs, "To'lov"]
+            header_row = [
+                "Talaba_ID", "F.I.O.", *[literal_header(d) for d in date_strs], "To'lov"
+            ]
 
             active_students = self.get_all_students(
                 group_name=group_name, active_only=True
@@ -5579,7 +5645,9 @@ class SheetsManager:
                 cycle_title = format_cycle_title(
                     lesson_dates, active_cycle["cycle_number"]
                 )
-                header_row = ["Talaba_ID", "F.I.O.", *date_strs, "To'lov"]
+                header_row = [
+                    "Talaba_ID", "F.I.O.", *[literal_header(d) for d in date_strs], "To'lov"
+                ]
                 total_cols = len(header_row)
 
                 existing_payment_by_sid = {
@@ -5752,7 +5820,8 @@ class SheetsManager:
             preserved_cols = active_cycle["date_columns"][:completed_lessons]
             # Keep the exact header (incl. a "(1)"/"(2)" double-lesson suffix).
             preserved_date_strs = [
-                dc.get("label") or dc["date_str"] for dc in preserved_cols
+                dc.get("canonical") or dc.get("label") or dc["date_str"]
+                for dc in preserved_cols
             ]
 
             prev_date: Optional[date] = None
@@ -5817,7 +5886,7 @@ class SheetsManager:
                     f"{_col_letter(old_total_cols - 1)}{end_row_0}"
                 )
 
-            header_tail = [*upcoming_date_strs, "To'lov"]
+            header_tail = [*[literal_header(d) for d in upcoming_date_strs], "To'lov"]
             value_updates.append(
                 {
                     "range": (
@@ -5974,17 +6043,62 @@ class SheetsManager:
 
             return final_date_strs
 
+    def _heal_cycle_date_headers(self, ws: gspread.Worksheet, cycle: dict[str, Any]) -> int:
+        """
+        Rewrites date headers that Google Sheets stored as numbers ("2.12",
+        "10.1") as plain text in their canonical form ("02.12", "10.10").
+        Returns the number of repaired cells (0 = nothing to do, no API call).
+        """
+        header_row_1 = cycle["header_row_idx"] + 1
+        updates = []
+        for dc in cycle["date_columns"]:
+            canonical = str(dc.get("canonical") or "")
+            raw = str(dc.get("label") or "").strip()
+            if canonical and SIMPLE_DATE_HEADER_RE.match(dc["date_str"]) and raw != canonical:
+                updates.append(
+                    {
+                        "range": f"{_col_letter(dc['col_idx'])}{header_row_1}",
+                        "values": [[literal_header(canonical)]],
+                    }
+                )
+        if updates:
+            try:
+                self._retry_sheets_op(
+                    ws.batch_update, updates, value_input_option="USER_ENTERED"
+                )
+                for dc in cycle["date_columns"]:
+                    dc["label"] = dc.get("canonical") or dc["label"]
+            except Exception:
+                _sheets_logger.exception("Could not heal date headers in %s", ws.title)
+                return 0
+        return len(updates)
+
     def _find_cycle_for_date_str(
         self,
         group_name: str,
         target_date_str: str,
         year: Optional[int] = None,
         session: Optional[int] = None,
+        full_date: Optional[date] = None,
     ) -> Optional[tuple[gspread.Worksheet, dict[str, Any], int]]:
+        """
+        Finds the column of `target_date_str` ('DD.MM'; '02.12', '2.12',
+        '02.12.2026' ... are all accepted). With `full_date` the match is exact
+        (a same 'DD.MM' of a cycle from another year is never picked).
+        """
         target_str = target_date_str.strip()
-        short_str = target_str[:5] if re.match(r"^\d{2}\.\d{2}\.\d{4}$", target_str) else target_str
+        normalized, _sess, _yr = normalize_date_header(target_str)
+        if normalized is None:
+            iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", target_str)
+            normalized = f"{iso.group(3)}.{iso.group(2)}" if iso else target_str
+        short_str = normalized
         now_year = now_tashkent().year
-        candidate_years = [year] if year else [now_year, now_year - 1]
+        if year:
+            candidate_years = [year]
+        elif full_date is not None:
+            candidate_years = [full_date.year, full_date.year - 1]
+        else:
+            candidate_years = [now_year, now_year - 1]
         ss = self._get_spreadsheet()
 
         for y in candidate_years:
@@ -5994,7 +6108,16 @@ class SheetsManager:
                 continue
             cycles = self.parse_cycles_from_sheet(ws)
             for cycle in reversed(cycles):
+                exact_cols: Optional[set[int]] = None
+                if full_date is not None:
+                    exact_cols = {
+                        dc_["col_idx"]
+                        for dc_, d_ in self._dated_columns(cycle, y)
+                        if d_ == full_date
+                    }
                 for dc in cycle["date_columns"]:
+                    if exact_cols is not None and dc["col_idx"] not in exact_cols:
+                        continue
                     if dc["date_str"] == target_str or dc["date_str"] == short_str:
                         if session is not None and int(dc.get("session") or 1) != int(
                             session
@@ -6128,7 +6251,7 @@ class SheetsManager:
             value_updates: list[dict[str, Any]] = [
                 {
                     "range": f"{_col_letter(tolov_col_idx)}{header_row_0 + 1}",
-                    "values": [[new_date_str]],
+                    "values": [[literal_header(new_date_str)]],
                 },
                 {
                     "range": f"{_col_letter(new_tolov_col_idx)}{header_row_0 + 1}",
@@ -6264,8 +6387,10 @@ class SheetsManager:
         attendance_dict: dict[str, str],
         year: Optional[int] = None,
         session: Optional[int] = None,
+        lesson_date: Optional[date] = None,
     ) -> dict[str, Any]:
         """
+        `lesson_date` (optional full date) makes the column lookup year-exact.
         `session` selects "DD.MM (1)" / "DD.MM (2)" of a double-lesson day; each
         session is a separate lesson (+1 Otilgan_Dars_Hisoblagich each).
         Writes ✅/❌ into target_date_str column for each student and colors cells Yellow (#FFF2CC)
@@ -6288,15 +6413,15 @@ class SheetsManager:
                 date_str = datetime.strptime(date_str, "%d.%m.%Y").strftime("%d.%m")
 
             found = self._find_cycle_for_date_str(
-                group_name, date_str, year, session=session
+                group_name, date_str, year, session=session, full_date=lesson_date
             )
             if not found:
-                raise ValueError(
-                    f"Date '{date_str}' not found in active cycle for group '{group_name}'"
-                )
+                raise LessonDateNotFound(group_name, date_str)
 
             ws, cycle, date_col_idx = found
             ss = self._get_spreadsheet()
+            # Old cycles may hold numeric headers ("2.12"): repair them once.
+            self._heal_cycle_date_headers(ws, cycle)
 
             has_existing_marks = any(
                 _is_recorded_mark(s_row["marks"].get(date_col_idx, ""))
@@ -6453,26 +6578,159 @@ class SheetsManager:
             if not parsed:
                 continue
             cycle = parsed[-1]
-            dated: list[tuple[dict[str, Any], date]] = []
-            running_year = y
-            prev_date: Optional[date] = None
-            for dc in cycle["date_columns"]:
-                try:
-                    parts = str(dc["date_str"]).split(".")
-                    if len(parts) == 3:
-                        d_val, m_val, y_val = map(int, parts)
-                        running_year = y_val
-                    else:
-                        d_val, m_val = map(int, parts[:2])
-                        if prev_date and m_val < prev_date.month:
-                            running_year += 1
-                    parsed_date = date(running_year, m_val, d_val)
-                except (ValueError, TypeError):
-                    continue
-                prev_date = parsed_date
-                dated.append((dc, parsed_date))
-            return ws, cycle, dated
+            return ws, cycle, self._dated_columns(cycle, y)
         return None
+
+    @staticmethod
+    def _dated_columns(
+        cycle: dict[str, Any], sheet_year: int
+    ) -> list[tuple[dict[str, Any], date]]:
+        """[(date_column, full date)] of a cycle; Dec -> Jan rolls the year."""
+        dated: list[tuple[dict[str, Any], date]] = []
+        running_year = sheet_year
+        prev_date: Optional[date] = None
+        for dc in cycle["date_columns"]:
+            try:
+                parts = str(dc["date_str"]).split(".")
+                if len(parts) == 3:
+                    d_val, m_val, y_val = map(int, parts)
+                    running_year = y_val
+                else:
+                    d_val, m_val = map(int, parts[:2])
+                    if prev_date and m_val < prev_date.month:
+                        running_year += 1
+                parsed_date = date(running_year, m_val, d_val)
+            except (ValueError, TypeError):
+                continue
+            prev_date = parsed_date
+            dated.append((dc, parsed_date))
+        return dated
+
+    def classify_lesson_date(
+        self, group_name: str, lesson_date: date, session: Optional[int] = None
+    ) -> dict[str, Any]:
+        """
+        Where does `lesson_date` stand for the group's attendance sheet?
+        status: "present"      - the date has a column (attendance can be saved);
+                "after_end"    - later than the last date of the active cycle
+                                 (the cycle has to roll over to the next one);
+                "inside"       - inside the active cycle but not a scheduled
+                                 date (extra / makeup lesson);
+                "before_start" - before the active cycle's first date;
+                "no_cycle"     - the group has no cycle table yet.
+        """
+        with self._lock:
+            found = self._find_cycle_for_date_str(
+                group_name,
+                lesson_date.strftime("%d.%m"),
+                session=session,
+                full_date=lesson_date,
+            )
+            if found:
+                return {"status": "present", "cycle_title": found[1]["title"]}
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located or not located[2]:
+                return {"status": "no_cycle", "cycle_title": ""}
+            _ws, cycle, dated = located
+            all_dates = [d for _dc, d in dated]
+            first_d, last_d = min(all_dates), max(all_dates)
+            if lesson_date > last_d:
+                status = "after_end"
+            elif lesson_date < first_d:
+                status = "before_start"
+            else:
+                status = "inside"
+            return {
+                "status": status,
+                "cycle_title": cycle["title"],
+                "first_date": first_d,
+                "last_date": last_d,
+            }
+
+    def add_extra_lesson_column(
+        self, group_name: str, lesson_date: date
+    ) -> dict[str, Any]:
+        """
+        Adds an extra / makeup lesson column 'DD.MM' to the group's ACTIVE cycle,
+        in chronological order. Only the cells of that cycle block shift one
+        column to the right (marks, payment status and colours move with them),
+        other cycle blocks on the same tab are untouched. The header is written
+        as literal text so Sheets never turns it into a number.
+        Returns {"ok": True, "created": bool, "cycle_title", "date_str"} or
+        {"ok": False, "reason": "no_active_cycle"}.
+        """
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return {"ok": False, "reason": "no_active_cycle"}
+            ws, cycle, dated = located
+            date_str = lesson_date.strftime("%d.%m")
+            for _dc, d_val in dated:
+                if d_val == lesson_date:
+                    return {
+                        "ok": True,
+                        "created": False,
+                        "cycle_title": cycle["title"],
+                        "date_str": date_str,
+                    }
+            insert_col = int(cycle["tolov_col_idx"])
+            for dc, d_val in dated:
+                if d_val > lesson_date:
+                    insert_col = int(dc["col_idx"])
+                    break
+
+            all_cycles = self.parse_cycles_from_sheet(ws)
+            widest = max(int(c["tolov_col_idx"]) for c in all_cycles) if all_cycles else insert_col
+            needed_cols = widest + 2
+            if int(getattr(ws, "col_count", 0) or 0) < needed_cols:
+                self._retry_sheets_op(ws.add_cols, needed_cols - int(ws.col_count or 0))
+
+            ss = self._get_spreadsheet()
+            top = int(cycle["header_row_idx"])
+            bottom = int(cycle["last_row_idx"]) + 1
+            requests: list[dict[str, Any]] = [
+                {
+                    "insertRange": {
+                        "range": {
+                            "sheetId": ws.id,
+                            "startRowIndex": top,
+                            "endRowIndex": bottom,
+                            "startColumnIndex": insert_col,
+                            "endColumnIndex": insert_col + 1,
+                        },
+                        "shiftDimension": "COLUMNS",
+                    }
+                },
+                _cell_bg_request(
+                    ws.id, top, top + 1, insert_col, insert_col + 1,
+                    WHITE_BG, bold=True, h_align="CENTER",
+                ),
+            ]
+            if bottom > top + 1:
+                requests.append(
+                    _cell_bg_request(
+                        ws.id, top + 1, bottom, insert_col, insert_col + 1,
+                        WHITE_BG, h_align="CENTER",
+                    )
+                )
+            self._retry_sheets_op(ss.batch_update, {"requests": requests})
+            self._retry_sheets_op(
+                ws.batch_update,
+                [
+                    {
+                        "range": f"{_col_letter(insert_col)}{top + 1}",
+                        "values": [[literal_header(date_str)]],
+                    }
+                ],
+                value_input_option="USER_ENTERED",
+            )
+            self._cycle_snapshot_cache.clear()
+            return {
+                "ok": True,
+                "created": True,
+                "cycle_title": cycle["title"],
+                "date_str": date_str,
+            }
 
     def reschedule_active_cycle_start(
         self, group_name: str, new_start: date, today: Optional[date] = None
@@ -6604,7 +6862,7 @@ class SheetsManager:
                     f"C{header_row_0 + 1}:"
                     f"{_col_letter(new_tolov_col_0)}{header_row_0 + 1}"
                 ),
-                "values": [[*date_strs, "To'lov"]],
+                "values": [[*[literal_header(d) for d in date_strs], "To'lov"]],
             }
         ]
         for s_row in cycle["student_rows"]:
@@ -7833,6 +8091,7 @@ class SheetsManager:
         attendance_dict: dict[str, str],
         year: Optional[int] = None,
         session: Optional[int] = None,
+        lesson_date: Optional[date] = None,
     ) -> dict[str, Any]:
         try:
             return await asyncio.to_thread(
@@ -7842,6 +8101,7 @@ class SheetsManager:
                 attendance_dict,
                 year,
                 session,
+                lesson_date,
             )
         finally:
             self._cycle_snapshot_cache.clear()

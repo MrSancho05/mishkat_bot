@@ -933,6 +933,20 @@ def _build_parent_payment_context_lines(
     return "\n".join(lines)
 
 
+def _humanize_delivery_error(exc: BaseException) -> str:
+    """Telegram delivery errors in plain Uzbek for the admin alert."""
+    raw = str(exc).lower()
+    if "blocked" in raw:
+        return "botni bloklagan"
+    if "chat not found" in raw or "user not found" in raw:
+        return "chat topilmadi (botga /start bosmagan)"
+    if "deactivated" in raw:
+        return "Telegram hisobi o‘chirilgan"
+    if "too many requests" in raw or "retry after" in raw:
+        return "Telegram cheklovi, keyinroq qayta yuboriladi"
+    return "xabar yetkazilmadi"
+
+
 async def _notify_admins_delivery_failure(
     bot: Any,
     actor_user_id: int,
@@ -1050,7 +1064,7 @@ async def _broadcast_payment_event(
                 stu_cid,
                 stu_name,
             )
-            failed_deliveries.append((stu_cid, f"student: {exc}"))
+            failed_deliveries.append((stu_cid, f"talaba: {_humanize_delivery_error(exc)}"))
 
     parent_cids: set[int] = set()
     for col in ("Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
@@ -1129,7 +1143,7 @@ async def _broadcast_payment_event(
                 p_cid,
                 stu_name,
             )
-            failed_parents.append((p_cid, f"parent: {exc}"))
+            failed_parents.append((p_cid, f"ota-ona: {_humanize_delivery_error(exc)}"))
 
     if failed_parents:
         await _notify_admins_delivery_failure(

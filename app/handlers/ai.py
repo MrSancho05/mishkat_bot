@@ -257,8 +257,8 @@ async def cb_ai_draft_decision(callback: CallbackQuery) -> None:
             draft,
             lang,
         )
-    except Exception as exc:
+    except Exception:
         logger.exception("AI draft %s failed", draft_id)
-        outcome = ai.tr("exec_failed", lang, reason=html.escape(str(exc)[:200]))
+        outcome = ai.tr("exec_failed", lang, reason="internal")
     if callback.message:
         await callback.message.edit_text(f"{card}\n\n{outcome}")
