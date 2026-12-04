@@ -1120,7 +1120,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_topic_edit": "✏️ Tahrirlash",
         "topic_status_added": "➕ Mavzularga qo'shimcha kiritildi",
         "topic_status_updated": "✏️ Dars mavzusi o'zgartirildi",
-        "topic_teacher_footer": "Hurmat bilan, guruh ustozi {teacher_name}",
+        "topic_teacher_footer": "Guruh ustozi: {teacher_name}",
         "topic_saved": (
             "✅ <b>{group} ({date})</b> uchun dars mavzusi va rejasi saqlandi!"
         ),
@@ -1285,8 +1285,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "🗓 O‘quv oyi: <b>{cycle_title}</b>\n"
             "✅ O‘tilgan dars: <b>{lesson_num}-dars</b> (jami <b>{total_lessons} ta</b> darsdan) — <b>{date_str}</b>\n"
             "{optional_topic_line}\n"
-            "Hurmat bilan,\n"
-            "Guruh ustozi: <b>{teacher_name}</b>"
+            "Guruh ustozi: {teacher_name}"
         ),
         "group_lesson_progress_topic_line": "📖 Mavzu: <b>{topic}</b>\n",
         "btn_change_start_date": "📅 Boshlanish sanasini o‘zgartirish",
@@ -2632,7 +2631,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_topic_edit": "✏️ Таҳрирлаш",
         "topic_status_added": "➕ Мавзуларга қўшимча киритилди",
         "topic_status_updated": "✏️ Дарс мавзуси ўзгартирилди",
-        "topic_teacher_footer": "Ҳурмат билан, гуруҳ устози {teacher_name}",
+        "topic_teacher_footer": "Гуруҳ устози: {teacher_name}",
         "topic_saved": (
             "✅ <b>{group} ({date})</b> учун дарс мавзуси ва режаси сақланди!"
         ),
@@ -2797,8 +2796,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "🗓 Ўқув ойи: <b>{cycle_title}</b>\n"
             "✅ Ўтилган дарс: <b>{lesson_num}-дарс</b> (жами <b>{total_lessons} та</b> дарсдан) — <b>{date_str}</b>\n"
             "{optional_topic_line}\n"
-            "Ҳурмат билан,\n"
-            "Гуруҳ устози: <b>{teacher_name}</b>"
+            "Гуруҳ устози: {teacher_name}"
         ),
         "group_lesson_progress_topic_line": "📖 Мавзу: <b>{topic}</b>\n",
         "btn_change_start_date": "📅 Бошланиш санасини ўзгартириш",

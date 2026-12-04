@@ -409,7 +409,7 @@ def build_debt_notice(
     Returns (short_text, detailed_text) for a student / parent recipient.
     audience: 'student' | 'parent'.
     teacher_name: when the notice is sent on behalf of a teacher, it is signed
-    "Hurmat bilan, guruh ustozi {teacher_name}"; otherwise with the official
+    "Guruh ustozi: {teacher_name}"; otherwise with the official
     Mishkat signature.
     """
     debt_children = [c for c in children if c["total_sum"] > 0 or c["total_months"] > 0]

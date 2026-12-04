@@ -763,3 +763,34 @@ def test_teacher_cannot_run_rollover(monkeypatch):
                                message=None, answer=cb_answer)
     run(menus.cb_year_rollover(callback))
     assert answers == ["answered"]
+
+
+# ----------------------------------------------------------------------
+# Teacher signature: never "Hurmat bilan" next to "Guruh ustozi"
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lang,label", [("latn", "Guruh ustozi: Aziza Opa"), ("cyrl", "Гуруҳ устози: Aziza Opa")])
+def test_teacher_signature_has_no_hurmat_bilan(lang, label):
+    from app.announcements import TEACHER_SIGNATURE
+    from app.debt_view import teacher_signature
+    from app.locales import t
+
+    assert TEACHER_SIGNATURE[lang].format(teacher_name="Aziza Opa") == label
+    assert teacher_signature("Aziza Opa", lang) == label
+    progress = t("group_lesson_progress", lang, group_name="Kids 2", cycle_title="Sikl #3",
+                 lesson_num=5, total_lessons=8, date_str="04.12.2026",
+                 optional_topic_line="", teacher_name="Aziza Opa")
+    assert progress.rstrip().endswith(label)
+    for bad in ("Hurmat bilan", "Ҳурмат билан"):
+        assert bad not in progress and bad not in label
+
+
+def test_no_teacher_signed_template_contains_hurmat_bilan():
+    import re
+
+    for fname in ("app/locales.py", "app/announcements.py", "app/debt_view.py",
+                  "app/handlers/attendance.py", "app/scheduler.py"):
+        src = open(os.path.join(ROOT, fname), encoding="utf-8").read()
+        assert not re.search(r"(Hurmat bilan|Ҳурмат билан),?\s*(\\n)?\s*(guruh ustozi|гуруҳ устози)", src, re.I)
+        assert not re.search(r"(Hurmat bilan|Ҳурмат билан),\\n\"\s*\"(Guruh ustozi|Гуруҳ устози)", src)

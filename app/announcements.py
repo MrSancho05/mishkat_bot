@@ -36,8 +36,8 @@ CENTER_SIGNATURE = {
     "cyrl": "Ҳурмат билан, Мишкат Нодавлат Таълим Муассасаси!",
 }
 TEACHER_SIGNATURE = {
-    "latn": "Hurmat bilan, guruh ustozi {teacher_name}",
-    "cyrl": "Ҳурмат билан, гуруҳ устози {teacher_name}",
+    "latn": "Guruh ustozi: {teacher_name}",
+    "cyrl": "Гуруҳ устози: {teacher_name}",
 }
 
 TEXTS: dict[str, dict[str, str]] = {
