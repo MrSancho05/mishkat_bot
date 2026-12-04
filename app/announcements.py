@@ -26,6 +26,8 @@ from app.database import (
 )
 from app.locales import format_uz_date_long
 from app.sheets import get_group_daily_lessons, get_sheets_manager
+from app.utils import today_tashkent
+from app.notify_dedupe import send_once
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,7 @@ async def broadcast_to_group(
     build_text: Any,
     include_teacher: bool = False,
     actor_id: Optional[int] = None,
+    dedupe: Optional[tuple[str, str]] = None,
 ) -> dict[str, int]:
     """
     Sends build_text(lang) to the group chat (latn), every active student and
@@ -102,7 +105,14 @@ async def broadcast_to_group(
     sheets = get_sheets_manager()
     group_name = str(group.get("Guruh_Nomi") or "").strip()
     counts = {"group_chat": 0, "students": 0, "parents": 0, "teacher": 0}
-    if await send_group_chat_message(bot, group, build_text("latn")):
+
+    def _key(person: str = "") -> Optional[tuple[str, str, str, str]]:
+        # dedupe = (entity_type, date_or_cycle): unchanged repeats are skipped.
+        if dedupe is None:
+            return None
+        return (dedupe[0], group_name, person, dedupe[1])
+
+    if await send_group_chat_message(bot, group, build_text("latn"), dedupe=_key()):
         counts["group_chat"] = 1
     students = await asyncio.to_thread(sheets.get_all_students, group_name, True)
     phone_map = _build_phone_parent_map(students)
@@ -113,19 +123,25 @@ async def broadcast_to_group(
         stu_cid = _parse_int_chat_id(stu.get("Talaba_Chat_ID"))
         if stu_cid and stu_cid not in seen:
             seen.add(stu_cid)
-            if await _safe_send_message(bot, stu_cid, build_text(await get_user_lang(stu_cid))):
+            if await _safe_send_message(
+                bot, stu_cid, build_text(await get_user_lang(stu_cid)), dedupe=_key(str(stu.get("Talaba_ID") or ""))
+            ):
                 counts["students"] += 1
         for p_cid in _collect_parent_chat_ids(stu, stu_cid, phone_map):
             if p_cid in seen:
                 continue
             seen.add(p_cid)
-            if await _safe_send_message(bot, p_cid, build_text(await get_user_lang(p_cid))):
+            if await _safe_send_message(
+                bot, p_cid, build_text(await get_user_lang(p_cid)), dedupe=_key(str(stu.get("Talaba_ID") or ""))
+            ):
                 counts["parents"] += 1
         await asyncio.sleep(0.03)
     if include_teacher:
         t_cid = _parse_int_chat_id(group.get("Ustoz_Chat_ID"))
         if t_cid and t_cid not in seen:
-            if await _safe_send_message(bot, t_cid, build_text(await get_user_lang(t_cid))):
+            if await _safe_send_message(
+                bot, t_cid, build_text(await get_user_lang(t_cid)), dedupe=_key("teacher")
+            ):
                 counts["teacher"] = 1
     return counts
 
@@ -217,7 +233,10 @@ async def execute_announcement(
                     signature=signature_for(lang, teacher_name),
                 )
 
-            counts = await broadcast_to_group(bot, grp, build, include_teacher=True, actor_id=actor_id)
+            counts = await broadcast_to_group(
+                bot, grp, build, include_teacher=True, actor_id=actor_id,
+                dedupe=("holiday", target_date.isoformat()),
+            )
             counts["group"] = g_name
             counts["new_date"] = new_date.strftime("%d.%m.%Y")
             report.append(counts)
@@ -251,7 +270,12 @@ async def execute_announcement(
                     signature=signature_for(lang, teacher_name),
                 )
 
-        counts = await broadcast_to_group(bot, grp, build, include_teacher=False, actor_id=actor_id)
+        # Same text again for the same group/date -> nobody gets a duplicate.
+        day_key = (target_date or today_tashkent()).isoformat()
+        counts = await broadcast_to_group(
+            bot, grp, build, include_teacher=False, actor_id=actor_id,
+            dedupe=("homework" if mode == "homework" else "announcement", day_key),
+        )
         counts["group"] = g_name
         report.append(counts)
 
@@ -312,7 +336,12 @@ async def send_targeted_debt_notices(
                 [child], s_lang, "student", card_number, card_owner,
                 recipient_name=str(stu.get("F.I.O.") or ""), teacher_name=teacher_name,
             )
-            if await send_expandable_notice(bot, stu_cid, short, detailed, s_lang):
+            if await send_once(
+                ("debt_notice", str(stu.get("Guruh") or ""), sid, today_tashkent().isoformat()),
+                stu_cid,
+                short,
+                lambda: send_expandable_notice(bot, stu_cid, short, detailed, s_lang),
+            ):
                 result["students_notified"] += 1
         for p_cid in _collect_parent_chat_ids(stu, stu_cid):
             parent_children.setdefault(p_cid, []).append(child)
@@ -321,7 +350,13 @@ async def send_targeted_debt_notices(
         short, detailed = build_debt_notice(
             children, p_lang, "parent", card_number, card_owner, teacher_name=teacher_name
         )
-        if await send_expandable_notice(bot, p_cid, short, detailed, p_lang):
+        child_ids = ",".join(sorted(str(c.get("student_id") or "") for c in children))
+        if await send_once(
+            ("debt_notice", "", child_ids, today_tashkent().isoformat()),
+            p_cid,
+            short,
+            lambda: send_expandable_notice(bot, p_cid, short, detailed, p_lang),
+        ):
             result["parents_notified"] += 1
     await log_audit_event(
         actor_id=actor_id,

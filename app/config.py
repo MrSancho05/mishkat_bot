@@ -29,6 +29,30 @@ def _parse_admin_ids(raw: str) -> list[int]:
 
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+
+# Payment card shown in payment reminders ("💳 To‘lov uchun karta" / "👤 Karta
+# egasi"). Either name works in .env; when empty those lines are omitted.
+PAYMENT_CARD_NUMBER: str = (
+    os.getenv("PAYMENT_CARD_NUMBER", "").strip() or os.getenv("CARD_NUMBER", "").strip()
+)
+PAYMENT_CARD_OWNER: str = (
+    os.getenv("PAYMENT_CARD_OWNER", "").strip() or os.getenv("CARD_OWNER", "").strip()
+)
+
+
+def get_payment_card() -> tuple[str, str]:
+    """(card_number, card_owner) from config/env at call time ('' when unset)."""
+    number = (
+        os.getenv("PAYMENT_CARD_NUMBER", "").strip()
+        or os.getenv("CARD_NUMBER", "").strip()
+        or PAYMENT_CARD_NUMBER
+    )
+    owner = (
+        os.getenv("PAYMENT_CARD_OWNER", "").strip()
+        or os.getenv("CARD_OWNER", "").strip()
+        or PAYMENT_CARD_OWNER
+    )
+    return number, owner
 SPREADSHEET_ID: str = os.getenv("SPREADSHEET_ID", "").strip()
 ADMIN_IDS: list[int] = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 

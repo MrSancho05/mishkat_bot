@@ -15,11 +15,14 @@ from app.handlers.attendance import router as attendance_router
 from app.handlers.groups_info import router as groups_info_router
 from app.handlers.guest import router as guest_router
 from app.handlers.menus import router as menus_router
+from app.handlers.parent_join import router as parent_join_router
 from app.handlers.payments import router as payments_router
 from app.handlers.schedule import router as schedule_router
 from app.handlers.start import router as start_router
 from app.handlers.students import router as students_router
 from app.middlewares import (
+    CallbackAnswerGuardRequestMiddleware,
+    CallbackAutoAnswerMiddleware,
     MainAdminRoleSwitchMenuMiddleware,
     CallbackDataShortenerRequestMiddleware,
     CallbackTokenResolverMiddleware,
@@ -61,17 +64,21 @@ async def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
+    bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
     bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
 
     state_guard = StateGuardMiddleware()
     dp.message.outer_middleware(state_guard)
     # Token resolver must run BEFORE the state guard so it sees real payloads.
+    # Buttons never spin: answered within 0.3 s even while Sheets is busy.
+    dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
     dp.callback_query.outer_middleware(CallbackTokenResolverMiddleware())
     dp.callback_query.outer_middleware(state_guard)
 
     dp.include_router(start_router)
     dp.include_router(menus_router)
+    dp.include_router(parent_join_router)
     dp.include_router(guest_router)
     dp.include_router(schedule_router)
     dp.include_router(students_router)

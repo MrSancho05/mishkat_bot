@@ -1848,6 +1848,19 @@ async def _handle_deep_link(
     if not deep_link_arg:
         return False
 
+    if deep_link_arg.startswith("pjoin_"):
+        # 👨‍👩‍👧 Parent invite link: one parent registers one or more children.
+        from app.handlers.parent_join import start_parent_join
+
+        try:
+            await start_parent_join(
+                target_message, user_id, lang, deep_link_arg[6:].strip(), state, sheets_mgr
+            )
+        except Exception:
+            logger.exception("Parent join deep link failed for %s", user_id)
+            await target_message.answer(t("error_friendly", lang))
+        return True
+
     try:
         requested_role = _requested_role_from_deep_link(deep_link_arg)
         if requested_role:

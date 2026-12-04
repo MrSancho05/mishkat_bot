@@ -3,7 +3,6 @@ import html
 import sqlite3
 import urllib.request
 from datetime import datetime, timezone, timedelta
-import gspread
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # The bot checkout (with the `app` package) — this script's own folder when it
@@ -298,68 +297,390 @@ def compute_report_from_raw(sheets_data):
     }
 
 
-def _render_debtors_table(debtors):
-    title = "⚠️ To‘lov kutilayotgan talabalar (Qarzdorlar)"
-    if not debtors:
-        return (
-            f"<h2>{html.escape(title)}</h2>"
-            "<p class='ok'>✅ Barcha talabalar to‘lovni amalga oshirgan — qarzdorlar yo‘q.</p>"
+def _rows_as_dicts(headers, rows):
+    idx = {str(h).strip(): i for i, h in enumerate(headers) if str(h).strip()}
+    return [
+        {h: (str(r[i]).strip() if i < len(r) else "") for h, i in idx.items()} for r in rows
+    ]
+
+
+def load_payments_from_db(db_path, limit=1000):
+    """Confirmed / reverted payments from the bot's append-only audit_logs table."""
+    if not db_path or not os.path.exists(db_path):
+        return []
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            cur = conn.execute(
+                "SELECT created_at, actor_name, action, target, amount, details "
+                "FROM audit_logs WHERE action LIKE ? ORDER BY id DESC LIMIT ?;",
+                ("%To'lov%", int(limit)),
+            )
+            rows = cur.fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return [
+        {
+            "date": str(r[0] or ""),
+            "who": str(r[1] or ""),
+            "action": str(r[2] or ""),
+            "target": str(r[3] or ""),
+            "amount": int(r[4] or 0),
+            "details": str(r[5] or ""),
+        }
+        for r in rows
+    ]
+
+
+def _payments_from_audit_sheet(sheets_data, limit=1000):
+    headers, rows = sheets_data.get("Audit_Log", ([], []))
+    result = []
+    for rec in reversed(_rows_as_dicts(headers, rows)):
+        action = rec.get("Harakat", "")
+        if "To'lov" not in action and "To‘lov" not in action:
+            continue
+        digits = "".join(ch for ch in rec.get("Summa", "") if ch.isdigit())
+        result.append(
+            {
+                "date": rec.get("Sana_Vaqt", ""),
+                "who": rec.get("Kim_FIO", ""),
+                "action": action,
+                "target": rec.get("Obyekt", ""),
+                "amount": int(digits) if digits else 0,
+                "details": rec.get("Batafsil", ""),
+            }
         )
+        if len(result) >= limit:
+            break
+    return result
+
+
+def build_backup_view(sheets_data, report, payments=None):
+    """Pure data for the interactive page: five sections behind five cards."""
+    students = _rows_as_dicts(*sheets_data.get("Baza_Talabalar", ([], [])))
+    teachers_raw = _rows_as_dicts(*sheets_data.get("Ustozlar", ([], [])))
+    active_students = []
+    for stu in students:
+        if _clean(stu.get("Status")) != "O'qiyapti":
+            continue
+        parent = _clean(stu.get("Otasi_FIO")) or _clean(stu.get("Onasi_FIO"))
+        parent_phone = _clean(stu.get("Otasi_Tel")) or _clean(stu.get("Onasi_Tel"))
+        active_students.append(
+            {
+                "name": _clean(stu.get("F.I.O.")) or _clean(stu.get("Talaba_ID")) or "—",
+                "group": _clean(stu.get("Guruh")) or "—",
+                "phone": _clean(stu.get("Talaba_Tel")) or "—",
+                "parent": parent or "—",
+                "parent_phone": parent_phone or "—",
+            }
+        )
+    active_students.sort(key=lambda x: (x["group"].lower(), x["name"].lower()))
+
+    groups = list(report.get("groups") or [])
+    groups_by_teacher = {}
+    for g in groups:
+        if g.get("teacher"):
+            groups_by_teacher.setdefault(g["teacher"], []).append(g)
+    teachers = []
+    for tch in teachers_raw:
+        name = _clean(tch.get("F.I.O."))
+        if not name:
+            continue
+        own = groups_by_teacher.get(name, [])
+        teachers.append(
+            {
+                "name": name,
+                "phone": _clean(tch.get("Telefon")) or "—",
+                "username": _clean(tch.get("TG_Username")) or "—",
+                "groups": [g["name"] for g in own],
+                "students": sum(int(g.get("students") or 0) for g in own),
+            }
+        )
+    teachers.sort(key=lambda x: x["name"].lower())
+
+    if payments is None:
+        payments = _payments_from_audit_sheet(sheets_data)
+    confirmed_total = sum(
+        p["amount"] for p in payments if "tasdiq" in p["action"].lower()
+    ) - sum(p["amount"] for p in payments if "qaytar" in p["action"].lower())
+
+    return {
+        "students": active_students,
+        "debtors": list(report.get("debtors") or []),
+        "groups": groups,
+        "teachers": teachers,
+        "payments": payments,
+        "total_debt": int(report.get("total_debt") or 0),
+        "payments_total": max(confirmed_total, 0),
+    }
+
+
+def _search_attr(*parts):
+    return html.escape(" ".join(str(p) for p in parts if p).lower(), quote=True)
+
+
+def _panel(sec_id, title, hint, head_cells, body_rows, empty_text):
+    if body_rows:
+        table = (
+            "<div class='table-wrap'><table><thead><tr>"
+            + "".join(f"<th>{html.escape(h)}</th>" for h in head_cells)
+            + "</tr></thead><tbody>"
+            + "".join(body_rows)
+            + "</tbody></table></div>"
+            + "<p class='nothing' hidden>🙈 Hech narsa topilmadi. Boshqa so‘z yozib ko‘ring.</p>"
+        )
+    else:
+        table = f"<p class='empty'>{html.escape(empty_text)}</p>"
+    return (
+        f"<section class='panel' id='sec-{sec_id}' data-sec='{sec_id}'>"
+        f"<div class='panel-head'><h2>{html.escape(title)}</h2>"
+        f"<span class='shown' data-count-for='{sec_id}'></span></div>"
+        f"<p class='hint'>{html.escape(hint)}</p>{table}</section>"
+    )
+
+
+def _render_students_panel(students):
+    rows = [
+        f"<tr data-search='{_search_attr(s['name'], s['group'], s['phone'], s['parent'], s['parent_phone'])}'>"
+        f"<td>{i}</td><td><b>{html.escape(s['name'])}</b></td><td>{html.escape(s['group'])}</td>"
+        f"<td>{html.escape(s['phone'])}</td><td>{html.escape(s['parent'])}</td>"
+        f"<td>{html.escape(s['parent_phone'])}</td></tr>"
+        for i, s in enumerate(students, 1)
+    ]
+    return _panel(
+        "students", "👥 Faol talabalar", "Hozir o‘qiyotgan barcha talabalar va ularning ota-onasi.",
+        ["№", "Ism familiya", "Guruhi", "Telefoni", "Ota-onasi", "Ota-ona telefoni"],
+        rows, "Hozircha faol talaba yo‘q.",
+    )
+
+
+def _render_debtors_panel(debtors, total_debt):
     rows = []
-    for idx, d in enumerate(debtors, 1):
+    for i, d in enumerate(debtors, 1):
         group_cell = html.escape(d["group"])
-        if not d["active"]:
+        if not d.get("active", True):
             group_cell += " <span class='badge muted'>zaxira</span>"
-        cycles = "<br>".join(html.escape(c) for c in d["cycles"])
+        cycles = "<br>".join(html.escape(str(c)) for c in d.get("cycles") or [])
         rows.append(
-            f"<tr><td>{idx}</td><td><b>{html.escape(d['name'])}</b></td>"
-            f"<td>{group_cell}</td><td>{html.escape(d['phone'])}</td>"
-            f"<td class='wrap'>{cycles}</td>"
+            f"<tr data-search='{_search_attr(d['name'], d['group'], d.get('phone'), ' '.join(map(str, d.get('cycles') or [])))}'>"
+            f"<td>{i}</td><td><b>{html.escape(d['name'])}</b></td><td>{group_cell}</td>"
+            f"<td>{html.escape(str(d.get('phone') or '—'))}</td><td class='wrap'>{cycles}</td>"
             f"<td class='num debt'>{_fmt_uzs(d['amount'])} so'm</td></tr>"
         )
-    total = sum(d["amount"] for d in debtors)
-    return (
-        f"<h2>{html.escape(title)} ({len(debtors)} nafar)</h2>"
-        "<div class='table-wrap'><table><thead><tr><th>№</th><th>Talaba</th><th>Guruh</th>"
-        "<th>Telefon</th><th>To‘lanmagan sikl(lar)</th><th>Qarz summasi</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody>"
-        f"<tfoot><tr><td colspan='5'><b>Jami qarz</b></td>"
-        f"<td class='num debt'><b>{_fmt_uzs(total)} so'm</b></td></tr></tfoot>"
-        "</table></div>"
+    hint = (
+        f"To‘lov qilmagan talabalar. Jami qarz: {_fmt_uzs(total_debt)} so'm."
+        if debtors
+        else "Qarzdorlar yo‘q."
+    )
+    return _panel(
+        "debtors", "⚠️ Qarzdorlar", hint,
+        ["№", "Ism familiya", "Guruhi", "Telefoni", "Qaysi oy(lar)", "Qarzi"],
+        rows, "✅ Hamma to‘lagan — qarzdor yo‘q!",
     )
 
 
-def _render_groups_overview(groups):
-    title = "📚 Guruhlar holati"
-    if not groups:
-        return f"<h2>{html.escape(title)}</h2><p class='empty'>Ma'lumot mavjud emas.</p>"
+def _render_groups_panel(groups):
     rows = []
-    for idx, g in enumerate(groups, 1):
+    for i, g in enumerate(groups, 1):
         teacher_cell = (
             html.escape(g["teacher"])
-            if g["teacher"]
-            else "<span class='badge warn'>⚠️ Ustoz biriktirilmagan</span>"
+            if g.get("teacher")
+            else "<span class='badge warn'>Ustoz yo‘q</span>"
         )
         rows.append(
-            f"<tr><td>{idx}</td><td><b>{html.escape(g['name'])}</b></td>"
-            f"<td>{teacher_cell}</td>"
-            f"<td class='num'>{html.escape(g['done'])} / {html.escape(g['total'])}</td>"
-            f"<td class='num'>{int(g['students'])}</td></tr>"
+            f"<tr data-search='{_search_attr(g['name'], g.get('teacher'))}'>"
+            f"<td>{i}</td><td><b>{html.escape(g['name'])}</b></td><td>{teacher_cell}</td>"
+            f"<td class='num'>{html.escape(str(g.get('done') or '0'))} / {html.escape(str(g.get('total') or '12'))}</td>"
+            f"<td class='num'>{int(g.get('students') or 0)}</td></tr>"
         )
-    return (
-        f"<h2>{html.escape(title)} ({len(groups)} ta)</h2>"
-        "<div class='table-wrap'><table><thead><tr><th>№</th><th>Guruh</th><th>Ustoz</th>"
-        "<th>Darslar (o‘tilgan / oylik)</th><th>Faol talabalar</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    return _panel(
+        "groups", "📚 Guruhlar", "Har bir guruh, uning ustozi va nechta dars o‘tilgani.",
+        ["№", "Guruh nomi", "Ustozi", "Darslar (o‘tildi / jami)", "Talabalar soni"],
+        rows, "Hozircha guruh yo‘q.",
     )
 
 
-def build_html_report(sheets_data, now_human, report=None):
-    report = report or compute_report_from_raw(sheets_data)
-    sections = [
-        _render_debtors_table(report["debtors"]),
-        _render_groups_overview(report["groups"]),
+def _render_teachers_panel(teachers):
+    rows = [
+        f"<tr data-search='{_search_attr(t['name'], t['phone'], t['username'], ' '.join(t['groups']))}'>"
+        f"<td>{i}</td><td><b>{html.escape(t['name'])}</b></td><td>{html.escape(t['phone'])}</td>"
+        f"<td>{html.escape(t['username'])}</td>"
+        f"<td class='wrap'>{html.escape(', '.join(t['groups']) or '—')}</td>"
+        f"<td class='num'>{int(t['students'])}</td></tr>"
+        for i, t in enumerate(teachers, 1)
     ]
+    return _panel(
+        "teachers", "👨‍🏫 Ustozlar", "Barcha ustozlar va ular o‘qitayotgan guruhlar.",
+        ["№", "Ism familiya", "Telefoni", "Telegram", "Guruhlari", "Talabalari"],
+        rows, "Hozircha ustoz yo‘q.",
+    )
+
+
+def _render_payments_panel(payments, payments_total):
+    rows = []
+    for i, p in enumerate(payments, 1):
+        reverted = "qaytar" in p["action"].lower()
+        status = "↩️ Qaytarildi" if reverted else "✅ Qabul qilindi"
+        rows.append(
+            f"<tr data-search='{_search_attr(p['target'], p['who'], p['date'], p['details'])}'>"
+            f"<td>{i}</td><td>{html.escape(p['date'])}</td><td><b>{html.escape(p['target'] or '—')}</b></td>"
+            f"<td class='num{' debt' if reverted else ' paid'}'>{_fmt_uzs(p['amount'])} so'm</td>"
+            f"<td>{status}</td><td>{html.escape(p['who'] or '—')}</td></tr>"
+        )
+    return _panel(
+        "payments", "💳 To‘lovlar",
+        f"Tasdiqlangan to‘lovlar tarixi. Jami: {_fmt_uzs(payments_total)} so'm.",
+        ["№", "Qachon", "Kim uchun", "Qancha", "Holati", "Kim tasdiqladi"],
+        rows, "Hozircha to‘lov yozuvi yo‘q.",
+    )
+
+
+_PAGE_CSS = """
+:root { --bg:#f3f6fb; --paper:#ffffff; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb;
+  --blue:#2563eb; --blue-soft:#eff6ff; --red:#dc2626; --red-soft:#fef2f2; --green:#059669;
+  --green-soft:#ecfdf5; --amber:#d97706; --amber-soft:#fffbeb; --violet:#7c3aed; --violet-soft:#f5f3ff;
+  --head:#1e3a8a; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f172a; --paper:#111827; --ink:#e5e7eb;
+  --muted:#9ca3af; --line:#374151; --blue-soft:#172554; --red-soft:#3b0d0d; --green-soft:#052e2b;
+  --amber-soft:#3a2504; --violet-soft:#2e1065; --head:#1e40af; } }
+* { box-sizing:border-box; }
+body { margin:0; padding:16px; background:var(--bg); color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif; }
+.doc { max-width:1100px; margin:0 auto; }
+header h1 { margin:0; font-size:22px; }
+header p { margin:6px 0 14px; color:var(--muted); font-size:14px; }
+.howto { background:var(--paper); border:1px dashed var(--line); border-radius:12px; padding:10px 14px;
+  font-size:15px; margin-bottom:14px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
+.card { cursor:pointer; text-align:left; border:2px solid transparent; border-radius:16px; padding:16px;
+  font:inherit; color:var(--ink); transition:transform .15s ease, box-shadow .15s ease, border-color .15s; }
+.card:hover, .card:focus-visible { transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,.12); outline:none; }
+.card.active { border-color:currentColor; }
+.card .ico { font-size:30px; display:block; }
+.card .label { display:block; font-size:16px; font-weight:600; margin-top:6px; }
+.card .num { display:block; font-size:30px; font-weight:800; margin-top:4px; }
+.card .sub { display:block; font-size:13px; color:var(--muted); margin-top:2px; }
+.card.c-students { background:var(--blue-soft); color:var(--blue); }
+.card.c-debtors { background:var(--red-soft); color:var(--red); }
+.card.c-groups { background:var(--green-soft); color:var(--green); }
+.card.c-teachers { background:var(--violet-soft); color:var(--violet); }
+.card.c-payments { background:var(--amber-soft); color:var(--amber); }
+.toolbar { position:sticky; top:0; z-index:5; background:var(--bg); padding:12px 0; display:flex; gap:8px; }
+.toolbar input { flex:1; min-width:0; font-size:17px; padding:12px 14px; border-radius:12px;
+  border:2px solid var(--line); background:var(--paper); color:var(--ink); }
+.toolbar input:focus { border-color:var(--blue); outline:none; }
+.toolbar button { font-size:15px; padding:0 14px; border-radius:12px; border:2px solid var(--line);
+  background:var(--paper); color:var(--ink); cursor:pointer; white-space:nowrap; }
+.panel { background:var(--paper); border-radius:14px; padding:16px; margin-top:14px;
+  box-shadow:0 2px 10px rgba(0,0,0,.06); animation:pop .2s ease; }
+.panel[hidden] { display:none; }
+@keyframes pop { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+.panel-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; }
+.panel h2 { margin:0; font-size:19px; }
+.shown { color:var(--muted); font-size:14px; }
+.hint { color:var(--muted); margin:6px 0 10px; font-size:14px; }
+.table-wrap { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+th, td { border-bottom:1px solid var(--line); padding:9px 10px; text-align:left; vertical-align:top; white-space:nowrap; }
+th { background:var(--head); color:#fff; font-weight:600; position:sticky; top:0; }
+td.wrap { white-space:normal; min-width:160px; }
+td.num { text-align:right; }
+td.debt { color:var(--red); font-weight:700; }
+td.paid { color:var(--green); font-weight:700; }
+tr[hidden] { display:none; }
+mark { background:#fde68a; color:#111827; border-radius:3px; }
+.badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; }
+.badge.warn { background:#fef3c7; color:#92400e; font-weight:600; }
+.badge.muted { background:#e5e7eb; color:#374151; }
+.empty, .nothing { color:var(--muted); font-size:15px; }
+details { margin-top:22px; background:var(--paper); border-radius:14px; padding:12px 16px; }
+summary { cursor:pointer; font-weight:600; }
+details h2 { font-size:15px; }
+.footer { margin:24px 0 8px; font-size:13px; color:var(--muted); text-align:center; }
+@media (max-width:520px) { .card .num { font-size:24px; } .card { padding:12px; } }
+"""
+
+_PAGE_JS = """
+(function () {
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+  var panels = Array.prototype.slice.call(document.querySelectorAll('.panel'));
+  var search = document.getElementById('q');
+  var current = 'all';
+  function rowsOf(panel) { return Array.prototype.slice.call(panel.querySelectorAll('tbody tr')); }
+  function apply() {
+    var q = (search.value || '').trim().toLowerCase();
+    panels.forEach(function (panel) {
+      var sec = panel.getAttribute('data-sec');
+      var visibleSection = current === 'all' || current === sec;
+      var shown = 0, rows = rowsOf(panel);
+      rows.forEach(function (tr) {
+        var hit = !q || (tr.getAttribute('data-search') || '').indexOf(q) !== -1;
+        tr.hidden = !hit;
+        if (hit) { shown++; }
+      });
+      var nothing = panel.querySelector('.nothing');
+      if (nothing) { nothing.hidden = shown !== 0; }
+      var counter = panel.querySelector('[data-count-for]');
+      if (counter) { counter.textContent = rows.length ? (shown + ' / ' + rows.length + ' ta') : ''; }
+      panel.hidden = !visibleSection || (q && current === 'all' && shown === 0 && rows.length > 0);
+    });
+  }
+  function open(sec) {
+    current = sec;
+    cards.forEach(function (c) { c.classList.toggle('active', c.getAttribute('data-target') === sec); });
+    apply();
+    var target = document.getElementById('sec-' + sec);
+    if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }
+  cards.forEach(function (card) {
+    card.addEventListener('click', function () {
+      var sec = card.getAttribute('data-target');
+      open(current === sec ? 'all' : sec);
+    });
+  });
+  search.addEventListener('input', apply);
+  document.getElementById('show-all').addEventListener('click', function () {
+    search.value = ''; open('all'); window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  apply();
+})();
+"""
+
+
+def build_html_report(sheets_data, now_human, report=None, payments=None):
+    """
+    Single self-contained, offline HTML page ("10-year-old friendly"):
+    five big clickable cards (👥 Faol talabalar, ⚠️ Qarzdorlar, 📚 Guruhlar,
+    👨‍🏫 Ustozlar, 💳 To‘lovlar) — a tap opens exactly that list — plus one
+    instant search box that filters every list while typing.
+    """
+    report = report or compute_report_from_raw(sheets_data)
+    view = build_backup_view(sheets_data, report, payments)
+
+    cards_spec = [
+        ("students", "👥", "Faol talabalar", len(view["students"]), "hozir o‘qiyapti"),
+        ("debtors", "⚠️", "Qarzdorlar", len(view["debtors"]),
+         f"{_fmt_uzs(view['total_debt'])} so'm qarz"),
+        ("groups", "📚", "Guruhlar", len(view["groups"]), "barcha guruhlar"),
+        ("teachers", "👨‍🏫", "Ustozlar", len(view["teachers"]), "dars beradi"),
+        ("payments", "💳", "To‘lovlar", len(view["payments"]),
+         f"{_fmt_uzs(view['payments_total'])} so'm"),
+    ]
+    cards = "".join(
+        f"<button type='button' class='card c-{sec}' data-target='{sec}' aria-controls='sec-{sec}'>"
+        f"<span class='ico'>{ico}</span><span class='label'>{html.escape(label)}</span>"
+        f"<span class='num'>{num}</span><span class='sub'>{html.escape(sub)}</span></button>"
+        for sec, ico, label, num, sub in cards_spec
+    )
+    panels = (
+        _render_students_panel(view["students"])
+        + _render_debtors_panel(view["debtors"], view["total_debt"])
+        + _render_groups_panel(view["groups"])
+        + _render_teachers_panel(view["teachers"])
+        + _render_payments_panel(view["payments"], view["payments_total"])
+    )
 
     order = ["Baza_Talabalar", "Ustozlar", "Guruhlar", "Qiziquvchilar_Lidlar"]
     titles = {
@@ -377,72 +698,34 @@ def build_html_report(sheets_data, now_human, report=None):
         if tab not in order:
             raw_sections.append(render_table(f"Dars va to'lov jurnali: {tab}", h, r))
 
-    kpis = (
-        f"<div class='kpi'><span>👥 Faol talabalar</span><b>{report['active_students']}</b></div>"
-        f"<div class='kpi good'><span>✅ To‘lov qilganlar</span><b>{report['paid_students']}</b></div>"
-        f"<div class='kpi bad'><span>⚠️ Qarzdorlar</span><b>{report['debtor_students']}</b></div>"
-        f"<div class='kpi bad'><span>💰 Jami qarz</span><b>{_fmt_uzs(report['total_debt'])} so'm</b></div>"
-    )
-    source_note = (
-        "Qarzdorlik bot bilan bir xil hisob-kitob asosida (joriy sikl + yopilgan sikllar + avvalgi qarzlar) hisoblandi."
-        if report.get("source") == "bot"
-        else "Qarzdorlik «Qarzdor_Oylar» ustuni va guruh oylik to‘lovi asosida hisoblandi."
-    )
-
     return f"""<!DOCTYPE html>
 <html lang="uz">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Mishkat NTM — Kunlik hisobot ({now_human})</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background: #f4f6f9; color: #1f2937; margin: 0; padding: 16px; }}
-  .doc {{ max-width: 1100px; margin: 0 auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); }}
-  .header {{ border-bottom: 2px solid #1e3a8a; padding-bottom: 14px; margin-bottom: 20px; }}
-  .header h1 {{ margin: 0; font-size: 20px; color: #1e3a8a; }}
-  .header p {{ margin: 6px 0 0; font-size: 13px; color: #4b5563; }}
-  .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 8px; }}
-  .kpi {{ background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; }}
-  .kpi span {{ display: block; font-size: 13px; color: #374151; }}
-  .kpi b {{ display: block; font-size: 24px; margin-top: 6px; color: #1e40af; }}
-  .kpi.good {{ background: #ecfdf5; border-color: #a7f3d0; }} .kpi.good b {{ color: #047857; }}
-  .kpi.bad {{ background: #fef2f2; border-color: #fecaca; }} .kpi.bad b {{ color: #b91c1c; }}
-  .note {{ font-size: 12px; color: #6b7280; margin: 6px 0 18px; }}
-  h2 {{ font-size: 16px; color: #111827; margin: 26px 0 10px; border-left: 4px solid #2563eb; padding-left: 10px; }}
-  .table-wrap {{ overflow-x: auto; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  th, td {{ border: 1px solid #d1d5db; padding: 8px 10px; text-align: left; white-space: nowrap; vertical-align: top; }}
-  td.wrap {{ white-space: normal; min-width: 180px; }}
-  td.num {{ text-align: right; }}
-  td.debt {{ color: #b91c1c; font-weight: 600; }}
-  th {{ background: #1e3a8a; color: #fff; font-weight: 600; }}
-  tr:nth-child(even) {{ background: #f9fafb; }}
-  tfoot td {{ background: #fef2f2; }}
-  .badge {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; }}
-  .badge.warn {{ background: #fef3c7; color: #92400e; font-weight: 600; }}
-  .badge.muted {{ background: #e5e7eb; color: #374151; }}
-  .ok {{ background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 10px 14px; border-radius: 8px; font-size: 14px; }}
-  .empty {{ color: #6b7280; font-style: italic; font-size: 13px; }}
-  details {{ margin-top: 28px; }}
-  summary {{ cursor: pointer; font-weight: 600; color: #1e3a8a; font-size: 15px; }}
-  .footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; }}
-</style>
+<title>Mishkat NTM — Kunlik hisobot ({html.escape(now_human)})</title>
+<style>{_PAGE_CSS}</style>
 </head>
 <body>
 <div class="doc">
-  <div class="header">
-    <h1>MISHKAT NODAVLAT TA'LIM MUASSASASI</h1>
-    <p>Kunlik hisobot • Sana va vaqt: <b>{html.escape(now_human)} (Toshkent)</b></p>
+  <header>
+    <h1>🕌 Mishkat NTM — kunlik hisobot</h1>
+    <p>📅 {html.escape(now_human)} (Toshkent vaqti)</p>
+  </header>
+  <div class="howto">👆 Kartochkani bosing — kerakli ro‘yxat ochiladi. 🔎 Pastdagi qutiga ism yoki guruh yozing — darhol topiladi.</div>
+  <nav class="cards">{cards}</nav>
+  <div class="toolbar">
+    <input id="q" type="search" placeholder="🔎 Ism, guruh yoki telefon yozing..." autocomplete="off" aria-label="Qidirish">
+    <button type="button" id="show-all">🏠 Hammasi</button>
   </div>
-  <div class="kpis">{kpis}</div>
-  <p class="note">{html.escape(source_note)}</p>
-  {''.join(sections)}
+  <main>{panels}</main>
   <details>
     <summary>📂 To‘liq zaxira jadvallari (barcha varaqlar)</summary>
     {''.join(raw_sections)}
   </details>
   <div class="footer">Hurmat bilan,<br>Mishkat Nodavlat Ta'lim Muassasasi!</div>
 </div>
+<script>{_PAGE_JS}</script>
 </body>
 </html>"""
 
@@ -481,6 +764,8 @@ def main():
     # 2. Google Sheets barcha varaqlarni o'qib, sodda rasmiy HTML hujjat yaratish
     sheets_data = {}
     if spreadsheet_id and os.path.exists(creds_path):
+        import gspread
+
         gc = gspread.service_account(filename=creds_path)
         sh = gc.open_by_key(spreadsheet_id)
         for ws in sh.worksheets():
@@ -498,9 +783,11 @@ def main():
             print(f"Bot debt logic failed, using raw-sheet calculation: {exc}")
             report = None
 
+    payments = load_payments_from_db(db_path) or None
+
     html_backup_file = os.path.join(BACKUP_DIR, f"Mishkat_Hisobot_{now_file}.html")
     with open(html_backup_file, "w", encoding="utf-8") as f:
-        f.write(build_html_report(sheets_data, now_human, report))
+        f.write(build_html_report(sheets_data, now_human, report, payments))
 
     # 14 kundan eski lokal nusxalarni tozalash
     cutoff = datetime.now().timestamp() - (14 * 86400)

@@ -17,7 +17,7 @@ import aiosqlite
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
 from app.config import DB_PATH
 from app.database import AUDIT_PAYMENT_CONFIRMED, AUDIT_PAYMENT_REVERTED, get_user, get_user_lang
@@ -27,6 +27,7 @@ from app.keyboards import (
     admin_more_menu_kb,
     get_main_menu_kb,
     teacher_more_menu_kb,
+    year_rollover_kb,
 )
 from app.locales import MONTHS_UZ, button_texts, t
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager, parse_weekdays
@@ -45,6 +46,7 @@ CASH_TEXTS = button_texts("menu_rahbar_cash")
 ATT_CONTROL_TEXTS = button_texts("menu_rahbar_attendance")
 MANAGE_TEXTS = button_texts("menu_rahbar_manage")
 SALARY_TEXTS = button_texts("menu_teacher_salary")
+ROLLOVER_TEXTS = button_texts("menu_year_rollover")
 
 
 async def _active_role(user_id: int) -> str:
@@ -303,6 +305,76 @@ async def cmd_rahbar_manage(message: Message, state: FSMContext) -> None:
     await state.clear()
     lang = await get_user_lang(message.from_user.id)
     await message.answer(t("manage_menu_title", lang), reply_markup=get_main_menu_kb("admin", lang), parse_mode="HTML")
+    await message.answer(
+        t("year_rollover_inline_hint", lang), reply_markup=year_rollover_kb(lang, "ask")
+    )
+
+
+def rollover_target_year(day: date) -> int:
+    """Manual trigger: in December prepare next year, otherwise the current year."""
+    return day.year + 1 if day.month == 12 else day.year
+
+
+@router.message(F.text.in_(ROLLOVER_TEXTS))
+async def cmd_year_rollover(message: Message, state: FSMContext) -> None:
+    if not message.from_user or not await _is_admin(message.from_user.id):
+        return
+    await state.clear()
+    lang = await get_user_lang(message.from_user.id)
+    new_year = rollover_target_year(today_tashkent())
+    await message.answer(
+        t("year_rollover_confirm", lang, old=new_year - 1, new=new_year),
+        reply_markup=year_rollover_kb(lang, "confirm", new_year),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("yr_roll:"))
+async def cb_year_rollover(callback: CallbackQuery) -> None:
+    if not callback.from_user or not await _is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+    lang = await get_user_lang(callback.from_user.id)
+    parts = (callback.data or "").split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    if action == "ask":
+        await callback.answer()
+        new_year = rollover_target_year(today_tashkent())
+        if callback.message:
+            await callback.message.answer(
+                t("year_rollover_confirm", lang, old=new_year - 1, new=new_year),
+                reply_markup=year_rollover_kb(lang, "confirm", new_year),
+                parse_mode="HTML",
+            )
+        return
+    if action == "no":
+        await callback.answer()
+        if callback.message:
+            try:
+                await callback.message.edit_text(t("year_rollover_cancelled", lang))
+            except Exception:
+                await callback.message.answer(t("year_rollover_cancelled", lang))
+        return
+    if action == "go" and len(parts) > 2 and parts[2].isdigit():
+        await callback.answer("⏳")
+        new_year = int(parts[2])
+        if callback.message:
+            try:
+                await callback.message.edit_text(t("year_rollover_running", lang))
+            except Exception:
+                logger.debug("rollover running notice edit failed", exc_info=True)
+        from app.scheduler import format_rollover_report, run_year_rollover
+
+        try:
+            result = await run_year_rollover(None, new_year, notify=False)
+            text = format_rollover_report(result)
+        except Exception:
+            logger.exception("Manual year rollover failed")
+            text = t("error_friendly", lang)
+        if callback.message:
+            await callback.message.answer(text, parse_mode="HTML")
+        return
+    await callback.answer()
 
 
 @router.message(F.text.in_(REPORT_TEXTS))

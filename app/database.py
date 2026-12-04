@@ -268,6 +268,28 @@ async def init_db() -> None:
         )
         # Mishkat AI assistant: pending write drafts (✅ Tasdiqlash / ❌ Bekor
         # qilish). Nothing is changed in Sheets/SQLite until the creator confirms.
+        # Idempotent notifications + parent invite requests (see their modules).
+        from app.notify_dedupe import _CREATE_SQL as _NOTIFY_SQL
+
+        await db.execute(_NOTIFY_SQL)
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS parent_join_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_telegram_id INTEGER NOT NULL,
+                parent_username TEXT,
+                parent_name TEXT NOT NULL,
+                parent_type TEXT NOT NULL DEFAULT 'father',
+                phone TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                children_json TEXT NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'latn',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                student_ids TEXT NOT NULL DEFAULT ''
+            );
+            """
+        )
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS ai_drafts (
