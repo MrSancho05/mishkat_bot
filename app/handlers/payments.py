@@ -96,6 +96,22 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_remind_debtors": "📢 Eslatma yuborish",
         "btn_debtors_compact": "🔼 Qisqacha",
+        "debtors_card_header": (
+            "💳 <b>QARZDOR TALABALAR RO‘YXATI</b>\n\n"
+            "👥 Jami qarzdorlar: <b>{count} nafar</b>\n"
+            "💰 Umumiy qarz: <b>{total} so‘m</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "debtors_card_header_cont": "💳 <b>QARZDOR TALABALAR</b> (davomi, {page}-sahifa)\n━━━━━━━━━━━━━━━━━━━━",
+        "debtor_card": (
+            "<b>{index}.</b> 👤 <b>{name}</b>\n"
+            "📚 Guruh: {group}\n"
+            "🗓 Oy: {period}\n"
+            "💵 Qarz: <b>{amount} so‘m</b>\n"
+            "📞 Tel: {phone}"
+        ),
+        "debtor_phone_missing": "Kiritilmagan",
+        "debtor_period_previous": "Avvalgi qarz",
         "btn_debtors_detailed": "📄 Batafsil",
         "debtor_compact_line": (
             "• <b>{name}</b> ({group})\n"
@@ -183,6 +199,22 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_remind_debtors": "📢 Эслатма юбориш",
         "btn_debtors_compact": "🔼 Қисқача",
+        "debtors_card_header": (
+            "💳 <b>ҚАРЗДОР ТАЛАБАЛАР РЎЙХАТИ</b>\n\n"
+            "👥 Жами қарздорлар: <b>{count} нафар</b>\n"
+            "💰 Умумий қарз: <b>{total} сўм</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "debtors_card_header_cont": "💳 <b>ҚАРЗДОР ТАЛАБАЛАР</b> (давоми, {page}-саҳифа)\n━━━━━━━━━━━━━━━━━━━━",
+        "debtor_card": (
+            "<b>{index}.</b> 👤 <b>{name}</b>\n"
+            "📚 Гуруҳ: {group}\n"
+            "🗓 Ой: {period}\n"
+            "💵 Қарз: <b>{amount} сўм</b>\n"
+            "📞 Тел: {phone}"
+        ),
+        "debtor_phone_missing": "Киритилмаган",
+        "debtor_period_previous": "Аввалги қарз",
         "btn_debtors_detailed": "📄 Батафсил",
         "debtor_compact_line": (
             "• <b>{name}</b> ({group})\n"
@@ -2208,14 +2240,66 @@ def _format_unpaid_cycles_block(cycles: list[dict[str, Any]], lang: str) -> str:
     return "\n" + "\n".join(parts) + tail
 
 
+DEBTORS_PAGE_LIMIT = 3800  # safely below Telegram's 4096-character limit
+
+
+def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
+    """One student card: every field on its own line, values HTML-escaped."""
+    phone = str(entry.get("phone") or "").strip()
+    if not phone or phone in {"—", "-", "Ma'lumot kiritilmagan"}:
+        phone_txt = _lt("debtor_phone_missing", lang)
+    else:
+        phone_txt = html.escape(phone)
+    return _lt(
+        "debtor_card",
+        lang,
+        index=int(index),
+        name=html.escape(str(entry.get("name") or "—")),
+        group=html.escape(str(entry.get("group") or "—")),
+        period=html.escape(str(entry.get("period") or "—")),
+        amount=_format_uzs(int(entry.get("amount") or 0)),
+        phone=phone_txt,
+    )
+
+
+def build_debtor_card_pages(
+    entries: list[dict[str, Any]], lang: str, limit: int = DEBTORS_PAGE_LIMIT
+) -> list[str]:
+    """
+    💳 QARZDOR TALABALAR RO‘YXATI: totals header, then one card per student,
+    cards separated by a blank line, numbering continued across pages, and
+    every page kept under `limit` characters (never hits Telegram's 4096 cap).
+    Returns [] when there are no debtors.
+    """
+    if not entries:
+        return []
+    total = sum(int(e.get("amount") or 0) for e in entries)
+    first_header = _lt(
+        "debtors_card_header", lang, count=len(entries), total=_format_uzs(total)
+    )
+    pages: list[str] = []
+    current = first_header
+    cards_on_page = 0
+    for idx, entry in enumerate(entries, 1):
+        addition = "\n\n" + format_debtor_card(idx, entry, lang)
+        if cards_on_page and len(current) + len(addition) > limit:
+            pages.append(current)
+            current = _lt("debtors_card_header_cont", lang, page=len(pages) + 1)
+            cards_on_page = 0
+        current += addition
+        cards_on_page += 1
+    pages.append(current)
+    return pages
+
+
 def _paginate_lines(header: str, lines: list[str], footer: str) -> list[str]:
     pages: list[str] = []
     current = header
     for line in lines:
-        addition = f"\n{line}"
+        addition = f"\n\n{line}"
         if len(current) + len(addition) > 3600 and current != header:
             pages.append(current)
-            current = f"{header}\n{line}"
+            current = f"{header}\n\n{line}"
         else:
             current += addition
     if len(current) + len(footer) > 4000:
@@ -2243,6 +2327,7 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
     header = t("debtors_list_header", lang)
     compact_lines: list[str] = []
     detailed_lines: list[str] = []
+    card_entries: list[dict[str, Any]] = []
     grand_total = 0
 
     legacy_map_local = {
@@ -2357,16 +2442,27 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
                 total=_format_uzs(total_debt),
             )
         extra_lines = format_admin_extra_lines(child, lang) if child else ""
-        compact_lines.append(
-            _lt(
-                "debtor_compact_line",
-                lang,
-                name=name,
-                group=group,
-                phone=stu_phone_link,
-                total=_format_uzs(total_debt),
+        period_raw = str(d.get("Qarzdor_Oylar", "") or "").strip()
+        if period_raw.isdigit() or not period_raw or period_raw == "0":
+            period_txt = cycle_title or (
+                _lt("debtor_period_previous", lang) if child and child["legacy"] else period_raw or "—"
             )
+            if period_raw.isdigit() and period_raw != "0" and cycle_title:
+                period_txt = f"{cycle_title} ({period_raw})"
+        else:
+            period_txt = ", ".join(x.strip() for x in period_raw.split(";") if x.strip())
+        card_entries.append(
+            {
+                "name": str(d.get("F.I.O.", "") or "").strip() or str(d.get("Talaba_ID", "")),
+                "group": str(group_name or "").strip(),
+                "period": period_txt,
+                "amount": int(total_debt or 0),
+                "phone": str(d.get("Talaba_Tel") or "").strip()
+                or str(d.get("Otasi_Tel") or "").strip()
+                or str(d.get("Onasi_Tel") or "").strip(),
+            }
         )
+        compact_lines.append(card_entries[-1]["name"])
         detailed_lines.append(
             f"• <b>{name}</b> ({group}) — <i>{debts}</i> | {amount_part}\n"
             f"  {lesson_stats_line}\n"
@@ -2388,7 +2484,7 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         total=_format_uzs(grand_total),
     )
     return {
-        "compact": _paginate_lines(header, compact_lines, footer),
+        "compact": build_debtor_card_pages(card_entries, lang),
         "detailed": _paginate_lines(header, detailed_lines, footer),
     }
 

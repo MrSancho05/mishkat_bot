@@ -22,7 +22,7 @@ from aiogram.types import (
 
 import app.config as _app_config
 from app import database
-from app.scheduler import schedule_group_initial_notice
+from app.scheduler import schedule_group_initial_notice, send_group_chat_message
 from app.utils import (
     build_per_day_lesson_time,
     format_lesson_time_display,
@@ -1439,7 +1439,7 @@ async def _broadcast_group_update(
             )
             sent_count += 1
         except Exception:
-            pass
+            logging.getLogger(__name__).warning("[GROUP_NOTICE] delivery failed (site 1441)", exc_info=True)
     return sent_count
 
 
@@ -1481,32 +1481,31 @@ async def _notify_upfront_cycle_payment(
             card_owner=html.escape(card_owner or "—"),
         )
 
-    # 1. Group TG chat announcement (if linked)
-    group_tg_cid = str(group.get("Guruh_TG_Chat_ID", "")).strip()
-    if group_tg_cid and re.fullmatch(r"-?\d+", group_tg_cid):
-        g_lang = "latn"
-        fee_blk = (
-            f"\n💰 Oylik to‘lov summasi: <b>{html.escape(format_uzs(fee_per_student, g_lang))}</b>"
-            if fee_per_student > 0
-            else ""
+    # 1. Group TG chat announcement (Sheets id, else the SQLite /link_group copy)
+    g_lang = "latn"
+    fee_blk = (
+        f"\n💰 Oylik to‘lov summasi: <b>{html.escape(format_uzs(fee_per_student, g_lang))}</b>"
+        if fee_per_student > 0
+        else ""
+    )
+    try:
+        await send_group_chat_message(
+            bot,
+            group,
+            _lt(
+                "upfront_cycle_group_notice",
+                g_lang,
+                group=html.escape(canonical),
+                cycle_title=html.escape(cycle_title),
+                start_date=html.escape(format_uz_date(start_raw, g_lang)),
+                end_date=html.escape(format_uz_date(end_raw, g_lang)),
+                fee_block=fee_blk,
+                card_block=_card_block_for(g_lang),
+            ),
+            tag="[UPFRONT_CYCLE]",
         )
-        try:
-            await bot.send_message(
-                chat_id=int(group_tg_cid),
-                text=_lt(
-                    "upfront_cycle_group_notice",
-                    g_lang,
-                    group=html.escape(canonical),
-                    cycle_title=html.escape(cycle_title),
-                    start_date=html.escape(format_uz_date(start_raw, g_lang)),
-                    end_date=html.escape(format_uz_date(end_raw, g_lang)),
-                    fee_block=fee_blk,
-                    card_block=_card_block_for(g_lang),
-                ),
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+    except Exception:
+        logging.getLogger(__name__).warning("[GROUP_NOTICE] delivery failed (site 1508)", exc_info=True)
 
     if not active_students:
         return
@@ -1546,7 +1545,7 @@ async def _notify_upfront_cycle_payment(
                     parse_mode="HTML",
                 )
             except Exception:
-                pass
+                logging.getLogger(__name__).warning("[GROUP_NOTICE] delivery failed (site 1548)", exc_info=True)
 
         for col in ("Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
             raw_p = str(stu.get(col, "")).strip()
@@ -1603,7 +1602,7 @@ async def _notify_upfront_cycle_payment(
                 parse_mode="HTML",
             )
         except Exception:
-            pass
+            logging.getLogger(__name__).warning("[GROUP_NOTICE] delivery failed (site 1605)", exc_info=True)
 
 
 def _format_student_contact_block(

@@ -259,6 +259,79 @@ def _safe_limit_message(text: str, limit: int = 4085) -> str:
     return "\n".join(lines) + "\n..."
 
 
+# Only Telegram's own HTML tags are removed; a literal "<x>" in a name stays.
+_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|span|tg-spoiler|tg-emoji|blockquote)(?:\s[^>]*)?>",
+    re.IGNORECASE,
+)
+
+
+def html_to_plain(text: str) -> str:
+    """Telegram-HTML -> plain text (used when Telegram rejects the markup)."""
+    return html.unescape(_TAG_RE.sub("", str(text or "")))
+
+
+def _is_parse_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "can't parse entities" in msg or "unsupported start tag" in msg or (
+        "parse" in msg and "entit" in msg
+    )
+
+
+async def deliver_message(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+    *,
+    tag: str = "[SEND]",
+) -> bool:
+    """
+    The single low-level sender every notification goes through.
+    - Telegram flood limit (RetryAfter): waits and retries (up to 3 times).
+    - Broken HTML (a stray '<' / '&' in a name): re-sent once as plain text,
+      so the message is never dropped because of markup.
+    - Every failure is logged with the chat id and the Telegram reason.
+    Never raises (except TelegramMigrateToChat, handled by group senders).
+    Returns True only when Telegram accepted the message.
+    """
+    safe_text = _safe_limit_message(text, limit=4085)
+    parse_mode: Optional[str] = "HTML"
+    for _attempt in range(3):
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=safe_text,
+                reply_markup=reply_markup,
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
+            logger.debug("%s delivered to %s", tag, chat_id)
+            return True
+        except TelegramMigrateToChat:
+            # Group -> supergroup: the caller stores the new id and re-sends.
+            raise
+        except TelegramRetryAfter as exc:
+            logger.warning("%s flood limit for %s, retry in %ss", tag, chat_id, exc.retry_after)
+            await asyncio.sleep(exc.retry_after + 0.5)
+        except TelegramBadRequest as exc:
+            if parse_mode and _is_parse_error(exc):
+                logger.warning("%s HTML rejected for %s (%s): re-sending as plain text", tag, chat_id, exc)
+                parse_mode = None
+                safe_text = _safe_limit_message(html_to_plain(text), limit=4085)
+                continue
+            logger.warning("%s Cannot send to %s: %s", tag, chat_id, exc)
+            return False
+        except TelegramForbiddenError as exc:
+            logger.warning("%s Blocked by %s: %s", tag, chat_id, exc)
+            return False
+        except Exception as exc:
+            logger.exception("%s Unexpected error sending to %s: %s", tag, chat_id, exc)
+            return False
+    logger.warning("%s Gave up sending to %s after retries", tag, chat_id)
+    return False
+
+
 async def _safe_send_message(
     bot: Bot,
     chat_id: int | str,
@@ -269,6 +342,8 @@ async def _safe_send_message(
     """`dedupe` = (entity_type, group, student_id, date_or_cycle): skip unchanged repeats."""
     parsed_id = _parse_int_chat_id(chat_id)
     if parsed_id is None:
+        if normalize_chat_id_text(chat_id):
+            logger.warning("[SEND] Skipped: %r is not a valid chat id", chat_id)
         return False
     if dedupe is not None:
         from app.notify_dedupe import send_once
@@ -277,38 +352,9 @@ async def _safe_send_message(
             dedupe,
             parsed_id,
             text,
-            lambda: _safe_send_message(bot, parsed_id, text, reply_markup),
+            lambda: deliver_message(bot, parsed_id, text, reply_markup, tag=f"[{dedupe[0].upper()}]"),
         )
-    safe_text = _safe_limit_message(text, limit=4085)
-    try:
-        await bot.send_message(
-            chat_id=parsed_id,
-            text=safe_text,
-            reply_markup=reply_markup,
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
-        return True
-    except TelegramRetryAfter as exc:
-        await asyncio.sleep(exc.retry_after + 0.5)
-        try:
-            await bot.send_message(
-                chat_id=parsed_id,
-                text=safe_text,
-                reply_markup=reply_markup,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-            return True
-        except Exception as retry_err:
-            logger.warning("Failed retry send_message to %s: %s", parsed_id, retry_err)
-            return False
-    except (TelegramForbiddenError, TelegramBadRequest) as exc:
-        logger.warning("Cannot send message to %s: %s", parsed_id, exc)
-        return False
-    except Exception as exc:
-        logger.exception("Unexpected error sending message to %s: %s", parsed_id, exc)
-        return False
+    return await deliver_message(bot, parsed_id, text, reply_markup)
 
 
 async def _persist_migrated_group_chat(group_name: str, new_chat_id: int) -> None:
@@ -333,6 +379,46 @@ async def _persist_migrated_group_chat(group_name: str, new_chat_id: int) -> Non
         )
 
 
+async def resolve_group_chat_id(group: Optional[dict[str, Any]]) -> Optional[int]:
+    """
+    Linked Telegram chat of a group: Guruhlar.Guruh_TG_Chat_ID first, then the
+    copy /link_group stored in SQLite (exact name, then a loose name match so
+    'Kids 2' / 'kids  2' / 'Kids-2' spelling drift between Sheets and SQLite
+    never loses the link).
+    """
+    if not group:
+        return None
+    group_name = str(group.get("Guruh_Nomi") or "").strip()
+    chat_id = _parse_int_chat_id(group.get("Guruh_TG_Chat_ID"))
+    if chat_id is not None:
+        return chat_id
+    if not group_name:
+        return None
+    try:
+        chat_id = _parse_int_chat_id(await get_group_tg_chat_id(group_name))
+    except Exception:
+        logger.exception("[GROUP_MSG] SQLite chat id lookup failed for %r", group_name)
+        chat_id = None
+    if chat_id is not None:
+        return chat_id
+    try:
+        from app.sheets import normalize_sheet_base
+
+        target = normalize_sheet_base(group_name)
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT group_name, tg_chat_id FROM group_counters "
+                "WHERE tg_chat_id IS NOT NULL AND tg_chat_id != '';"
+            ) as cur:
+                rows = await cur.fetchall()
+        for name, cid in rows:
+            if normalize_sheet_base(str(name)) == target:
+                return _parse_int_chat_id(cid)
+    except Exception:
+        logger.exception("[GROUP_MSG] Loose chat id lookup failed for %r", group_name)
+    return None
+
+
 async def send_group_chat_message(
     bot: Bot,
     group: Optional[dict[str, Any]],
@@ -343,42 +429,25 @@ async def send_group_chat_message(
     dedupe: Optional[tuple[str, str, str, str]] = None,
 ) -> bool:
     """
-    Sends `text` to the group's linked Telegram chat (Guruh_TG_Chat_ID).
+    Sends `text` to the group's linked Telegram chat.
     `dedupe` = (entity_type, group, student_id, date_or_cycle): an unchanged
-    repeat of the same broadcast is skipped (see app.notify_dedupe).
+    repeat of the same broadcast is skipped (see app.notify_dedupe); the key
+    uses the RESOLVED chat id, so relinking a group never blocks a message.
 
-    - The chat id is normalized (quotes / spaces / '.0' removed).
-    - When the group was upgraded to a supergroup (TelegramMigrateToChat), the
-      new id is written to Guruhlar + SQLite and the message is re-sent at once.
-    - Every skip / failure is logged with `tag` ([GROUP_MSG] / [INITIAL_NOTICE]).
+    - Chat id: Guruh_TG_Chat_ID, else SQLite (/link_group), else loose name match.
+    - Supergroup upgrade (TelegramMigrateToChat): the new id is stored in
+      Guruhlar + SQLite and the message is re-sent at once.
+    - Flood limits are retried, broken HTML falls back to plain text, and
+      every skip / failure is logged with `tag`.
     Never raises. Returns True only when the message was delivered.
     """
     if not group:
         logger.warning("%s Skipped: group record not found", tag)
         return False
-    if dedupe is not None:
-        from app.notify_dedupe import send_once
-
-        target = str(group.get("Guruh_TG_Chat_ID") or "").strip() or "group"
-        return await send_once(
-            dedupe,
-            f"group:{target}",
-            text,
-            lambda: send_group_chat_message(
-                bot, group, text, tag=tag, reply_markup=reply_markup
-            ),
-        )
     group_name = str(group.get("Guruh_Nomi") or "").strip()
-    raw_id = group.get("Guruh_TG_Chat_ID")
-    chat_id = _parse_int_chat_id(raw_id)
-    if chat_id is None and normalize_chat_id_text(raw_id):
-        # Sheets may have mangled the id (e.g. scientific notation): fall back to
-        # the copy kept in SQLite when one exists.
-        try:
-            chat_id = _parse_int_chat_id(await get_group_tg_chat_id(group_name))
-        except Exception:
-            chat_id = None
+    chat_id = await resolve_group_chat_id(group)
     if chat_id is None:
+        raw_id = group.get("Guruh_TG_Chat_ID")
         if normalize_chat_id_text(raw_id):
             logger.warning(
                 "%s Skipped for %r: Guruh_TG_Chat_ID %r is not a valid chat id",
@@ -387,46 +456,39 @@ async def send_group_chat_message(
                 raw_id,
             )
         else:
-            logger.info("%s Skipped for %r: no Guruh_TG_Chat_ID linked", tag, group_name)
+            logger.warning("%s Skipped for %r: no Telegram group linked (/link_group)", tag, group_name)
         return False
 
-    safe_text = _safe_limit_message(text, limit=4085)
-    for attempt in range(3):
-        try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=safe_text,
-                reply_markup=reply_markup,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-            return True
-        except TelegramMigrateToChat as exc:
-            new_id = int(exc.migrate_to_chat_id)
-            logger.warning(
-                "%s Chat of %r migrated to supergroup: %s -> %s (retrying)",
-                tag,
-                group_name,
-                chat_id,
-                new_id,
-            )
-            await _persist_migrated_group_chat(group_name, new_id)
-            group["Guruh_TG_Chat_ID"] = str(new_id)
-            chat_id = new_id
-        except TelegramRetryAfter as exc:
-            await asyncio.sleep(exc.retry_after + 0.5)
-        except (TelegramForbiddenError, TelegramBadRequest) as exc:
-            logger.warning(
-                "%s Failed for %r (chat %s): %s", tag, group_name, chat_id, exc
-            )
-            return False
-        except Exception as exc:
-            logger.exception(
-                "%s Unexpected error for %r (chat %s): %s", tag, group_name, chat_id, exc
-            )
-            return False
-    logger.warning("%s Gave up sending to %r (chat %s)", tag, group_name, chat_id)
-    return False
+    async def _send() -> bool:
+        nonlocal chat_id
+        ok = False
+        for _attempt in range(2):
+            try:
+                ok = await deliver_message(bot, chat_id, text, reply_markup, tag=tag)
+                break
+            except TelegramMigrateToChat as exc:
+                new_id = int(exc.migrate_to_chat_id)
+                logger.warning(
+                    "%s Chat of %r migrated to supergroup: %s -> %s (retrying)",
+                    tag,
+                    group_name,
+                    chat_id,
+                    new_id,
+                )
+                await _persist_migrated_group_chat(group_name, new_id)
+                group["Guruh_TG_Chat_ID"] = str(new_id)
+                chat_id = new_id
+        if ok:
+            logger.info("%s Delivered to %r (chat %s)", tag, group_name, chat_id)
+        else:
+            logger.warning("%s FAILED for %r (chat %s)", tag, group_name, chat_id)
+        return ok
+
+    if dedupe is not None:
+        from app.notify_dedupe import send_once
+
+        return await send_once(dedupe, f"group:{chat_id}", text, _send)
+    return await _send()
 
 
 def _extract_latest_cycle_completion_data(
@@ -636,7 +698,7 @@ async def handle_cycle_completion(
     owner_esc = html.escape(card_owner)
 
     # Group Telegram chat reminder (Latin script)
-    if _parse_int_chat_id(group.get("Guruh_TG_Chat_ID")):
+    if (await resolve_group_chat_id(group)):
         group_msg = (
             "🔔 <b>O‘quv oyi yakunlandi!</b>\n\n"
             f"📚 Guruh: <b>{grp_escaped}</b>\n"
@@ -1000,7 +1062,7 @@ async def process_lesson_reminders(bot: Bot) -> None:
         last_1h_reminded = counter.get("last_1h_reminded_date") if counter else None
 
         active_in_group = students_by_group.get(group_name.lower(), [])
-        group_tg_id = _parse_int_chat_id(group.get("Guruh_TG_Chat_ID"))
+        group_tg_id = (await resolve_group_chat_id(group))
 
         # --- Tier 1: Advance reminder ---
         target_advance_date: Optional[date] = None
@@ -1401,7 +1463,7 @@ async def auto_publish_pending_topics(bot: Bot) -> None:
 
         # 1. Group Telegram Chat (Latin)
         if group:
-            if _parse_int_chat_id(group.get("Guruh_TG_Chat_ID")) is not None:
+            if (await resolve_group_chat_id(group)) is not None:
                 grp_msg = _format_topic_group_block(
                     group_name=canonical_name,
                     topic_rows=topic_rows,
@@ -1954,7 +2016,7 @@ async def weekly_debt_reminder(bot: Bot) -> None:
     #    not yet reminded this ISO week; nothing is sent once everyone has paid.
     for grp in groups:
         grp_name = str(grp.get("Guruh_Nomi", "")).strip()
-        if not grp_name or not _parse_int_chat_id(grp.get("Guruh_TG_Chat_ID")):
+        if not grp_name or not (await resolve_group_chat_id(grp)):
             continue
         if await maybe_send_group_weekly_reminder(bot, grp_name, group=grp):
             await asyncio.sleep(0.5)
@@ -1996,8 +2058,9 @@ async def maybe_send_group_weekly_reminder(
             group = await asyncio.to_thread(sheets.get_group, clean_name)
         if not group:
             return False
-        group_tg_id = _parse_int_chat_id(group.get("Guruh_TG_Chat_ID"))
+        group_tg_id = (await resolve_group_chat_id(group))
         if not group_tg_id:
+            logger.info("[GROUP_WEEKLY] Skipped %r: no Telegram group linked", clean_name)
             return False
 
         canonical_group = str(group.get("Guruh_Nomi", "")).strip() or clean_name
@@ -2063,7 +2126,7 @@ async def send_group_initial_notice(
             return False
         canonical_group = str(group.get("Guruh_Nomi", "")).strip() or clean_name
         raw_chat = group.get("Guruh_TG_Chat_ID")
-        if not _parse_int_chat_id(raw_chat):
+        if not await resolve_group_chat_id(group):
             logger.warning(
                 "[INITIAL_NOTICE] Skipped %r: Guruh_TG_Chat_ID missing/invalid (%r)",
                 canonical_group,

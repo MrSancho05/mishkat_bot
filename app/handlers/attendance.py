@@ -618,17 +618,21 @@ async def _safe_send(
     the message is skipped when this chat already got exactly this content.
     """
 
+    from app.scheduler import deliver_message
+
+    parsed = _parse_int(chat_id)
+    if parsed is None:
+        logger.warning("[ATTENDANCE] Skipped: %r is not a valid chat id", chat_id)
+        return False
+    chat_id = parsed
+
     async def _send() -> bool:
         try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                reply_markup=reply_markup,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
+            return await deliver_message(
+                bot, chat_id, text, reply_markup, tag=f"[{(dedupe or ('SEND',))[0].upper()}]"
             )
-            return True
         except Exception:
+            logger.exception("[ATTENDANCE] Send to %s crashed", chat_id)
             return False
 
     return await send_once(dedupe, chat_id, text, _send)
@@ -857,18 +861,17 @@ async def _broadcast_group_lesson_progress(
     lesson_date: date,
     topic: str,
     teacher_name: str,
+    session: Optional[int] = None,
 ) -> bool:
     """
     Posts the clean "📋 Dars yakunlandi" progress summary to the linked group
     Telegram chat (Guruh_TG_Chat_ID). It never contains student names, absences
     or debts. Returns True only when the message was delivered; never raises.
     """
-    if not group or not _parse_int(group.get("Guruh_TG_Chat_ID")):
-        logging.getLogger(__name__).info(
-            "[GROUP_MSG] Lesson progress skipped for %r: no group chat linked",
-            group_name,
-        )
-        return False
+    if not group:
+        # The Sheets read failed: build a minimal record so the chat id can
+        # still be resolved from SQLite (/link_group stores it there too).
+        group = {"Guruh_Nomi": group_name, "Guruh_TG_Chat_ID": ""}
     clean_topic = " ".join(str(topic or "").split())
     topic_line = (
         t("group_lesson_progress_topic_line", "latn", topic=html.escape(clean_topic))
@@ -886,10 +889,21 @@ async def _broadcast_group_lesson_progress(
         optional_topic_line=topic_line,
         teacher_name=html.escape(teacher_name or "—"),
     )
-    session_key = lesson_date.isoformat()
-    return await send_group_chat_message(
-        bot, group, text, dedupe=("attendance_group", group_name, "", session_key)
+    session_key = lesson_date.isoformat() + (f"#{session}" if session else "")
+    delivered = await send_group_chat_message(
+        bot,
+        group,
+        text,
+        tag="[GROUP_ATTENDANCE]",
+        dedupe=("attendance_group", group_name, "", session_key),
     )
+    logging.getLogger(__name__).info(
+        "[GROUP_ATTENDANCE] %s %s -> %s",
+        group_name,
+        session_key,
+        "delivered (or unchanged repeat)" if delivered else "NOT delivered",
+    )
+    return delivered
 
 
 async def _trigger_cycle_completion(
@@ -954,8 +968,13 @@ async def _trigger_cycle_completion(
             card_owner=owner_esc,
         )
 
-    if _parse_int(group.get("Guruh_TG_Chat_ID")):
-        await send_group_chat_message(bot, group, _build_cycle_end_text("latn"))
+    await send_group_chat_message(
+        bot,
+        group,
+        _build_cycle_end_text("latn"),
+        tag="[CYCLE_END]",
+        dedupe=("cycle_end_group", group_name, "", str(cycle_title or "")),
+    )
 
     active_students = [
         s
@@ -1633,7 +1652,11 @@ async def submit_attendance(
     att_key = lesson_date.isoformat() + (f"#{lesson_session}" if lesson_session else "")
 
     async def _after_save() -> dict[str, Any]:
-        group = await sheets.a_get_group(group_name)
+        try:
+            group = await sheets.a_get_group(group_name)
+        except Exception:
+            logger.exception("[ATTENDANCE] Group read failed after save: %s", group_name)
+            group = None
         new_count = (
             _parse_int(mark_result.get("lesson_count"))
             or _parse_int(group.get("Otilgan_Dars_Hisoblagich") if group else None)
@@ -1644,7 +1667,10 @@ async def submit_attendance(
             or _parse_int(group.get("Oylik_Dars_Soni") if group else None)
             or 12
         )
-        await upsert_group_counter(group_name, lesson_count=new_count)
+        try:
+            await upsert_group_counter(group_name, lesson_count=new_count)
+        except Exception:
+            logger.exception("[ATTENDANCE] Counter mirror failed: %s", group_name)
         # Exact ordinal of the lesson date inside its monthly cycle (1-dars ... N-dars).
         dars_raqami = _parse_int(mark_result.get("lesson_number")) or new_count or 1
 
@@ -1656,11 +1682,39 @@ async def submit_attendance(
         present_count = sum(1 for m in marks_map.values() if m == "✅")
         absent_count = sum(1 for m in marks_map.values() if m == "❌")
 
-        lesson_topic = await _get_silent_lesson_topic(group_name, lesson_date)
+        try:
+            lesson_topic = await _get_silent_lesson_topic(group_name, lesson_date)
+        except Exception:
+            logger.exception("[ATTENDANCE] Topic lookup failed: %s", group_name)
+            lesson_topic = None
         mavzu = str(lesson_topic.get("topic") or "").strip() if lesson_topic else ""
-        teacher_name = await _resolve_teacher_name(
-            sheets, group, user_id, actor_name or str(user_id)
-        )
+        try:
+            teacher_name = await _resolve_teacher_name(
+                sheets, group, user_id, actor_name or str(user_id)
+            )
+        except Exception:
+            logger.exception("[ATTENDANCE] Teacher name lookup failed: %s", group_name)
+            teacher_name = actor_name or "—"
+
+        # Group chat progress summary FIRST (no student names / absences /
+        # debts), so nothing later can prevent it. An unchanged re-submit is
+        # skipped by the notification_hashes dedupe, never by a resubmit flag.
+        group_chat_sent = False
+        try:
+            group_chat_sent = await _broadcast_group_lesson_progress(
+                bot=bot,
+                group=group,
+                group_name=group_name,
+                cycle_title=cycle_title,
+                lesson_num=dars_raqami,
+                total_lessons=limit,
+                lesson_date=lesson_date,
+                topic=mavzu,
+                teacher_name=teacher_name,
+                session=lesson_session,
+            )
+        except Exception:
+            logger.exception("[GROUP_ATTENDANCE] Broadcast crashed for %s", group_name)
 
         students_sent = 0
         parents_sent = 0
@@ -1671,7 +1725,12 @@ async def submit_attendance(
         marked_students = [
             students_by_id[sid] for sid in marks_map if sid in students_by_id
         ]
-        debt_details = await compute_debt_details_map(sheets, marked_students)
+        try:
+            debt_details = await compute_debt_details_map(sheets, marked_students)
+        except Exception:
+            # Debt notes are optional: attendance notices must still go out.
+            logger.exception("[ATTENDANCE] Debt lookup failed: %s", group_name)
+            debt_details = {}
         debt_map = {
             sid: int(child.get("total_sum") or 0) for sid, child in debt_details.items()
         }
@@ -1924,21 +1983,6 @@ async def submit_attendance(
             else:
                 absent_items.append(item_payload)
 
-        # Group chat progress summary (no student names / absences / debts). Sent once
-        # per lesson - an edited re-submission does not spam the group again.
-        if not is_resubmit:
-            await _broadcast_group_lesson_progress(
-                bot=bot,
-                group=group,
-                group_name=group_name,
-                cycle_title=cycle_title,
-                lesson_num=dars_raqami,
-                total_lessons=limit,
-                lesson_date=lesson_date,
-                topic=mavzu,
-                teacher_name=teacher_name,
-            )
-
         if (not is_resubmit) and group and new_count >= limit:
             await _trigger_cycle_completion(
                 bot=bot,
@@ -2010,9 +2054,18 @@ async def submit_attendance(
                 dedupe=("attendance_admin", group_name, "", att_key),
             )
 
+        logger.info(
+            "[ATTENDANCE] %s %s: group_chat=%s students=%d parents=%d",
+            group_name,
+            att_key,
+            group_chat_sent,
+            students_sent,
+            parents_sent,
+        )
         return {
             "students_sent": students_sent,
             "parents_sent": parents_sent,
+            "group_chat_sent": group_chat_sent,
             "lesson_number": dars_raqami,
             "is_resubmit": is_resubmit,
             "cycle_title": cycle_title,

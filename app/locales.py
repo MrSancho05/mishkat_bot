@@ -1610,7 +1610,7 @@ TEXTS: dict[str, dict[str, str]] = {
 
         # Debtors & Contacts
         "debtors_list_header": "⚠️ <b>Qarzdor talabalar ro‘yxati:</b>\n",
-        "debtors_empty": "✅ Hozirda qarzdor talabalar mavjud emas.",
+        "debtors_empty": "✅ Hozirda qarzdor talabalar yo‘q!",
         "debtor_item": "• <b>{student_name}</b> ({group}) — <i>{debts}</i> | Tel: {phone}",
         "contacts_header": "👥 <b>{group} guruhi kontaktlari:</b>\n",
         "contact_student_item": "• <b>{student_name}</b>\n  📞 {phone} | {tg}",
@@ -3121,7 +3121,7 @@ TEXTS: dict[str, dict[str, str]] = {
 
         # Debtors & Contacts
         "debtors_list_header": "⚠️ <b>Қарздор талабалар рўйхати:</b>\n",
-        "debtors_empty": "✅ Ҳозирда қарздор талабалар мавжуд эмас.",
+        "debtors_empty": "✅ Ҳозирда қарздор талабалар йўқ!",
         "debtor_item": "• <b>{student_name}</b> ({group}) — <i>{debts}</i> | Тел: {phone}",
         "contacts_header": "👥 <b>{group} гуруҳи контактлари:</b>\n",
         "contact_student_item": "• <b>{student_name}</b>\n  📞 {phone} | {tg}",

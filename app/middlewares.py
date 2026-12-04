@@ -454,3 +454,148 @@ class CallbackAnswerGuardRequestMiddleware(BaseRequestMiddleware):
             except Exception:
                 _mw_logger.debug("could not deliver late callback text", exc_info=True)
         return True
+
+
+# ----------------------------------------------------------------------
+# Outbound message safety net (every bot.send_message in the whole bot)
+# ----------------------------------------------------------------------
+
+TELEGRAM_TEXT_LIMIT = 4096
+_HTML_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|span|tg-spoiler|tg-emoji|blockquote)(?:\s[^>]*)?>",
+    re.IGNORECASE,
+)
+
+
+def split_message_text(text: str, limit: int = TELEGRAM_TEXT_LIMIT - 96) -> list[str]:
+    """
+    Splits a long message into Telegram-sized parts on blank lines first,
+    then on single line breaks (HTML tags in this bot never span lines),
+    and only as a last resort inside a line.
+    """
+    text = str(text or "")
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    current = ""
+    for block in text.split("\n\n"):
+        pieces = [block]
+        if len(block) > limit:
+            pieces = []
+            line_buf = ""
+            for line in block.split("\n"):
+                while len(line) > limit:
+                    if line_buf:
+                        pieces.append(line_buf)
+                        line_buf = ""
+                    pieces.append(line[:limit])
+                    line = line[limit:]
+                candidate = f"{line_buf}\n{line}" if line_buf else line
+                if len(candidate) > limit:
+                    pieces.append(line_buf)
+                    line_buf = line
+                else:
+                    line_buf = candidate
+            if line_buf:
+                pieces.append(line_buf)
+        for piece in pieces:
+            candidate = f"{current}\n\n{piece}" if current else piece
+            if len(candidate) > limit:
+                if current:
+                    parts.append(current)
+                current = piece
+            else:
+                current = candidate
+    if current:
+        parts.append(current)
+    return [p for p in parts if p.strip()] or [text[:limit]]
+
+
+def _is_html_parse_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "can't parse entities" in msg or "unsupported start tag" in msg or (
+        "parse" in msg and "entit" in msg
+    )
+
+
+class OutboundMessageSafetyRequestMiddleware(BaseRequestMiddleware):
+    """
+    Wraps every sendMessage request of the bot:
+    - texts longer than 4096 chars are split into several messages (the
+      keyboard stays on the last one) instead of crashing;
+    - Telegram flood limits (RetryAfter) are waited out and retried;
+    - a message whose HTML Telegram rejects (stray '<' / '&' from a name) is
+      re-sent once as plain text, so it is never dropped because of markup;
+    - every final failure is logged with the chat id and Telegram's reason
+      and then re-raised, so callers keep their own error handling.
+    """
+
+    async def __call__(
+        self,
+        make_request: NextRequestMiddlewareType,
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        import asyncio
+        import html as _html
+
+        from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+        from aiogram.methods import SendMessage
+
+        if not isinstance(method, SendMessage):
+            return await make_request(bot, method)
+
+        async def _send(m: Any) -> Any:
+            plain_done = False
+            for _attempt in range(3):
+                try:
+                    return await make_request(bot, m)
+                except TelegramRetryAfter as exc:
+                    _mw_logger.warning(
+                        "[SEND] flood limit for chat %s, retrying in %ss", m.chat_id, exc.retry_after
+                    )
+                    await asyncio.sleep(float(exc.retry_after) + 0.5)
+                except TelegramBadRequest as exc:
+                    if m.parse_mode and not plain_done and _is_html_parse_error(exc):
+                        _mw_logger.warning(
+                            "[SEND] HTML rejected for chat %s (%s): re-sending as plain text",
+                            m.chat_id,
+                            exc,
+                        )
+                        m = m.model_copy(
+                            update={
+                                "text": _html.unescape(_HTML_TAG_RE.sub("", m.text)),
+                                "parse_mode": None,
+                                "entities": None,
+                            }
+                        )
+                        plain_done = True
+                        continue
+                    _mw_logger.warning("[SEND] FAILED for chat %s: %s", m.chat_id, exc)
+                    raise
+                except Exception as exc:
+                    _mw_logger.warning(
+                        "[SEND] FAILED for chat %s: %s: %s", m.chat_id, type(exc).__name__, exc
+                    )
+                    raise
+            _mw_logger.warning("[SEND] gave up for chat %s after flood retries", m.chat_id)
+            return await make_request(bot, m)
+
+        text = str(method.text or "")
+        if len(text) <= TELEGRAM_TEXT_LIMIT:
+            return await _send(method)
+        chunks = split_message_text(text)
+        _mw_logger.info("[SEND] long text (%d chars) split into %d parts for chat %s",
+                        len(text), len(chunks), method.chat_id)
+        result = None
+        for idx, chunk in enumerate(chunks):
+            is_last = idx == len(chunks) - 1
+            part = method.model_copy(
+                update={
+                    "text": chunk,
+                    "reply_markup": method.reply_markup if is_last else None,
+                    "entities": None,
+                }
+            )
+            result = await _send(part)
+        return result

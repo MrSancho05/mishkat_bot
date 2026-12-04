@@ -18,7 +18,7 @@ from aiogram.types import (
 
 from app.utils import format_lesson_time_display, today_tashkent
 from app.config import ADMIN_IDS, DB_PATH, TZ
-from app.scheduler import normalize_chat_id_text, send_group_chat_message
+from app.scheduler import normalize_chat_id_text, resolve_group_chat_id, send_group_chat_message
 from app.database import (
     get_group_topics_history,
     get_lesson_topic,
@@ -491,7 +491,7 @@ async def publish_group_topics(
 
     # 1. Group Telegram Chat (Latin script)
     if group:
-        grp_tg_cid = _parse_int_chat_id(group.get("Guruh_TG_Chat_ID"))
+        grp_tg_cid = await resolve_group_chat_id(group)
         if grp_tg_cid is not None:
             grp_msg = _format_topic_announcement_message(
                 group_name=group_name,

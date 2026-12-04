@@ -22,6 +22,7 @@ from app.handlers.start import router as start_router
 from app.handlers.students import router as students_router
 from app.middlewares import (
     CallbackAnswerGuardRequestMiddleware,
+    OutboundMessageSafetyRequestMiddleware,
     CallbackAutoAnswerMiddleware,
     MainAdminRoleSwitchMenuMiddleware,
     CallbackDataShortenerRequestMiddleware,
@@ -66,6 +67,8 @@ async def main() -> None:
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
     bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
     bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
+    # Innermost: logging, flood retries, HTML fallback, long-text split.
+    bot.session.middleware(OutboundMessageSafetyRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
 
     state_guard = StateGuardMiddleware()
