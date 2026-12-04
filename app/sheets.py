@@ -4622,6 +4622,192 @@ class SheetsManager:
         return ws
 
     # ------------------------------------------------------------------
+    # Year-end rollover ({Group}_{Y} -> {Group}_{Y+1}, hide previous year)
+    # ------------------------------------------------------------------
+
+    def rollover_year(
+        self, new_year: Optional[int] = None, hide_previous: bool = True
+    ) -> dict[str, Any]:
+        """
+        Idempotent year-end rollover.
+
+        1. For every active (non-reserve) group creates '{Group}_{new_year}' and
+           writes a carry-forward block: schedule + every active student with
+           their open balance (Qarzdor_Oylar). The block title never matches
+           CYCLE_TITLE_RE, so cycle parsers ignore it; the next cycle is simply
+           appended below it by create_cycle_table.
+        2. Every other '*_{old_year}' (annual) tab gets a '*_{new_year}'
+           counterpart with the same header row.
+        3. All '*_{old_year}' tabs are hidden (updateSheetProperties hidden=True).
+           Hidden tabs stay fully readable/writable through the API, so a cycle
+           that started in December keeps working until it ends.
+
+        Running it twice is safe: existing tabs / blocks are detected and kept.
+        """
+        target_year = int(new_year or now_tashkent().year)
+        old_year = target_year - 1
+        result: dict[str, Any] = {
+            "old_year": old_year,
+            "new_year": target_year,
+            "created": [],
+            "existing": [],
+            "annual_created": [],
+            "hidden": [],
+            "students": 0,
+            "errors": [],
+        }
+        with self._lock:
+            ss = self._get_spreadsheet()
+            groups = [
+                g
+                for g in self.get_all_groups()
+                if str(g.get("Guruh_Nomi") or "").strip()
+                and str(g.get("Guruh_Nomi")).strip().casefold()
+                != RESERVE_GROUP_NAME.casefold()
+                and not re.match(
+                    r"^Zaxira\b", str(g.get("Guruh_Nomi")).strip(), re.IGNORECASE
+                )
+            ]
+            group_tab_titles: set[str] = set()
+
+            for grp in groups:
+                name = str(grp["Guruh_Nomi"]).strip()
+                try:
+                    try:
+                        existing_ws = self._open_group_year_ws(ss, name, target_year)
+                    except gspread.WorksheetNotFound:
+                        existing_ws = None
+                    ws = self.get_or_create_group_year_sheet(name, target_year)
+                    group_tab_titles.add(ws.title)
+                    result["existing" if existing_ws is not None else "created"].append(
+                        ws.title
+                    )
+                    students = self.get_all_students(group_name=name, active_only=True)
+                    result["students"] += self._write_rollover_block(
+                        ws, grp, students, old_year, target_year
+                    )
+                except Exception as exc:
+                    _sheets_logger.exception("Year rollover failed for %s", name)
+                    result["errors"].append(f"{name}: {exc}")
+
+            # Annual (non-group) tabs: '*_{old_year}' -> '*_{new_year}'.
+            all_tabs = list(self._execute_with_retry(ss.worksheets))
+            existing_titles = {w.title for w in all_tabs}
+            group_names = [str(g["Guruh_Nomi"]).strip() for g in groups]
+            old_suffix = f"_{old_year}"
+            old_tabs = [w for w in all_tabs if w.title.endswith(old_suffix)]
+            for ws in old_tabs:
+                is_group_tab = any(
+                    match_group_sheet_title_loose(ws.title, gname) == old_year
+                    for gname in group_names
+                )
+                if is_group_tab:
+                    continue
+                new_title = ws.title[: -len(old_suffix)] + f"_{target_year}"
+                if new_title in existing_titles:
+                    continue
+                try:
+                    header_row = self._execute_with_retry(ws.row_values, 1)
+                    self._get_or_create_worksheet(
+                        new_title,
+                        headers=[str(h) for h in header_row] or None,
+                        rows=int(getattr(ws, "row_count", 200) or 200),
+                        cols=max(int(getattr(ws, "col_count", 26) or 26), 1),
+                    )
+                    self._created_titles.discard(new_title)
+                    existing_titles.add(new_title)
+                    result["annual_created"].append(new_title)
+                except Exception as exc:
+                    _sheets_logger.exception("Annual tab rollover failed for %s", ws.title)
+                    result["errors"].append(f"{ws.title}: {exc}")
+
+            if hide_previous:
+                hide_requests = []
+                for ws in old_tabs:
+                    if getattr(ws, "isSheetHidden", False):
+                        continue
+                    hide_requests.append(
+                        {
+                            "updateSheetProperties": {
+                                "properties": {"sheetId": ws.id, "hidden": True},
+                                "fields": "hidden",
+                            }
+                        }
+                    )
+                    result["hidden"].append(ws.title)
+                if hide_requests:
+                    try:
+                        self._execute_with_retry(
+                            ss.batch_update, {"requests": hide_requests}
+                        )
+                    except Exception as exc:
+                        _sheets_logger.exception("Hiding %s tabs failed", old_year)
+                        result["errors"].append(f"hide {old_year}: {exc}")
+                        result["hidden"] = []
+
+            self._tab_list_cache = None
+            invalidate = getattr(self, "invalidate_all_caches", None)
+            if callable(invalidate):
+                try:
+                    invalidate()
+                except Exception:
+                    _sheets_logger.exception("Cache invalidation after rollover failed")
+        _sheets_logger.info(
+            "[ROLLOVER] %s -> %s: created=%d existing=%d annual=%d hidden=%d errors=%d",
+            old_year,
+            target_year,
+            len(result["created"]),
+            len(result["existing"]),
+            len(result["annual_created"]),
+            len(result["hidden"]),
+            len(result["errors"]),
+        )
+        return result
+
+    def _write_rollover_block(
+        self,
+        ws: gspread.Worksheet,
+        group: dict[str, Any],
+        students: list[dict[str, Any]],
+        old_year: int,
+        new_year: int,
+    ) -> int:
+        """Writes the carry-forward block once; returns the number of students."""
+        block_title = f"🔁 {old_year} → {new_year} o'tkazma"
+        all_values = self._execute_with_retry(ws.get_all_values)
+        for row in all_values:
+            if row and str(row[0]).strip() == block_title:
+                return 0
+        name = str(group.get("Guruh_Nomi") or "").strip()
+        old_tab = make_safe_sheet_title(name, str(old_year))
+        rows: list[list[str]] = [
+            [block_title, "", "", ""],
+            ["Dars_Kunlari", str(group.get("Dars_Kunlari") or ""), "Dars_Vaqti",
+             str(group.get("Dars_Vaqti") or "")],
+            ["Oylik_Dars_Soni", str(group.get("Oylik_Dars_Soni") or ""),
+             "Kunlik_Dars_Soni", str(group.get("Kunlik_Dars_Soni") or "1")],
+            ["Ustoz_ID", str(group.get("Ustoz_ID") or ""), "Oldingi_jadval", old_tab],
+            ["Talaba_ID", "F.I.O.", "Holat", "Qarzdor_Oylar"],
+        ]
+        for stu in students:
+            rows.append(
+                [
+                    str(stu.get("Talaba_ID") or ""),
+                    str(stu.get("F.I.O.") or ""),
+                    str(stu.get("Status") or "Faol"),
+                    str(stu.get("Qarzdor_Oylar") or "0") or "0",
+                ]
+            )
+        has_content = any(any(str(c).strip() for c in r) for r in all_values)
+        start_row = len(all_values) + 2 if has_content else 1
+        self._execute_with_retry(
+            ws.batch_update,
+            [{"range": f"A{start_row}:D{start_row + len(rows) - 1}", "values": rows}],
+            value_input_option="RAW",
+        )
+        return len(students)
+
+    # ------------------------------------------------------------------
     # Annual group archive (HTML report of {Group}_{year-1})
     # ------------------------------------------------------------------
 

@@ -2322,16 +2322,25 @@ def _system_prompt(ctx: ToolContext) -> str:
     )
 
 
+_DECLARATION_CACHE: dict[str, list[Any]] = {}
+
+
 def _function_declarations(role: str) -> list[Any]:
+    """Built once per role and reused by every Gemini round (faster replies)."""
+    cached = _DECLARATION_CACHE.get(role)
+    if cached is not None:
+        return cached
     from google.genai import types
 
-    return [
+    decls = [
         types.FunctionDeclaration(
             name=name, description=desc, parameters_json_schema=schema
         )
         for name, (roles, desc, schema, _fn) in TOOLS.items()
         if role in roles
     ]
+    _DECLARATION_CACHE[role] = decls
+    return decls
 
 
 def _response_text(resp: Any) -> str:

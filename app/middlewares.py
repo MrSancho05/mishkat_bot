@@ -67,6 +67,7 @@ _MAIN_MENU_KEYS = (
     "menu_rahbar_cash",
     "menu_rahbar_attendance",
     "menu_rahbar_manage",
+    "menu_year_rollover",
 )
 
 # Current labels plus legacy ones (older reply keyboards may still be on screen).
@@ -335,3 +336,121 @@ class MainAdminRoleSwitchMenuMiddleware(BaseRequestMiddleware):
                 except Exception:
                     _mw_logger.exception("Could not add the role switch button")
         return await make_request(bot, method)
+
+
+# ----------------------------------------------------------------------
+# Instant inline buttons: every callback query is answered within
+# AUTO_ANSWER_DELAY seconds, so Telegram never shows a spinning button while a
+# handler is still reading / writing Google Sheets.
+# ----------------------------------------------------------------------
+
+AUTO_ANSWER_DELAY = 0.3
+_ANSWERED_TTL = 600.0
+# callback_query_id -> (answered_at_monotonic | None, chat_id)
+_CALLBACK_REGISTRY: "OrderedDict[str, list[Any]]" = OrderedDict()
+
+
+def _registry_prune() -> None:
+    import time as _t
+
+    now = _t.monotonic()
+    while _CALLBACK_REGISTRY:
+        key, (answered_at, _cid, created) = next(iter(_CALLBACK_REGISTRY.items()))
+        if now - created < _ANSWERED_TTL:
+            break
+        _CALLBACK_REGISTRY.pop(key, None)
+
+
+def mark_callback_answered(query_id: str) -> bool:
+    """Marks the query answered; False when it already was (second answer)."""
+    import time as _t
+
+    entry = _CALLBACK_REGISTRY.get(query_id)
+    if entry is None:
+        _CALLBACK_REGISTRY[query_id] = [_t.monotonic(), None, _t.monotonic()]
+        return True
+    if entry[0] is not None:
+        return False
+    entry[0] = _t.monotonic()
+    return True
+
+
+class CallbackAutoAnswerMiddleware(BaseMiddleware):
+    """
+    Outer callback_query middleware: if the handler has not answered the query
+    after AUTO_ANSWER_DELAY seconds, it is answered silently (spinner stops at
+    once); when the handler ends without answering, it is answered right away.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        import asyncio
+        import time as _t
+
+        if not isinstance(event, CallbackQuery):
+            return await handler(event, data)
+        _registry_prune()
+        chat_id = event.message.chat.id if event.message else (event.from_user.id if event.from_user else None)
+        _CALLBACK_REGISTRY[event.id] = [None, chat_id, _t.monotonic()]
+        bot = data.get("bot")
+
+        async def _auto_answer() -> None:
+            if bot is None:
+                return
+            entry = _CALLBACK_REGISTRY.get(event.id)
+            if entry is None or entry[0] is not None:
+                return
+            try:
+                await bot.answer_callback_query(event.id)
+            except Exception:
+                _mw_logger.debug("auto answer failed", exc_info=True)
+
+        async def _delayed() -> None:
+            await asyncio.sleep(AUTO_ANSWER_DELAY)
+            await _auto_answer()
+
+        timer = asyncio.create_task(_delayed())
+        try:
+            return await handler(event, data)
+        finally:
+            timer.cancel()
+            await _auto_answer()
+
+
+class CallbackAnswerGuardRequestMiddleware(BaseRequestMiddleware):
+    """
+    Outgoing middleware for answerCallbackQuery: a second answer of the same
+    query (auto-answer already happened) is never sent to Telegram (it would
+    fail); its text, if any, is delivered as a normal message instead.
+    """
+
+    async def __call__(
+        self,
+        make_request: NextRequestMiddlewareType,
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        from aiogram.methods import AnswerCallbackQuery
+
+        if not isinstance(method, AnswerCallbackQuery):
+            return await make_request(bot, method)
+        query_id = str(method.callback_query_id)
+        if mark_callback_answered(query_id):
+            try:
+                return await make_request(bot, method)
+            except Exception:
+                _mw_logger.debug("answerCallbackQuery failed (query too old?)", exc_info=True)
+                return True
+        text = (method.text or "").strip()
+        entry = _CALLBACK_REGISTRY.get(query_id)
+        chat_id = entry[1] if entry else None
+        if text and text not in {"⏳", "✅"} and chat_id:
+            try:
+                await bot.send_message(chat_id, text, parse_mode=None)
+            except Exception:
+                _mw_logger.debug("could not deliver late callback text", exc_info=True)
+        return True

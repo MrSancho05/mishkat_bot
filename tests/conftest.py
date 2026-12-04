@@ -60,6 +60,15 @@ class FakeWS:
                 for j, v in enumerate(vals):
                     self._set(r + i, c + j, v)
 
+    def row_values(self, n: int):
+        return list(self.rows[n - 1]) if 0 < n <= len(self.rows) else []
+
+    def update(self, a1, values, **_kw):
+        r, c = a1_to_rc(a1.split(":")[0])
+        for i, vals in enumerate(values):
+            for j, v in enumerate(vals):
+                self._set(r + i, c + j, v)
+
     def add_cols(self, n: int) -> None:
         self.col_count += n
 
@@ -90,9 +99,21 @@ class FakeSS:
     def worksheets(self):
         return list(self.sheets.values())
 
+    def add_worksheet(self, title, rows=100, cols=26):
+        ws = FakeWS(title, [])
+        ws.id = max((w.id for w in self.sheets.values()), default=0) + 1
+        ws.row_count, ws.col_count = rows, cols
+        self.sheets[title] = ws
+        return ws
+
     def batch_update(self, body):
         for req in body.get("requests", []):
             self.requests.append(req)
+            props = (req.get("updateSheetProperties") or {}).get("properties")
+            if props and "hidden" in props:
+                for w in self.sheets.values():
+                    if w.id == props["sheetId"]:
+                        w.isSheetHidden = bool(props["hidden"])
             ins = req.get("insertRange")
             if ins and ins.get("shiftDimension") == "COLUMNS":
                 rng = ins["range"]

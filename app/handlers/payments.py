@@ -55,6 +55,7 @@ from app.keyboards import (
     students_list_kb,
 )
 from app.locales import (
+    strip_empty_card_lines,
     button_texts,
     format_human_cycle_title,
     format_lesson_line,
@@ -260,7 +261,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
 def _lt(key: str, lang: str = "latn", **kwargs: Any) -> str:
     safe_lang = lang if lang in LOCAL_TEXTS else "latn"
     template = LOCAL_TEXTS[safe_lang].get(key) or LOCAL_TEXTS["latn"].get(key, key)
-    return template.format(**kwargs) if kwargs else template
+    return strip_empty_card_lines(template.format(**kwargs)) if kwargs else template
 
 
 def _parse_chat_id(val: Any) -> Optional[int]:
@@ -378,21 +379,11 @@ async def _resolve_debtor_stats(
 
 
 def _get_payment_card_info() -> tuple[str, str]:
-    card_number = (
-        getattr(config, "PAYMENT_CARD_NUMBER", None)
-        or getattr(config, "CARD_NUMBER", None)
-        or os.getenv("PAYMENT_CARD_NUMBER", "").strip()
-        or os.getenv("CARD_NUMBER", "").strip()
-        or "—"
-    )
-    card_owner = (
-        getattr(config, "PAYMENT_CARD_OWNER", None)
-        or getattr(config, "CARD_OWNER", None)
-        or os.getenv("PAYMENT_CARD_OWNER", "").strip()
-        or os.getenv("CARD_OWNER", "").strip()
-        or "—"
-    )
-    return str(card_number).strip(), str(card_owner).strip()
+    """Configured payment card; '—' placeholders are stripped from messages."""
+    from app.config import get_payment_card
+
+    card_number, card_owner = get_payment_card()
+    return card_number or "—", card_owner or "—"
 
 
 def _normalize_phone(raw_phone: str) -> str:

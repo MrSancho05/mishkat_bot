@@ -78,21 +78,11 @@ TIME_RE = re.compile(r"^(\d{1,2})[:.](\d{2})$")
 
 
 def _get_payment_card_info() -> tuple[str, str]:
-    card_number = (
-        getattr(config, "PAYMENT_CARD_NUMBER", None)
-        or getattr(config, "CARD_NUMBER", None)
-        or os.getenv("PAYMENT_CARD_NUMBER", "").strip()
-        or os.getenv("CARD_NUMBER", "").strip()
-        or "—"
-    )
-    card_owner = (
-        getattr(config, "PAYMENT_CARD_OWNER", None)
-        or getattr(config, "CARD_OWNER", None)
-        or os.getenv("PAYMENT_CARD_OWNER", "").strip()
-        or os.getenv("CARD_OWNER", "").strip()
-        or "—"
-    )
-    return str(card_number).strip(), str(card_owner).strip()
+    """Configured payment card; '—' placeholders are stripped from messages."""
+    from app.config import get_payment_card
+
+    card_number, card_owner = get_payment_card()
+    return card_number or "—", card_owner or "—"
 
 
 def _get_default_monthly_fee() -> int:
@@ -274,10 +264,21 @@ async def _safe_send_message(
     chat_id: int | str,
     text: str,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
+    dedupe: Optional[tuple[str, str, str, str]] = None,
 ) -> bool:
+    """`dedupe` = (entity_type, group, student_id, date_or_cycle): skip unchanged repeats."""
     parsed_id = _parse_int_chat_id(chat_id)
     if parsed_id is None:
         return False
+    if dedupe is not None:
+        from app.notify_dedupe import send_once
+
+        return await send_once(
+            dedupe,
+            parsed_id,
+            text,
+            lambda: _safe_send_message(bot, parsed_id, text, reply_markup),
+        )
     safe_text = _safe_limit_message(text, limit=4085)
     try:
         await bot.send_message(
@@ -339,9 +340,12 @@ async def send_group_chat_message(
     *,
     tag: str = "[GROUP_MSG]",
     reply_markup: Optional[InlineKeyboardMarkup] = None,
+    dedupe: Optional[tuple[str, str, str, str]] = None,
 ) -> bool:
     """
     Sends `text` to the group's linked Telegram chat (Guruh_TG_Chat_ID).
+    `dedupe` = (entity_type, group, student_id, date_or_cycle): an unchanged
+    repeat of the same broadcast is skipped (see app.notify_dedupe).
 
     - The chat id is normalized (quotes / spaces / '.0' removed).
     - When the group was upgraded to a supergroup (TelegramMigrateToChat), the
@@ -352,6 +356,18 @@ async def send_group_chat_message(
     if not group:
         logger.warning("%s Skipped: group record not found", tag)
         return False
+    if dedupe is not None:
+        from app.notify_dedupe import send_once
+
+        target = str(group.get("Guruh_TG_Chat_ID") or "").strip() or "group"
+        return await send_once(
+            dedupe,
+            f"group:{target}",
+            text,
+            lambda: send_group_chat_message(
+                bot, group, text, tag=tag, reply_markup=reply_markup
+            ),
+        )
     group_name = str(group.get("Guruh_Nomi") or "").strip()
     raw_id = group.get("Guruh_TG_Chat_ID")
     chat_id = _parse_int_chat_id(raw_id)
@@ -1392,7 +1408,12 @@ async def auto_publish_pending_topics(bot: Bot) -> None:
                     teacher_name=teacher_name,
                     lang="latn",
                 )
-                await send_group_chat_message(bot, group, grp_msg)
+                topic_dates = ",".join(
+                    sorted(str(r.get("lesson_date", "")).strip() for r in topic_rows)
+                )
+                await send_group_chat_message(
+                    bot, group, grp_msg, dedupe=("topic", canonical_name, "", topic_dates)
+                )
 
         # 2. Collect Students & Parents across all ready groups
         for stu in students_by_group.get(group_key, []):
@@ -1454,7 +1475,10 @@ async def auto_publish_pending_topics(bot: Bot) -> None:
             for e in s_entries
         ]
         await _safe_send_message(
-            bot, stu_cid, f"{s_prefix}" + "\n\n━━━━━━━━━━━━━━\n\n".join(s_blocks)
+            bot,
+            stu_cid,
+            f"{s_prefix}" + "\n\n━━━━━━━━━━━━━━\n\n".join(s_blocks),
+            dedupe=("topic", "", "student", today_tashkent().isoformat()),
         )
 
     # Flush Parent DMs (Strictly 1 combined message per parent)
@@ -1480,7 +1504,10 @@ async def auto_publish_pending_topics(bot: Bot) -> None:
             for entry in grp_map.values()
         ]
         await _safe_send_message(
-            bot, p_cid, f"{p_prefix}" + "\n\n━━━━━━━━━━━━━━\n\n".join(p_blocks)
+            bot,
+            p_cid,
+            f"{p_prefix}" + "\n\n━━━━━━━━━━━━━━\n\n".join(p_blocks),
+            dedupe=("topic", "", "parent", today_tashkent().isoformat()),
         )
 
 
@@ -2376,6 +2403,50 @@ async def process_missing_attendance_alerts(bot: Bot) -> None:
                 )
 
 
+def format_rollover_report(result: dict[str, Any]) -> str:
+    """Admin-facing summary of SheetsManager.rollover_year()."""
+    lines = [
+        f"🔁 <b>Yil almashuvi: {result.get('old_year')} → {result.get('new_year')}</b>",
+        "",
+        f"📚 Yangi guruh jadvallari: <b>{len(result.get('created') or [])}</b>",
+        f"♻️ Oldin yaratilgan: <b>{len(result.get('existing') or [])}</b>",
+        f"🗂 Yillik jadvallar: <b>{len(result.get('annual_created') or [])}</b>",
+        f"👥 O‘tkazilgan faol talabalar: <b>{int(result.get('students') or 0)}</b>",
+        f"🙈 Yashirilgan {result.get('old_year')} jadvallari: <b>{len(result.get('hidden') or [])}</b>",
+    ]
+    errors = result.get("errors") or []
+    if errors:
+        lines.append("")
+        lines.append(f"⚠️ Muammolar ({len(errors)}):")
+        for err in errors[:10]:
+            lines.append(f"• {html.escape(str(err))[:200]}")
+    else:
+        lines.append("")
+        lines.append("✅ Hammasi muvaffaqiyatli bajarildi.")
+    return "\n".join(lines)
+
+
+async def run_year_rollover(
+    bot: Optional[Bot] = None, new_year: Optional[int] = None, notify: bool = True
+) -> dict[str, Any]:
+    """Runs the Sheets rollover off the event loop and reports to every admin."""
+    sheets = get_sheets_manager()
+    result = await asyncio.to_thread(sheets.rollover_year, new_year, True)
+    if notify and bot is not None:
+        text = format_rollover_report(result)
+        for admin_id in await _all_admin_chat_ids():
+            await _safe_send_message(bot, admin_id, text)
+    return result
+
+
+async def year_end_rollover_job(bot: Bot) -> None:
+    """Jan 1, 00:05 Asia/Tashkent: create {Group}_{Y} tabs, hide {Y-1}."""
+    try:
+        await run_year_rollover(bot, now_tashkent().year, notify=True)
+    except Exception:
+        logger.exception("[ROLLOVER] Year-end rollover job failed")
+
+
 def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
     global _registered_bot
     _registered_bot = bot
@@ -2449,6 +2520,16 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         replace_existing=True,
         max_instances=1,
         coalesce=True,
+    )
+    scheduler.add_job(
+        year_end_rollover_job,
+        trigger=CronTrigger(month=1, day=1, hour=0, minute=5, timezone=TZ),
+        args=[bot],
+        id="year_end_rollover",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=6 * 3600,
     )
 
     return scheduler

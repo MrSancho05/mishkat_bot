@@ -106,14 +106,29 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "<code>https://t.me/{bot_username}?start=join_{group_slug}</code>\n\n"
             "👨‍👩‍👧 <b>Ota-ona qo‘shilishi uchun:</b>\n"
             "Talaba so‘rovi tasdiqlangach avtomatik shaxsiy <code>?start=par_ID</code> havolasi yaratiladi. "
-            "Mavjud talaba uchun esa «👤 Talabalarni boshqarish → 🔗 Taklif havolalari» orqali olishingiz mumkin."
+            "Telefoni yo‘q kichik yoshdagi talabalar uchun pastdagi «👨‍👩‍👧 Ota-ona orqali taklif havola» "
+            "tugmasini bosing — ota-ona bir nechta farzandini birdan qo‘sha oladi."
         ),
         "teacher_invite_only_info": (
-            "🔗 <b>{group} — Talaba taklif havolasi</b>\n\n"
-            "Talaba ushbu havola orqali botga kirib, o‘z F.I.O. va telefon raqamini yuborgach, "
-            "sizga tasdiqlash uchun so‘rov yuboriladi:\n\n"
-            "<code>https://t.me/{bot_username}?start=join_{group_slug}</code>"
+            "🔗 <b>{group} — taklif havolalari</b>\n\n"
+            "Qaysi havola kerak? Tugmani bosing:\n"
+            "🎓 <b>Talaba uchun</b> — o‘z telefoni / Telegrami bor talaba.\n"
+            "👨‍👩‍👧 <b>Ota-ona orqali</b> — telefoni yo‘q kichik yoshdagi talaba: ota-ona bir yoki bir nechta "
+            "farzandini qo‘shadi va barcha xabarlar ota-onaga keladi."
         ),
+        "invite_student_link": (
+            "🎓 <b>{group} — Talaba uchun taklif havola</b>\n\n"
+            "Talaba havola orqali kirib, F.I.O. va telefon raqamini yuboradi, so‘ng siz tasdiqlaysiz:\n\n"
+            "<code>{link}</code>"
+        ),
+        "invite_parent_link": (
+            "👨‍👩‍👧 <b>{group} — Ota-ona orqali taklif havola</b>\n\n"
+            "Ota-ona havola orqali kirib, o‘zini va bir yoki bir nechta farzandini yozadi, telefonini yuboradi. "
+            "Siz tasdiqlagach, yo‘qlama, mavzu, uyga vazifa va to‘lov xabarlari ota-onaning Telegramiga keladi:\n\n"
+            "<code>{link}</code>"
+        ),
+        "btn_invite_student": "🎓 Talaba uchun taklif havola",
+        "btn_invite_parent": "👨‍👩‍👧 Ota-ona orqali taklif havola",
         "links_card": (
             "🔗 <b>{full_name}</b> (<code>{student_id}</code>) uchun taklif havolalari:\n\n"
             "🎓 Talaba uchun:\n<code>https://t.me/{bot_username}?start=stu_{student_id}</code>\n\n"
@@ -356,14 +371,29 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "<code>https://t.me/{bot_username}?start=join_{group_slug}</code>\n\n"
             "👨‍👩‍👧 <b>Ота-она қўшилиши учун:</b>\n"
             "Талаба сўрови тасдиқлангач автоматик шахсий <code>?start=par_ID</code> ҳаволаси яратилади. "
-            "Мавжуд талаба учун эса «👤 Талабаларни бошқариш → 🔗 Таклиф ҳаволалари» орқали олишингиз мумкин."
+            "Телефони йўқ кичик ёшдаги талабалар учун пастдаги «👨‍👩‍👧 Ота-она орқали таклиф ҳавола» "
+            "тугмасини босинг — ота-она бир нечта фарзандини бирдан қўша олади."
         ),
         "teacher_invite_only_info": (
-            "🔗 <b>{group} — Талаба таклиф ҳаволаси</b>\n\n"
-            "Талаба ушбу ҳавола орқали ботга кириб, ўз Ф.И.О. ва телефон рақамини юборгач, "
-            "сизга тасдиқлаш учун сўров юборилади:\n\n"
-            "<code>https://t.me/{bot_username}?start=join_{group_slug}</code>"
+            "🔗 <b>{group} — таклиф ҳаволалари</b>\n\n"
+            "Қайси ҳавола керак? Тугмани босинг:\n"
+            "🎓 <b>Талаба учун</b> — ўз телефони / Telegram'и бор талаба.\n"
+            "👨‍👩‍👧 <b>Ота-она орқали</b> — телефони йўқ кичик ёшдаги талаба: ота-она бир ёки бир нечта "
+            "фарзандини қўшади ва барча хабарлар ота-онага келади."
         ),
+        "invite_student_link": (
+            "🎓 <b>{group} — Талаба учун таклиф ҳавола</b>\n\n"
+            "Талаба ҳавола орқали кириб, Ф.И.О. ва телефон рақамини юборади, сўнг сиз тасдиқлайсиз:\n\n"
+            "<code>{link}</code>"
+        ),
+        "invite_parent_link": (
+            "👨‍👩‍👧 <b>{group} — Ота-она орқали таклиф ҳавола</b>\n\n"
+            "Ота-она ҳавола орқали кириб, ўзини ва бир ёки бир нечта фарзандини ёзади, телефонини юборади. "
+            "Сиз тасдиқлагач, йўқлама, мавзу, уйга вазифа ва тўлов хабарлари ота-онанинг Telegram'ига келади:\n\n"
+            "<code>{link}</code>"
+        ),
+        "btn_invite_student": "🎓 Талаба учун таклиф ҳавола",
+        "btn_invite_parent": "👨‍👩‍👧 Ота-она орқали таклиф ҳавола",
         "links_card": (
             "🔗 <b>{full_name}</b> (<code>{student_id}</code>) учун таклиф ҳаволалари:\n\n"
             "🎓 Талаба учун:\n<code>https://t.me/{bot_username}?start=stu_{student_id}</code>\n\n"
@@ -1766,17 +1796,10 @@ async def stu_add_group_selected(callback: CallbackQuery, state: FSMContext) -> 
             await callback.answer(_st("no_permission", lang), show_alert=True)
             return
 
-        bot_me = await callback.bot.get_me()
-        group_slug = _slugify_group_name(group_name)
         await state.clear()
         await callback.message.edit_text(
-            _st(
-                "teacher_invite_only_info",
-                lang,
-                group=html.escape(group_name),
-                bot_username=bot_me.username,
-                group_slug=group_slug,
-            ),
+            _st("teacher_invite_only_info", lang, group=html.escape(group_name)),
+            reply_markup=invite_kind_kb(group_name, lang),
             parse_mode="HTML",
             disable_web_page_preview=True,
         )
@@ -1834,6 +1857,11 @@ async def stu_add_method_selected(callback: CallbackQuery, state: FSMContext) ->
         bot_me = await callback.bot.get_me()
         group_slug = _slugify_group_name(group_name)
         await state.clear()
+        nav = step_nav_inline_kb(
+            lang,
+            back_cb=f"stu_add_invite_back:{entry_role}:{group_name}",
+            cancel_cb="stu_add_cancel",
+        )
         await callback.message.edit_text(
             _st(
                 "invite_links_info",
@@ -1842,10 +1870,9 @@ async def stu_add_method_selected(callback: CallbackQuery, state: FSMContext) ->
                 bot_username=bot_me.username,
                 group_slug=group_slug,
             ),
-            reply_markup=step_nav_inline_kb(
-                lang,
-                back_cb=f"stu_add_invite_back:{entry_role}:{group_name}",
-                cancel_cb="stu_add_cancel",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=invite_kind_kb(group_name, lang).inline_keyboard
+                + nav.inline_keyboard
             ),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -1862,6 +1889,52 @@ async def stu_add_method_selected(callback: CallbackQuery, state: FSMContext) ->
             parse_mode="HTML",
         )
         await callback.answer()
+
+
+def invite_kind_kb(group_name: str, lang: str) -> InlineKeyboardMarkup:
+    """🎓 Talaba uchun / 👨‍👩‍👧 Ota-ona orqali taklif havola (teacher + admin)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_st("btn_invite_student", lang), callback_data=f"stu_inv:stu:{group_name}")],
+            [InlineKeyboardButton(text=_st("btn_invite_parent", lang), callback_data=f"stu_inv:par:{group_name}")],
+        ]
+    )
+
+
+@router.callback_query(F.data.startswith("stu_inv:"))
+async def cb_invite_link_kind(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not callback.from_user or not callback.message:
+        return
+    from app.handlers.parent_join import parent_invite_link, student_invite_link
+
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    _, kind, group_name = (callback.data or "").split(":", 2)
+    if not await _is_admin(user_id):
+        _, t_groups = await _get_role_and_groups(user_id)
+        if not any(
+            str(g.get("Guruh_Nomi") or "").strip().lower() == group_name.strip().lower()
+            for g in t_groups
+        ):
+            await callback.message.answer(_st("no_permission", lang))
+            return
+    bot_me = await callback.bot.get_me()
+    if kind == "par":
+        text = _st(
+            "invite_parent_link",
+            lang,
+            group=html.escape(group_name),
+            link=html.escape(parent_invite_link(bot_me.username, group_name)),
+        )
+    else:
+        text = _st(
+            "invite_student_link",
+            lang,
+            group=html.escape(group_name),
+            link=html.escape(student_invite_link(bot_me.username, group_name)),
+        )
+    await callback.message.answer(text, parse_mode="HTML", disable_web_page_preview=True)
 
 
 @router.callback_query(F.data.startswith("stu_add_invite_back:"))

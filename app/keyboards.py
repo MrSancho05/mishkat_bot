@@ -374,6 +374,7 @@ def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         KeyboardButton(text=t("menu_admin_courses", lang)),
         KeyboardButton(text=t("menu_profile", lang)),
     )
+    builder.row(KeyboardButton(text=t("menu_year_rollover", lang)))
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 
@@ -1789,3 +1790,20 @@ def confirm_delete_student_kb(
         lang=lang,
         back_cb=f"stu_del_cancel:{student_id}",
     )
+
+
+def year_rollover_kb(lang: str = "latn", stage: str = "ask", new_year: int = 0) -> InlineKeyboardMarkup:
+    """🛠 Boshqaruv: 🔁 Yil almashuvi entry (stage='ask') or its yes/no confirmation."""
+    builder = InlineKeyboardBuilder()
+    if stage == "ask":
+        builder.row(
+            InlineKeyboardButton(text=t("menu_year_rollover", lang), callback_data="yr_roll:ask")
+        )
+    else:
+        builder.row(
+            InlineKeyboardButton(
+                text=t("year_rollover_yes", lang), callback_data=f"yr_roll:go:{int(new_year)}"
+            ),
+            InlineKeyboardButton(text=t("year_rollover_no", lang), callback_data="yr_roll:no"),
+        )
+    return builder.as_markup()

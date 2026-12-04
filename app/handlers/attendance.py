@@ -50,6 +50,7 @@ from app.keyboards import (
 )
 from app.debt_view import compute_debt_details_map, format_uzs
 from app.locales import (
+    strip_empty_card_lines,
     button_texts,
     format_uz_date,
     format_uz_date_long,
@@ -65,6 +66,7 @@ from app.sheets import (
     parse_weekdays,
 )
 from app.states import AttendanceStates
+from app.notify_dedupe import send_once
 
 logger = logging.getLogger(__name__)
 
@@ -160,21 +162,15 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
 def _lt(key: str, lang: str = "latn", **kwargs: Any) -> str:
     safe_lang = lang if lang in LOCAL_TEXTS else "latn"
     template = LOCAL_TEXTS[safe_lang].get(key) or LOCAL_TEXTS["latn"].get(key, key)
-    return template.format(**kwargs) if kwargs else template
+    return strip_empty_card_lines(template.format(**kwargs)) if kwargs else template
 
 
 def _get_card_info() -> tuple[str, str]:
-    card_number = (
-        os.getenv("CARD_NUMBER", "").strip()
-        or os.getenv("PAYMENT_CARD_NUMBER", "").strip()
-        or "—"
-    )
-    card_owner = (
-        os.getenv("CARD_OWNER", "").strip()
-        or os.getenv("PAYMENT_CARD_OWNER", "").strip()
-        or "—"
-    )
-    return card_number, card_owner
+    """Configured payment card; '—' placeholders are stripped from messages."""
+    from app.config import get_payment_card
+
+    card_number, card_owner = get_payment_card()
+    return card_number or "—", card_owner or "—"
 
 
 def _parse_int(raw: Any) -> Optional[int]:
@@ -611,19 +607,31 @@ def _collect_parent_targets(
 
 
 async def _safe_send(
-    bot: Any, chat_id: int, text: str, reply_markup: Any = None
+    bot: Any,
+    chat_id: int,
+    text: str,
+    reply_markup: Any = None,
+    dedupe: Optional[tuple[str, str, str, str]] = None,
 ) -> bool:
-    try:
-        await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=reply_markup,
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
-        return True
-    except Exception:
-        return False
+    """
+    Never raises. `dedupe` = (entity_type, group, student_id, date_or_cycle):
+    the message is skipped when this chat already got exactly this content.
+    """
+
+    async def _send() -> bool:
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            return True
+        except Exception:
+            return False
+
+    return await send_once(dedupe, chat_id, text, _send)
 
 
 def _past_attendance_dates_kb(
@@ -878,7 +886,10 @@ async def _broadcast_group_lesson_progress(
         optional_topic_line=topic_line,
         teacher_name=html.escape(teacher_name or "—"),
     )
-    return await send_group_chat_message(bot, group, text)
+    session_key = lesson_date.isoformat()
+    return await send_group_chat_message(
+        bot, group, text, dedupe=("attendance_group", group_name, "", session_key)
+    )
 
 
 async def _trigger_cycle_completion(
@@ -1519,6 +1530,22 @@ async def cb_attendance_cancel_marking(
     await callback.answer()
 
 
+async def _confirm_to_group_teacher(
+    bot: Any, actor_id: int, group_name: str, saved_text: str
+) -> None:
+    """
+    When someone else (admin / main admin) finalized the attendance, the
+    group's own teacher also gets the "✅ Yo'qlama saqlandi!" summary (once).
+    """
+    group = await get_sheets_manager().a_get_group(group_name)
+    teacher_cid = _parse_int((group or {}).get("Ustoz_Chat_ID"))
+    if not teacher_cid or teacher_cid == actor_id:
+        return
+    await _safe_send(
+        bot, teacher_cid, saved_text, dedupe=("attendance_teacher", group_name, "", "")
+    )
+
+
 async def submit_attendance(
     bot: Any,
     user_id: int,
@@ -1583,288 +1610,11 @@ async def submit_attendance(
         (not bool(was_unmarked)) if was_unmarked is not None else prev_was_marked
     )
 
-    group = await sheets.a_get_group(group_name)
-    new_count = (
-        _parse_int(mark_result.get("lesson_count"))
-        or _parse_int(group.get("Otilgan_Dars_Hisoblagich") if group else None)
-        or 0
-    )
-    limit = (
-        _parse_int(mark_result.get("lessons_limit"))
-        or _parse_int(group.get("Oylik_Dars_Soni") if group else None)
-        or 12
-    )
-    await upsert_group_counter(group_name, lesson_count=new_count)
-    # Exact ordinal of the lesson date inside its monthly cycle (1-dars ... N-dars).
-    dars_raqami = _parse_int(mark_result.get("lesson_number")) or new_count or 1
-
-    all_students = await asyncio.to_thread(
-        sheets.get_all_students, group_name=group_name, active_only=False
-    )
-    students_by_id = {s["Talaba_ID"].strip(): s for s in all_students}
-
+    # ---- The sheet write succeeded: from here on NOTHING may turn into a
+    # failure alert. The teacher sees the confirmation first; notifications,
+    # reports and cycle completion run isolated (each failure is only logged).
     present_count = sum(1 for m in marks_map.values() if m == "✅")
     absent_count = sum(1 for m in marks_map.values() if m == "❌")
-
-    lesson_topic = await _get_silent_lesson_topic(group_name, lesson_date)
-    mavzu = str(lesson_topic.get("topic") or "").strip() if lesson_topic else ""
-    teacher_name = await _resolve_teacher_name(
-        sheets, group, user_id, actor_name or str(user_id)
-    )
-
-    students_sent = 0
-    parents_sent = 0
-    recipients_names: list[str] = []
-    present_items: list[dict[str, Any]] = []
-    absent_items: list[dict[str, Any]] = []
-
-    marked_students = [
-        students_by_id[sid] for sid in marks_map if sid in students_by_id
-    ]
-    debt_details = await compute_debt_details_map(sheets, marked_students)
-    debt_map = {
-        sid: int(child.get("total_sum") or 0) for sid, child in debt_details.items()
-    }
-    # Prorated ("🆕 Bugundan qo‘shildi") students: remaining lessons of the
-    # CURRENT cycle, when that cycle is still part of their unpaid debt.
-    prorated_remaining: dict[str, int] = {}
-    for _sid, _child in debt_details.items():
-        _ov = (_child.get("overrides") or {}).get(str(cycle_title or "").strip())
-        if _ov and int(_ov.get("remaining_lessons") or 0) > 0:
-            prorated_remaining[_sid] = int(_ov["remaining_lessons"])
-    weekday_cache: dict[str, str] = {}
-    sana_cache: dict[str, str] = {}
-
-    def _date_parts(l_code: str) -> tuple[str, str]:
-        if l_code not in sana_cache:
-            sana_cache[l_code] = format_uz_date_long(lesson_date, l_code)
-            weekday_cache[l_code] = format_weekday_full(lesson_date, l_code)
-        return sana_cache[l_code], weekday_cache[l_code]
-
-    def _topic_line(l_code: str) -> str:
-        if not mavzu:
-            return ""
-        return t("attendance_topic_line", l_code, mavzu=html.escape(mavzu))
-
-    student_dm_ok: dict[str, bool] = {}
-    parent_dm_ok_count: dict[str, int] = {}
-    # parent_chat_id -> {"name": str, "children": [(sid, stu_name, mark, debt)]}
-    parent_buckets: dict[int, dict[str, Any]] = {}
-
-    for sid, mark in marks_map.items():
-        student = students_by_id.get(sid)
-        if not student:
-            continue
-
-        stu_name = str(student.get("F.I.O.") or "").strip() or sid
-        stu_cid = _parse_int(student.get("Talaba_Chat_ID"))
-        parent_targets = _collect_parent_targets(student, stu_cid)
-        total_debt = int(debt_map.get(sid, 0) or 0)
-
-        student_dm_ok[sid] = False
-        parent_dm_ok_count[sid] = 0
-
-        if stu_cid:
-            s_lang = await get_user_lang(stu_cid)
-            stu_has_dual = await has_dual_student_parent_role(stu_cid)
-            sana_uz, hafta_kuni = _date_parts(s_lang)
-            s_key = (
-                "attendance_student_present"
-                if mark == "✅"
-                else "attendance_student_absent"
-            )
-            if total_debt > 0 and sid in prorated_remaining:
-                s_debt_note = t(
-                    "attendance_student_debt_note_prorated",
-                    s_lang,
-                    qarz_summasi=format_uzs(total_debt),
-                    remaining_lessons=prorated_remaining[sid],
-                )
-            elif total_debt > 0:
-                s_debt_note = t(
-                    "attendance_student_debt_note",
-                    s_lang,
-                    qarz_summasi=format_uzs(total_debt),
-                )
-            else:
-                s_debt_note = "\n"
-            s_body = t(
-                s_key,
-                s_lang,
-                talaba_ismi=html.escape(stu_name),
-                guruh_nomi=html.escape(group_name),
-                sana_uz=sana_uz,
-                hafta_kuni=hafta_kuni,
-                dars_raqami=dars_raqami,
-                mavzu_qatori=_topic_line(s_lang),
-                talaba_qarz_eslatmasi=s_debt_note,
-            )
-            s_prefix = ""
-            if stu_has_dual:
-                s_prefix += dual_role_header("student", s_lang)
-            if is_past_date:
-                s_prefix += t(
-                    "attendance_past_date_notice",
-                    s_lang,
-                    sana=html.escape(sana_dmy),
-                )
-            student_dm_ok[sid] = await _safe_send(
-                bot, stu_cid, f"{s_prefix}{s_body}"
-            )
-            if student_dm_ok[sid]:
-                students_sent += 1
-
-        for p_cid, p_sheet_name in parent_targets:
-            bucket = parent_buckets.setdefault(
-                p_cid, {"name": "", "children": []}
-            )
-            if p_sheet_name and not bucket["name"]:
-                bucket["name"] = p_sheet_name
-            bucket["children"].append((sid, stu_name, mark, total_debt))
-
-    # One consolidated message per parent chat (siblings are grouped together).
-    for p_cid, bucket in parent_buckets.items():
-        p_lang = await get_user_lang(p_cid)
-        par_has_dual = await has_dual_student_parent_role(p_cid)
-        p_name = bucket["name"]
-        if not p_name:
-            db_p = await get_user(p_cid)
-            if db_p and db_p.get("full_name"):
-                p_name = str(db_p["full_name"]).strip()
-        if not p_name:
-            p_name = _lt("default_parent_name", p_lang)
-
-        sana_uz, hafta_kuni = _date_parts(p_lang)
-        children_list: list[tuple[str, str, str, int]] = bucket["children"]
-
-        if len(children_list) == 1:
-            _sid, c_name, c_mark, c_debt = children_list[0]
-            p_key = (
-                "attendance_parent_present"
-                if c_mark == "✅"
-                else "attendance_parent_absent"
-            )
-            if c_debt > 0 and _sid in prorated_remaining:
-                p_debt_note = t(
-                    "attendance_parent_debt_note_prorated",
-                    p_lang,
-                    qarz_summasi=format_uzs(c_debt),
-                    remaining_lessons=prorated_remaining[_sid],
-                )
-            elif c_debt > 0:
-                p_debt_note = t(
-                    "attendance_parent_debt_note",
-                    p_lang,
-                    qarz_summasi=format_uzs(c_debt),
-                )
-            else:
-                p_debt_note = "\n"
-            p_body = t(
-                p_key,
-                p_lang,
-                ota_ona_ismi=html.escape(p_name),
-                talaba_ismi=html.escape(c_name),
-                guruh_nomi=html.escape(group_name),
-                sana_uz=sana_uz,
-                hafta_kuni=hafta_kuni,
-                dars_raqami=dars_raqami,
-                mavzu_qatori=_topic_line(p_lang),
-                ota_ona_qarz_eslatmasi=p_debt_note,
-            )
-        else:
-            blocks: list[str] = []
-            debt_items: list[str] = []
-            for idx, (_sid, c_name, c_mark, c_debt) in enumerate(children_list, 1):
-                is_present = c_mark == "✅"
-                blocks.append(
-                    t(
-                        "attendance_multi_child",
-                        p_lang,
-                        status_emoji="🟢" if is_present else "🔴",
-                        tartib=idx,
-                        talaba_ismi=html.escape(c_name),
-                        guruh_nomi=html.escape(group_name),
-                        dars_raqami=dars_raqami,
-                        hafta_kuni=hafta_kuni,
-                        holat_matni=t(
-                            "attendance_multi_status_present"
-                            if is_present
-                            else "attendance_multi_status_absent",
-                            p_lang,
-                        ),
-                        oqituvchi_ismi=html.escape(teacher_name),
-                        mavzu_qatori=_topic_line(p_lang),
-                    )
-                )
-                if c_debt > 0:
-                    debt_items.append(
-                        t(
-                            "attendance_multi_debt_item",
-                            p_lang,
-                            talaba_ismi=html.escape(c_name),
-                            qarz_summasi=format_uzs(c_debt),
-                        )
-                    )
-            p_body = t(
-                "attendance_multi_header",
-                p_lang,
-                ota_ona_ismi=html.escape(p_name),
-                sana_uz=sana_uz,
-                hafta_kuni=hafta_kuni,
-            ) + "\n\n".join(blocks)
-            if debt_items:
-                p_body += (
-                    f"\n\n{t('attendance_multi_debt_title', p_lang)}\n"
-                    + "\n".join(debt_items)
-                )
-            p_body += f"\n\n{t('attendance_signature', p_lang)}"
-
-        p_prefix = ""
-        if par_has_dual:
-            p_prefix += dual_role_header(
-                "parent", p_lang, [c[1] for c in children_list]
-            )
-        if is_past_date:
-            p_prefix += t(
-                "attendance_past_date_notice",
-                p_lang,
-                sana=html.escape(sana_dmy),
-            )
-        if await _safe_send(bot, p_cid, f"{p_prefix}{p_body}"):
-            parents_sent += 1
-            for c_sid, _n, _m, _d in children_list:
-                parent_dm_ok_count[c_sid] = parent_dm_ok_count.get(c_sid, 0) + 1
-
-    for sid, mark in marks_map.items():
-        student = students_by_id.get(sid)
-        if not student:
-            continue
-        stu_name = str(student.get("F.I.O.") or "").strip() or sid
-        stu_dm_ok = student_dm_ok.get(sid, False)
-        par_dm_ok_count = parent_dm_ok_count.get(sid, 0)
-
-        if stu_dm_ok or par_dm_ok_count > 0:
-            recipients_names.append(stu_name)
-
-        dm_status_parts = [
-            "🎓✅" if stu_dm_ok else "🎓❌",
-            f"👨‍👩‍👧✅({par_dm_ok_count})" if par_dm_ok_count > 0 else "👨‍👩‍👧❌",
-        ]
-
-        item_payload = {
-            "name": stu_name,
-            "stu_tel": str(student.get("Talaba_Tel") or "").strip(),
-            "stu_tg": str(student.get("Talaba_TG") or "").strip(),
-            "father_tel": str(student.get("Otasi_Tel") or "").strip(),
-            "mother_tel": str(student.get("Onasi_Tel") or "").strip(),
-            "parent_tel": str(student.get("OtaOna_Tel") or "").strip(),
-            "dm_status": " ".join(dm_status_parts),
-        }
-        if mark == "✅":
-            present_items.append(item_payload)
-        else:
-            absent_items.append(item_payload)
-
     saved_text = t(
         "attendance_saved_instant",
         lang,
@@ -1874,104 +1624,420 @@ async def submit_attendance(
         absent_count=absent_count,
     )
     if on_saved is not None:
-        await on_saved(saved_text)
+        try:
+            await on_saved(saved_text)
+        except Exception:
+            logger.exception("Attendance confirmation display failed for %s", group_name)
+    # Same lesson (date + session) -> same notification key; an unchanged
+    # re-submit ("✅ Yakunlash" again) re-sends nothing.
+    att_key = lesson_date.isoformat() + (f"#{lesson_session}" if lesson_session else "")
 
-    # Group chat progress summary (no student names / absences / debts). Sent once
-    # per lesson - an edited re-submission does not spam the group again.
-    if not is_resubmit:
-        await _broadcast_group_lesson_progress(
-            bot=bot,
-            group=group,
-            group_name=group_name,
-            cycle_title=cycle_title,
-            lesson_num=dars_raqami,
-            total_lessons=limit,
-            lesson_date=lesson_date,
-            topic=mavzu,
-            teacher_name=teacher_name,
+    async def _after_save() -> dict[str, Any]:
+        group = await sheets.a_get_group(group_name)
+        new_count = (
+            _parse_int(mark_result.get("lesson_count"))
+            or _parse_int(group.get("Otilgan_Dars_Hisoblagich") if group else None)
+            or 0
+        )
+        limit = (
+            _parse_int(mark_result.get("lessons_limit"))
+            or _parse_int(group.get("Oylik_Dars_Soni") if group else None)
+            or 12
+        )
+        await upsert_group_counter(group_name, lesson_count=new_count)
+        # Exact ordinal of the lesson date inside its monthly cycle (1-dars ... N-dars).
+        dars_raqami = _parse_int(mark_result.get("lesson_number")) or new_count or 1
+
+        all_students = await asyncio.to_thread(
+            sheets.get_all_students, group_name=group_name, active_only=False
+        )
+        students_by_id = {s["Talaba_ID"].strip(): s for s in all_students}
+
+        present_count = sum(1 for m in marks_map.values() if m == "✅")
+        absent_count = sum(1 for m in marks_map.values() if m == "❌")
+
+        lesson_topic = await _get_silent_lesson_topic(group_name, lesson_date)
+        mavzu = str(lesson_topic.get("topic") or "").strip() if lesson_topic else ""
+        teacher_name = await _resolve_teacher_name(
+            sheets, group, user_id, actor_name or str(user_id)
         )
 
-    if (not is_resubmit) and group and new_count >= limit:
-        await _trigger_cycle_completion(
-            bot=bot,
-            sheets=sheets,
-            group=group,
-            group_name=group_name,
-            cycle_title=cycle_title,
-            lesson_date=lesson_date,
-            students_by_id=students_by_id,
-            initiating_teacher_id=user_id,
-        )
+        students_sent = 0
+        parents_sent = 0
+        recipients_names: list[str] = []
+        present_items: list[dict[str, Any]] = []
+        absent_items: list[dict[str, Any]] = []
 
-    group_debtors = await asyncio.to_thread(sheets.get_debtors, group_name)
-    debtor_items = [
-        {
-            "name": str(d.get("F.I.O.") or "").strip() or str(d.get("Talaba_ID") or ""),
-            "debts": str(d.get("Qarzdor_Oylar") or "").strip(),
-            "debt_count": len(
-                [x for x in str(d.get("Qarzdor_Oylar") or "").split(";") if x.strip()]
-            ),
-            "stu_tel": str(d.get("Talaba_Tel") or "").strip(),
-            "parent_tel": (
-                str(d.get("Otasi_Tel") or "").strip()
-                or str(d.get("Onasi_Tel") or "").strip()
-                or str(d.get("OtaOna_Tel") or "").strip()
-            ),
+        marked_students = [
+            students_by_id[sid] for sid in marks_map if sid in students_by_id
+        ]
+        debt_details = await compute_debt_details_map(sheets, marked_students)
+        debt_map = {
+            sid: int(child.get("total_sum") or 0) for sid, child in debt_details.items()
         }
-        for d in group_debtors
-    ]
+        # Prorated ("🆕 Bugundan qo‘shildi") students: remaining lessons of the
+        # CURRENT cycle, when that cycle is still part of their unpaid debt.
+        prorated_remaining: dict[str, int] = {}
+        for _sid, _child in debt_details.items():
+            _ov = (_child.get("overrides") or {}).get(str(cycle_title or "").strip())
+            if _ov and int(_ov.get("remaining_lessons") or 0) > 0:
+                prorated_remaining[_sid] = int(_ov["remaining_lessons"])
+        weekday_cache: dict[str, str] = {}
+        sana_cache: dict[str, str] = {}
 
-    # Per-day schedules: the report shows the time of THAT lesson's weekday.
-    raw_lesson_time = str(group.get("Dars_Vaqti") or "").strip() if group else ""
-    lesson_time = (
-        get_lesson_time_for_weekday(raw_lesson_time, lesson_date) or raw_lesson_time
-    ) or "—"
+        def _date_parts(l_code: str) -> tuple[str, str]:
+            if l_code not in sana_cache:
+                sana_cache[l_code] = format_uz_date_long(lesson_date, l_code)
+                weekday_cache[l_code] = format_weekday_full(lesson_date, l_code)
+            return sana_cache[l_code], weekday_cache[l_code]
 
-    report_payload = {
-        "group_name": group_name,
-        "teacher_name": teacher_name,
-        "lesson_date_dm": date_dm,
-        "date_display": date_display,
-        "lesson_time": lesson_time,
-        "present_count": present_count,
-        "absent_count": absent_count,
-        "is_resubmit": is_resubmit,
-        "delivery_summary": {
+        def _topic_line(l_code: str) -> str:
+            if not mavzu:
+                return ""
+            return t("attendance_topic_line", l_code, mavzu=html.escape(mavzu))
+
+        student_dm_ok: dict[str, bool] = {}
+        parent_dm_ok_count: dict[str, int] = {}
+        # parent_chat_id -> {"name": str, "children": [(sid, stu_name, mark, debt)]}
+        parent_buckets: dict[int, dict[str, Any]] = {}
+
+        for sid, mark in marks_map.items():
+            student = students_by_id.get(sid)
+            if not student:
+                continue
+
+            stu_name = str(student.get("F.I.O.") or "").strip() or sid
+            stu_cid = _parse_int(student.get("Talaba_Chat_ID"))
+            parent_targets = _collect_parent_targets(student, stu_cid)
+            total_debt = int(debt_map.get(sid, 0) or 0)
+
+            student_dm_ok[sid] = False
+            parent_dm_ok_count[sid] = 0
+
+            if stu_cid:
+                s_lang = await get_user_lang(stu_cid)
+                stu_has_dual = await has_dual_student_parent_role(stu_cid)
+                sana_uz, hafta_kuni = _date_parts(s_lang)
+                s_key = (
+                    "attendance_student_present"
+                    if mark == "✅"
+                    else "attendance_student_absent"
+                )
+                if total_debt > 0 and sid in prorated_remaining:
+                    s_debt_note = t(
+                        "attendance_student_debt_note_prorated",
+                        s_lang,
+                        qarz_summasi=format_uzs(total_debt),
+                        remaining_lessons=prorated_remaining[sid],
+                    )
+                elif total_debt > 0:
+                    s_debt_note = t(
+                        "attendance_student_debt_note",
+                        s_lang,
+                        qarz_summasi=format_uzs(total_debt),
+                    )
+                else:
+                    s_debt_note = "\n"
+                s_body = t(
+                    s_key,
+                    s_lang,
+                    talaba_ismi=html.escape(stu_name),
+                    guruh_nomi=html.escape(group_name),
+                    sana_uz=sana_uz,
+                    hafta_kuni=hafta_kuni,
+                    dars_raqami=dars_raqami,
+                    mavzu_qatori=_topic_line(s_lang),
+                    talaba_qarz_eslatmasi=s_debt_note,
+                )
+                s_prefix = ""
+                if stu_has_dual:
+                    s_prefix += dual_role_header("student", s_lang)
+                if is_past_date:
+                    s_prefix += t(
+                        "attendance_past_date_notice",
+                        s_lang,
+                        sana=html.escape(sana_dmy),
+                    )
+                student_dm_ok[sid] = await _safe_send(
+                    bot,
+                    stu_cid,
+                    f"{s_prefix}{s_body}",
+                    dedupe=("attendance", group_name, sid, att_key),
+                )
+                if student_dm_ok[sid]:
+                    students_sent += 1
+
+            for p_cid, p_sheet_name in parent_targets:
+                bucket = parent_buckets.setdefault(
+                    p_cid, {"name": "", "children": []}
+                )
+                if p_sheet_name and not bucket["name"]:
+                    bucket["name"] = p_sheet_name
+                bucket["children"].append((sid, stu_name, mark, total_debt))
+
+        # One consolidated message per parent chat (siblings are grouped together).
+        for p_cid, bucket in parent_buckets.items():
+            p_lang = await get_user_lang(p_cid)
+            par_has_dual = await has_dual_student_parent_role(p_cid)
+            p_name = bucket["name"]
+            if not p_name:
+                db_p = await get_user(p_cid)
+                if db_p and db_p.get("full_name"):
+                    p_name = str(db_p["full_name"]).strip()
+            if not p_name:
+                p_name = _lt("default_parent_name", p_lang)
+
+            sana_uz, hafta_kuni = _date_parts(p_lang)
+            children_list: list[tuple[str, str, str, int]] = bucket["children"]
+
+            if len(children_list) == 1:
+                _sid, c_name, c_mark, c_debt = children_list[0]
+                p_key = (
+                    "attendance_parent_present"
+                    if c_mark == "✅"
+                    else "attendance_parent_absent"
+                )
+                if c_debt > 0 and _sid in prorated_remaining:
+                    p_debt_note = t(
+                        "attendance_parent_debt_note_prorated",
+                        p_lang,
+                        qarz_summasi=format_uzs(c_debt),
+                        remaining_lessons=prorated_remaining[_sid],
+                    )
+                elif c_debt > 0:
+                    p_debt_note = t(
+                        "attendance_parent_debt_note",
+                        p_lang,
+                        qarz_summasi=format_uzs(c_debt),
+                    )
+                else:
+                    p_debt_note = "\n"
+                p_body = t(
+                    p_key,
+                    p_lang,
+                    ota_ona_ismi=html.escape(p_name),
+                    talaba_ismi=html.escape(c_name),
+                    guruh_nomi=html.escape(group_name),
+                    sana_uz=sana_uz,
+                    hafta_kuni=hafta_kuni,
+                    dars_raqami=dars_raqami,
+                    mavzu_qatori=_topic_line(p_lang),
+                    ota_ona_qarz_eslatmasi=p_debt_note,
+                )
+            else:
+                blocks: list[str] = []
+                debt_items: list[str] = []
+                for idx, (_sid, c_name, c_mark, c_debt) in enumerate(children_list, 1):
+                    is_present = c_mark == "✅"
+                    blocks.append(
+                        t(
+                            "attendance_multi_child",
+                            p_lang,
+                            status_emoji="🟢" if is_present else "🔴",
+                            tartib=idx,
+                            talaba_ismi=html.escape(c_name),
+                            guruh_nomi=html.escape(group_name),
+                            dars_raqami=dars_raqami,
+                            hafta_kuni=hafta_kuni,
+                            holat_matni=t(
+                                "attendance_multi_status_present"
+                                if is_present
+                                else "attendance_multi_status_absent",
+                                p_lang,
+                            ),
+                            oqituvchi_ismi=html.escape(teacher_name),
+                            mavzu_qatori=_topic_line(p_lang),
+                        )
+                    )
+                    if c_debt > 0:
+                        debt_items.append(
+                            t(
+                                "attendance_multi_debt_item",
+                                p_lang,
+                                talaba_ismi=html.escape(c_name),
+                                qarz_summasi=format_uzs(c_debt),
+                            )
+                        )
+                p_body = t(
+                    "attendance_multi_header",
+                    p_lang,
+                    ota_ona_ismi=html.escape(p_name),
+                    sana_uz=sana_uz,
+                    hafta_kuni=hafta_kuni,
+                ) + "\n\n".join(blocks)
+                if debt_items:
+                    p_body += (
+                        f"\n\n{t('attendance_multi_debt_title', p_lang)}\n"
+                        + "\n".join(debt_items)
+                    )
+                p_body += f"\n\n{t('attendance_signature', p_lang)}"
+
+            p_prefix = ""
+            if par_has_dual:
+                p_prefix += dual_role_header(
+                    "parent", p_lang, [c[1] for c in children_list]
+                )
+            if is_past_date:
+                p_prefix += t(
+                    "attendance_past_date_notice",
+                    p_lang,
+                    sana=html.escape(sana_dmy),
+                )
+            parent_key_ids = ",".join(sorted(c[0] for c in children_list))
+            if await _safe_send(
+                bot,
+                p_cid,
+                f"{p_prefix}{p_body}",
+                dedupe=("attendance", group_name, parent_key_ids, att_key),
+            ):
+                parents_sent += 1
+                for c_sid, _n, _m, _d in children_list:
+                    parent_dm_ok_count[c_sid] = parent_dm_ok_count.get(c_sid, 0) + 1
+
+        for sid, mark in marks_map.items():
+            student = students_by_id.get(sid)
+            if not student:
+                continue
+            stu_name = str(student.get("F.I.O.") or "").strip() or sid
+            stu_dm_ok = student_dm_ok.get(sid, False)
+            par_dm_ok_count = parent_dm_ok_count.get(sid, 0)
+
+            if stu_dm_ok or par_dm_ok_count > 0:
+                recipients_names.append(stu_name)
+
+            dm_status_parts = [
+                "🎓✅" if stu_dm_ok else "🎓❌",
+                f"👨‍👩‍👧✅({par_dm_ok_count})" if par_dm_ok_count > 0 else "👨‍👩‍👧❌",
+            ]
+
+            item_payload = {
+                "name": stu_name,
+                "stu_tel": str(student.get("Talaba_Tel") or "").strip(),
+                "stu_tg": str(student.get("Talaba_TG") or "").strip(),
+                "father_tel": str(student.get("Otasi_Tel") or "").strip(),
+                "mother_tel": str(student.get("Onasi_Tel") or "").strip(),
+                "parent_tel": str(student.get("OtaOna_Tel") or "").strip(),
+                "dm_status": " ".join(dm_status_parts),
+            }
+            if mark == "✅":
+                present_items.append(item_payload)
+            else:
+                absent_items.append(item_payload)
+
+        # Group chat progress summary (no student names / absences / debts). Sent once
+        # per lesson - an edited re-submission does not spam the group again.
+        if not is_resubmit:
+            await _broadcast_group_lesson_progress(
+                bot=bot,
+                group=group,
+                group_name=group_name,
+                cycle_title=cycle_title,
+                lesson_num=dars_raqami,
+                total_lessons=limit,
+                lesson_date=lesson_date,
+                topic=mavzu,
+                teacher_name=teacher_name,
+            )
+
+        if (not is_resubmit) and group and new_count >= limit:
+            await _trigger_cycle_completion(
+                bot=bot,
+                sheets=sheets,
+                group=group,
+                group_name=group_name,
+                cycle_title=cycle_title,
+                lesson_date=lesson_date,
+                students_by_id=students_by_id,
+                initiating_teacher_id=user_id,
+            )
+
+        group_debtors = await asyncio.to_thread(sheets.get_debtors, group_name)
+        debtor_items = [
+            {
+                "name": str(d.get("F.I.O.") or "").strip() or str(d.get("Talaba_ID") or ""),
+                "debts": str(d.get("Qarzdor_Oylar") or "").strip(),
+                "debt_count": len(
+                    [x for x in str(d.get("Qarzdor_Oylar") or "").split(";") if x.strip()]
+                ),
+                "stu_tel": str(d.get("Talaba_Tel") or "").strip(),
+                "parent_tel": (
+                    str(d.get("Otasi_Tel") or "").strip()
+                    or str(d.get("Onasi_Tel") or "").strip()
+                    or str(d.get("OtaOna_Tel") or "").strip()
+                ),
+            }
+            for d in group_debtors
+        ]
+
+        # Per-day schedules: the report shows the time of THAT lesson's weekday.
+        raw_lesson_time = str(group.get("Dars_Vaqti") or "").strip() if group else ""
+        lesson_time = (
+            get_lesson_time_for_weekday(raw_lesson_time, lesson_date) or raw_lesson_time
+        ) or "—"
+
+        report_payload = {
+            "group_name": group_name,
+            "teacher_name": teacher_name,
+            "lesson_date_dm": date_dm,
+            "date_display": date_display,
+            "lesson_time": lesson_time,
+            "present_count": present_count,
+            "absent_count": absent_count,
+            "is_resubmit": is_resubmit,
+            "delivery_summary": {
+                "students_sent": students_sent,
+                "parents_sent": parents_sent,
+                "recipients": recipients_names,
+            },
+            "present_items": present_items,
+            "absent_items": absent_items,
+            "debtor_items": debtor_items,
+        }
+        report_id = await _save_attendance_report(report_payload)
+
+        for admin_id in await _get_all_admin_ids():
+            admin_lang = await get_user_lang(admin_id)
+            report_text = _format_admin_report_text(
+                report_payload, is_detailed=False, lang=admin_lang
+            )
+            await _safe_send(
+                bot,
+                admin_id,
+                report_text,
+                reply_markup=admin_attendance_report_kb(
+                    report_id, is_detailed=False, lang=admin_lang
+                ),
+                dedupe=("attendance_admin", group_name, "", att_key),
+            )
+
+        return {
             "students_sent": students_sent,
             "parents_sent": parents_sent,
-            "recipients": recipients_names,
-        },
-        "present_items": present_items,
-        "absent_items": absent_items,
-        "debtor_items": debtor_items,
-    }
-    report_id = await _save_attendance_report(report_payload)
+            "lesson_number": dars_raqami,
+            "is_resubmit": is_resubmit,
+            "cycle_title": cycle_title,
+        }
 
-    for admin_id in await _get_all_admin_ids():
-        admin_lang = await get_user_lang(admin_id)
-        report_text = _format_admin_report_text(
-            report_payload, is_detailed=False, lang=admin_lang
-        )
-        await _safe_send(
-            bot,
-            admin_id,
-            report_text,
-            reply_markup=admin_attendance_report_kb(
-                report_id, is_detailed=False, lang=admin_lang
-            ),
-        )
-
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "text": saved_text,
         "present_count": present_count,
         "absent_count": absent_count,
-        "students_sent": students_sent,
-        "parents_sent": parents_sent,
-        "lesson_number": dars_raqami,
+        "students_sent": 0,
+        "parents_sent": 0,
+        "lesson_number": _parse_int(mark_result.get("lesson_number")) or 1,
         "is_resubmit": is_resubmit,
         "cycle_title": cycle_title,
     }
+    try:
+        result.update(await _after_save())
+    except Exception:
+        logger.exception("Attendance side effects failed after a successful save (%s)", group_name)
+    try:
+        await _confirm_to_group_teacher(bot, user_id, group_name, saved_text)
+    except Exception:
+        logger.exception("Teacher confirmation failed for %s", group_name)
+    return result
 
 
 @router.callback_query(AttendanceStates.marking_students, F.data == "att_finish")
@@ -1995,7 +2061,12 @@ async def cb_attendance_finish_instant(
 
     async def _on_saved(saved_text: str) -> None:
         await state.clear()
-        await callback.message.edit_text(saved_text, parse_mode="HTML")
+        try:
+            await callback.message.edit_text(saved_text, parse_mode="HTML")
+        except Exception:
+            # e.g. "message is not modified" / message too old: the teacher
+            # still always gets the confirmation as a new message.
+            await callback.message.answer(saved_text, parse_mode="HTML")
 
     await callback.answer("⏳")
     try:
