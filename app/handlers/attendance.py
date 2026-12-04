@@ -21,6 +21,9 @@ from aiogram.types import (
 
 from app import database
 from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
+    format_clickable_telegram,
     dual_role_header,
     get_lesson_time_for_weekday,
     now_tashkent,
@@ -183,32 +186,13 @@ def _parse_int(raw: Any) -> Optional[int]:
         return None
 
 
-def _format_clickable_phone(raw_phone: str) -> str:
-    cleaned = raw_phone.strip()
-    if not cleaned:
-        return "—"
-    compact = re.sub(r"[^\d+]", "", cleaned)
-    if re.fullmatch(r"\d{9}", compact):
-        compact = f"+998{compact}"
-    elif re.fullmatch(r"998\d{9}", compact):
-        compact = f"+{compact}"
-    elif compact and not compact.startswith("+") and len(compact) >= 7:
-        compact = f"+{compact}"
-    return html.escape(compact or cleaned)
+def _format_clickable_phone(raw_phone: str, lang: str = "latn") -> str:
+    """One-tap tel: link (see app.utils.format_clickable_phone)."""
+    return format_clickable_phone(raw_phone, lang)
 
 
-def _format_clickable_tg(raw_tg: str) -> str:
-    cleaned = raw_tg.strip()
-    if not cleaned:
-        return "—"
-    if cleaned.startswith(("https://t.me/", "http://t.me/", "t.me/")):
-        username = cleaned.rstrip("/").split("/")[-1].lstrip("@")
-    else:
-        username = cleaned.lstrip("@")
-    if not re.fullmatch(r"[A-Za-z0-9_]{3,}", username):
-        return html.escape(cleaned)
-    safe_u = html.escape(username)
-    return f'<a href="https://t.me/{safe_u}">@{safe_u}</a>'
+def _format_clickable_tg(raw_tg: str, chat_id: Any = None) -> str:
+    return format_clickable_telegram(raw_tg, chat_id, fallback="—")
 
 
 async def _ensure_reports_table() -> None:
@@ -784,7 +768,7 @@ def _format_admin_report_text(
     debtor_items: list[dict[str, Any]] = payload.get("debtor_items", [])
 
     def _build_student_detail_line(item: dict[str, Any]) -> str:
-        name = html.escape(item.get("name", ""))
+        name = format_clickable_person(item.get("name", ""), item.get("chat_id"))
         stu_tel = _format_clickable_phone(item.get("stu_tel", ""))
         stu_tg = _format_clickable_tg(item.get("stu_tg", ""))
         dm_tags = html.escape(item.get("dm_status", ""))
@@ -823,7 +807,7 @@ def _format_admin_report_text(
     )
     if debtor_items:
         debtor_lines = "\n".join(
-            f"• <b>{html.escape(d['name'])}</b> — <i>{html.escape(d['debts'])}</i> "
+            f"• <b>{format_clickable_person(d['name'], d.get('chat_id'))}</b> — <i>{html.escape(d['debts'])}</i> "
             f"({d['debt_count']} ta sikl) | 📞 {_format_clickable_phone(d.get('stu_tel', ''))}"
             + (
                 f" | 👨‍👩‍👧 {_format_clickable_phone(d.get('parent_tel', ''))}"
@@ -1971,6 +1955,7 @@ async def submit_attendance(
 
             item_payload = {
                 "name": stu_name,
+                "chat_id": str(student.get("Talaba_Chat_ID") or "").strip(),
                 "stu_tel": str(student.get("Talaba_Tel") or "").strip(),
                 "stu_tg": str(student.get("Talaba_TG") or "").strip(),
                 "father_tel": str(student.get("Otasi_Tel") or "").strip(),
@@ -2003,6 +1988,7 @@ async def submit_attendance(
                 "debt_count": len(
                     [x for x in str(d.get("Qarzdor_Oylar") or "").split(";") if x.strip()]
                 ),
+                "chat_id": str(d.get("Talaba_Chat_ID") or "").strip(),
                 "stu_tel": str(d.get("Talaba_Tel") or "").strip(),
                 "parent_tel": (
                     str(d.get("Otasi_Tel") or "").strip()

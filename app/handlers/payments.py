@@ -19,7 +19,13 @@ from aiogram.types import (
 )
 
 from app import config
-from app.utils import dual_role_header, now_tashkent
+from app.utils import (
+    dual_role_header,
+    format_clickable_person,
+    format_clickable_phone,
+    format_clickable_telegram,
+    now_tashkent,
+)
 from app.config import ADMIN_IDS, DB_PATH, TZ
 from app.database import (
     get_cycle_overrides_sync,
@@ -111,6 +117,9 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📞 Tel: {phone}"
         ),
         "debtor_phone_missing": "Kiritilmagan",
+        "debtor_card_father": "\n👨 Otasi: {person}",
+        "debtor_card_mother": "\n👩 Onasi: {person}",
+        "debtor_card_parent": "\n👪 Ota-ona: {person}",
         "debtor_period_previous": "Avvalgi qarz",
         "btn_debtors_detailed": "📄 Batafsil",
         "debtor_compact_line": (
@@ -214,6 +223,9 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📞 Тел: {phone}"
         ),
         "debtor_phone_missing": "Киритилмаган",
+        "debtor_card_father": "\n👨 Отаси: {person}",
+        "debtor_card_mother": "\n👩 Онаси: {person}",
+        "debtor_card_parent": "\n👪 Ота-она: {person}",
         "debtor_period_previous": "Аввалги қарз",
         "btn_debtors_detailed": "📄 Батафсил",
         "debtor_compact_line": (
@@ -432,36 +444,22 @@ def _normalize_phone(raw_phone: str) -> str:
     return compact
 
 
-def _format_tel_link(raw_phone: str) -> str:
+def _format_tel_link(raw_phone: str, lang: str = "latn") -> str:
+    """One-tap tel: link; "—" when there is no number."""
     cleaned = str(raw_phone or "").strip()
     if not cleaned or cleaned == "—":
         return "—"
-    norm = _normalize_phone(cleaned)
-    if not norm or not any(ch.isdigit() for ch in norm):
-        return html.escape(cleaned)
-    safe_norm = html.escape(norm)
-    return f'<a href="tel:{safe_norm}">{safe_norm}</a>'
+    return format_clickable_phone(cleaned, lang, fallback="—")
 
 
 def _format_tg_link(
     raw_tg: str = "", chat_id: Any = None, fallback_label: str = "Telegram"
 ) -> str:
     cid_int = _parse_chat_id(chat_id)
-    cid_str = str(cid_int) if cid_int is not None else ""
-    cleaned_tg = str(raw_tg or "").strip()
-    if cleaned_tg.startswith(("https://t.me/", "http://t.me/", "t.me/")):
-        username = cleaned_tg.rstrip("/").split("/")[-1].lstrip("@")
-    else:
-        username = cleaned_tg.lstrip("@")
-    valid_username = bool(re.fullmatch(r"[A-Za-z0-9_]{3,}", username))
+    return format_clickable_telegram(
+        raw_tg, cid_int if cid_int and cid_int > 0 else None, fallback="—", label=fallback_label
+    )
 
-    if cid_int is not None and cid_int > 0:
-        label = f"@{username}" if valid_username else fallback_label
-        return f'<a href="tg://user?id={cid_str}">{html.escape(label)}</a>'
-    if valid_username:
-        safe_u = html.escape(username)
-        return f'<a href="https://t.me/{safe_u}">@{safe_u}</a>'
-    return "—"
 
 
 def _safe_truncate_html_lines(text: str, limit: int = 3950) -> str:
@@ -2243,23 +2241,49 @@ def _format_unpaid_cycles_block(cycles: list[dict[str, Any]], lang: str) -> str:
 DEBTORS_PAGE_LIMIT = 3800  # safely below Telegram's 4096-character limit
 
 
+def _debtor_contact(name: Any, phone: Any, chat_id: Any, lang: str) -> str:
+    """'Name — +998...' with a tappable name (tg://) and tappable phone (tel:)."""
+    parts: list[str] = []
+    clean_name = str(name or "").strip()
+    cid = _parse_chat_id(chat_id)
+    if clean_name or (cid and cid > 0):
+        parts.append(
+            format_clickable_person(clean_name, cid if cid and cid > 0 else None)
+        )
+    parts.append(format_clickable_phone(phone, lang))
+    return " — ".join(p for p in parts if p)
+
+
 def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
-    """One student card: every field on its own line, values HTML-escaped."""
-    phone = str(entry.get("phone") or "").strip()
-    if not phone or phone in {"—", "-", "Ma'lumot kiritilmagan"}:
-        phone_txt = _lt("debtor_phone_missing", lang)
-    else:
-        phone_txt = html.escape(phone)
-    return _lt(
+    """
+    One student card, every field on its own line, all values HTML-escaped:
+    name (tap = Telegram chat), group, month, debt, student phone (tap = call)
+    and - when known - father / mother (name + tappable phone).
+    """
+    card = _lt(
         "debtor_card",
         lang,
         index=int(index),
-        name=html.escape(str(entry.get("name") or "—")),
+        name=format_clickable_person(
+            entry.get("name") or "—", entry.get("chat_id"), None
+        ),
         group=html.escape(str(entry.get("group") or "—")),
         period=html.escape(str(entry.get("period") or "—")),
         amount=_format_uzs(int(entry.get("amount") or 0)),
-        phone=phone_txt,
+        phone=format_clickable_phone(entry.get("phone"), lang),
     )
+    for key, fio, tel, cid in (
+        ("debtor_card_father", "father_name", "father_phone", "father_chat_id"),
+        ("debtor_card_mother", "mother_name", "mother_phone", "mother_chat_id"),
+        ("debtor_card_parent", "parent_name", "parent_phone", "parent_chat_id"),
+    ):
+        if any(str(entry.get(k) or "").strip() for k in (fio, tel)) or _parse_chat_id(entry.get(cid)):
+            card += _lt(
+                key,
+                lang,
+                person=_debtor_contact(entry.get(fio), entry.get(tel), entry.get(cid), lang),
+            )
+    return card
 
 
 def build_debtor_card_pages(
@@ -2351,7 +2375,6 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         unpaid_cycles = {}
 
     for d in debtors:
-        name = html.escape(d.get("F.I.O.", ""))
         group_name = d.get("Guruh", "")
         group = html.escape(group_name)
         debts_raw = d.get("Qarzdor_Oylar", "").strip()
@@ -2391,39 +2414,25 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         )
 
         par_parts: list[str] = []
-        father_phone = str(d.get("Otasi_Tel") or "").strip()
-        father_cid = _parse_chat_id(d.get("Otasi_Chat_ID"))
-        if father_phone or father_cid is not None:
-            lbl = "Otasi" if lang == "latn" else "Отаси"
-            f_tel = _format_tel_link(father_phone)
-            f_tg = _format_tg_link("", father_cid, fallback_label=lbl)
-            f_info = f"{lbl}: {f_tel}"
-            if f_tg != "—":
-                f_info += f" ({f_tg})"
-            par_parts.append(f_info)
-
-        mother_phone = str(d.get("Onasi_Tel") or "").strip()
-        mother_cid = _parse_chat_id(d.get("Onasi_Chat_ID"))
-        if mother_phone or mother_cid is not None:
-            lbl = "Onasi" if lang == "latn" else "Онаси"
-            m_tel = _format_tel_link(mother_phone)
-            m_tg = _format_tg_link("", mother_cid, fallback_label=lbl)
-            m_info = f"{lbl}: {m_tel}"
-            if m_tg != "—":
-                m_info += f" ({m_tg})"
-            par_parts.append(m_info)
-
+        for lbl_lat, lbl_cyr, fio_col, tel_col, cid_col in (
+            ("Otasi", "Отаси", "Otasi_FIO", "Otasi_Tel", "Otasi_Chat_ID"),
+            ("Onasi", "Онаси", "Onasi_FIO", "Onasi_Tel", "Onasi_Chat_ID"),
+        ):
+            tel_val = str(d.get(tel_col) or "").strip()
+            cid_val = _parse_chat_id(d.get(cid_col))
+            if tel_val or cid_val is not None:
+                lbl = lbl_lat if lang == "latn" else lbl_cyr
+                par_parts.append(
+                    f"{lbl}: " + _debtor_contact(d.get(fio_col), tel_val, cid_val, lang)
+                )
         if not par_parts:
             fallback_par = str(d.get("OtaOna_Tel") or "").strip()
             fallback_cid = _parse_chat_id(d.get("OtaOna_Chat_ID"))
             if fallback_par or fallback_cid is not None:
                 lbl = "Ota-ona" if lang == "latn" else "Ота-она"
-                p_tel = _format_tel_link(fallback_par)
-                p_tg = _format_tg_link("", fallback_cid, fallback_label=lbl)
-                p_info = f"{lbl}: {p_tel}"
-                if p_tg != "—":
-                    p_info += f" ({p_tg})"
-                par_parts.append(p_info)
+                par_parts.append(
+                    f"{lbl}: " + _debtor_contact(d.get("Otasi_FIO"), fallback_par, fallback_cid, lang)
+                )
             else:
                 par_parts.append("—")
 
@@ -2457,14 +2466,31 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
                 "group": str(group_name or "").strip(),
                 "period": period_txt,
                 "amount": int(total_debt or 0),
-                "phone": str(d.get("Talaba_Tel") or "").strip()
-                or str(d.get("Otasi_Tel") or "").strip()
-                or str(d.get("Onasi_Tel") or "").strip(),
+                "chat_id": d.get("Talaba_Chat_ID"),
+                "phone": str(d.get("Talaba_Tel") or "").strip(),
+                "father_name": d.get("Otasi_FIO"),
+                "father_phone": d.get("Otasi_Tel"),
+                "father_chat_id": d.get("Otasi_Chat_ID"),
+                "mother_name": d.get("Onasi_FIO"),
+                "mother_phone": d.get("Onasi_Tel"),
+                "mother_chat_id": d.get("Onasi_Chat_ID"),
+                "parent_name": ""
+                if (d.get("Otasi_Tel") or d.get("Onasi_Tel"))
+                else d.get("Otasi_FIO"),
+                "parent_phone": ""
+                if (d.get("Otasi_Tel") or d.get("Onasi_Tel"))
+                else d.get("OtaOna_Tel"),
+                "parent_chat_id": ""
+                if (d.get("Otasi_Tel") or d.get("Onasi_Tel"))
+                else d.get("OtaOna_Chat_ID"),
             }
         )
         compact_lines.append(card_entries[-1]["name"])
+        name_link = format_clickable_person(
+            d.get("F.I.O.", ""), _parse_chat_id(d.get("Talaba_Chat_ID"))
+        )
         detailed_lines.append(
-            f"• <b>{name}</b> ({group}) — <i>{debts}</i> | {amount_part}\n"
+            f"• <b>{name_link}</b> ({group}) — <i>{debts}</i> | {amount_part}\n"
             f"  {lesson_stats_line}\n"
             + (f"{extra_lines}\n" if extra_lines else "")
             + f"  📞 {stu_phone_link} | 💬 {stu_tg_link}\n"

@@ -21,7 +21,12 @@ from aiogram.types import (
 from app import database
 from app.scheduler import schedule_group_initial_notice
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, SUPPORT_PHONE
-from app.utils import make_group_join_slug
+from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
+    format_clickable_telegram,
+    make_group_join_slug,
+)
 from app.database import (
     AUDIT_STUDENT_DELETED,
     AUDIT_STUDENT_RESTORED,
@@ -693,19 +698,7 @@ def _format_clickable_phone(raw_phone: str, fallback: str) -> str:
     cleaned = str(raw_phone or "").strip()
     if not cleaned or cleaned == PLACEHOLDER_TEXT:
         return html.escape(fallback)
-    if cleaned.lower() in {"yo'q", "yoq", "йўқ"}:
-        return html.escape(cleaned)
-    compact = re.sub(r"[^\d+]", "", cleaned)
-    if re.fullmatch(r"\d{9}", compact):
-        compact = f"+998{compact}"
-    elif re.fullmatch(r"998\d{9}", compact):
-        compact = f"+{compact}"
-    elif compact and not compact.startswith("+") and len(compact) >= 7:
-        compact = f"+{compact}"
-    if compact and re.fullmatch(r"\+\d{7,15}", compact):
-        safe_tel = html.escape(compact)
-        return f'<a href="tel:{safe_tel}">{safe_tel}</a>'
-    return html.escape(cleaned)
+    return format_clickable_phone(cleaned, fallback=html.escape(fallback))
 
 
 def _format_clickable_tg(
@@ -713,21 +706,8 @@ def _format_clickable_tg(
     fallback: str,
     chat_id: Optional[str | int] = None,
 ) -> str:
-    cleaned = str(raw_tg or "").strip()
-    if cleaned and cleaned != PLACEHOLDER_TEXT and cleaned != "-":
-        if cleaned.startswith(("https://t.me/", "http://t.me/", "t.me/")):
-            username = cleaned.rstrip("/").split("/")[-1].lstrip("@")
-        else:
-            username = cleaned.lstrip("@")
-        if re.fullmatch(r"[A-Za-z0-9_]{3,}", username):
-            safe_u = html.escape(username)
-            return f'<a href="https://t.me/{safe_u}">@{safe_u}</a>'
-    clean_cid = str(chat_id or "").strip()
-    if clean_cid.isdigit():
-        return f'<a href="tg://user?id={clean_cid}">Telegram</a>'
-    if cleaned and cleaned != PLACEHOLDER_TEXT:
-        return html.escape(cleaned)
-    return html.escape(fallback)
+    return format_clickable_telegram(raw_tg, chat_id, fallback=html.escape(fallback))
+
 
 
 def _format_parent_contact_info(
@@ -744,7 +724,7 @@ def _format_parent_contact_info(
 
     parts: list[str] = []
     if clean_fio:
-        name_html = f"<b>{html.escape(clean_fio)}</b>"
+        name_html = f"<b>{format_clickable_person(clean_fio, clean_cid if clean_cid.isdigit() else None)}</b>"
         if viewer_user_id is not None and clean_cid == str(viewer_user_id):
             name_html = f"{name_html} {t('self_marker', lang)}"
         parts.append(name_html)
@@ -1239,7 +1219,9 @@ def _format_student_card(
 ) -> str:
     none_val = _st("none_val", lang)
     stu_cid = str(student.get("Talaba_Chat_ID") or "").strip()
-    full_name_disp = html.escape(str(student.get("F.I.O.") or ""))
+    full_name_disp = format_clickable_person(
+        str(student.get("F.I.O.") or ""), stu_cid if stu_cid.isdigit() else None
+    )
     if viewer_user_id is not None and stu_cid == str(viewer_user_id):
         full_name_disp = f"{full_name_disp} {t('self_marker', lang)}"
 
@@ -1386,7 +1368,9 @@ async def _show_reserve_students_panel(
                 "reserve_item",
                 lang,
                 idx=idx,
-                full_name=html.escape(full_name),
+                full_name=format_clickable_person(
+                    full_name, stu_cid if stu_cid.isdigit() else None
+                ),
                 student_id=html.escape(sid),
                 group=html.escape(prev_group),
                 debts=html.escape(debts),

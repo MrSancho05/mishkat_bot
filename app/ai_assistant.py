@@ -49,6 +49,8 @@ from app.database import (
 )
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager, parse_weekdays
 from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
     AGREED_LESSON_TIME,
     LESSON_DAY_ABBR,
     format_lesson_time_display,
@@ -1951,12 +1953,13 @@ async def tool_get_student_info(ctx: ToolContext, student: str = "") -> dict[str
     def phone_line(icon: str, label: str, name: Any, phone: Any, username: Any, chat_id: Any) -> str:
         number = normalize_uz_phone(phone)
         link = _tg_link(username, chat_id, "Telegram профил" if cy else "Telegram profil")
-        shown_name = esc(str(name or "").strip() or "—")
-        return f"{icon} <b>{label}:</b> {shown_name}\n   📞 {number or '—'} | 💬 {link}"
+        shown_name = format_clickable_person(str(name or "").strip() or "—", chat_id)
+        phone_html = format_clickable_phone(number, ctx.lang, fallback="—") if number else "—"
+        return f"{icon} <b>{label}:</b> {shown_name}\n   📞 {phone_html} | 💬 {link}"
 
     status = str(stu.get("Status") or "")
     lines = [
-        f"👤 <b>{esc(str(stu.get('F.I.O.') or ''))}</b> ({esc(sid)})",
+        f"👤 <b>{format_clickable_person(str(stu.get('F.I.O.') or ''), stu.get('Talaba_Chat_ID'))}</b> ({esc(sid)})",
         f"📚 {'Гуруҳ' if cy else 'Guruh'}: <b>{esc(str(stu.get('Guruh') or '—'))}</b>",
         f"📌 {'Ҳолат' if cy else 'Holat'}: <b>{esc(status or '—')}</b>",
         (

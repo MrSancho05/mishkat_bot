@@ -24,7 +24,14 @@ from aiogram.types import (
 from app import database
 from app import states as app_states
 from app.scheduler import normalize_chat_id_text, schedule_group_initial_notice
-from app.utils import legacy_group_join_slug, make_group_join_slug, now_tashkent
+from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
+    format_clickable_telegram,
+    legacy_group_join_slug,
+    make_group_join_slug,
+    now_tashkent,
+)
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ, is_main_admin
 from app.database import (
     get_group_name_by_tg_chat_id,
@@ -3308,8 +3315,8 @@ async def msg_admin_reg_contact(message: Message, state: FSMContext) -> None:
                 text=_lt(
                     "admin_invite_used_notify",
                     inv_lang,
-                    admin_name=html.escape(full_name),
-                    phone=html.escape(phone),
+                    admin_name=format_clickable_person(full_name, user_id),
+                    phone=format_clickable_phone(phone, inv_lang, fallback="—"),
                 ),
                 parse_mode="HTML",
             )
@@ -4111,8 +4118,8 @@ async def msg_join_contact(
                     "join_approval_card",
                     rec_lang,
                     group=html.escape(group_name),
-                    full_name=html.escape(full_name),
-                    phone=html.escape(phone),
+                    full_name=format_clickable_person(full_name, user_id),
+                    phone=format_clickable_phone(phone, rec_lang, fallback="—"),
                     tg=tg_display,
                 ),
                 reply_markup=join_approval_kb(request_id, rec_lang),
@@ -4428,9 +4435,9 @@ async def _build_profile_card(
             "profile_view_admin",
             lang,
             user_id=user_id,
-            full_name=html.escape(full_name),
-            phone=html.escape(phone),
-            tg=html.escape(tg_display),
+            full_name=format_clickable_person(full_name, user_id),
+            phone=format_clickable_phone(phone, lang, fallback="—"),
+            tg=format_clickable_telegram(tg_display, user_id, fallback=html.escape(tg_display)),
         )
         return role, card, {"current_name": full_name, "current_phone": phone}
 
@@ -4469,9 +4476,9 @@ async def _build_profile_card(
             "profile_view_teacher",
             lang,
             teacher_id=html.escape(teacher_id),
-            full_name=html.escape(full_name),
-            phone=html.escape(phone),
-            tg=html.escape(tg_val),
+            full_name=format_clickable_person(full_name, user_id),
+            phone=format_clickable_phone(phone, lang, fallback="—"),
+            tg=format_clickable_telegram(tg_val, user_id, fallback=html.escape(tg_val)),
         )
         return role, card, {"teacher_id": teacher_id}
 
@@ -4493,10 +4500,16 @@ async def _build_profile_card(
             "profile_view_student",
             lang,
             student_id=html.escape(str(student.get("Talaba_ID") or "")),
-            full_name=html.escape(str(student.get("F.I.O.") or "") or "—"),
+            full_name=format_clickable_person(
+                str(student.get("F.I.O.") or "") or "—", user_id
+            ),
             group=html.escape(str(student.get("Guruh") or "") or "—"),
-            phone=html.escape(str(student.get("Talaba_Tel") or "") or "—"),
-            tg=html.escape(str(student.get("Talaba_TG") or "") or tg_display),
+            phone=format_clickable_phone(student.get("Talaba_Tel"), lang, fallback="—"),
+            tg=format_clickable_telegram(
+                str(student.get("Talaba_TG") or "") or tg_display,
+                user_id,
+                fallback=html.escape(tg_display),
+            ),
         )
         return role, card, {
             "student_id": student.get("Talaba_ID", ""),
@@ -4561,8 +4574,8 @@ async def _build_profile_card(
         "profile_view_parent",
         lang,
         parent_role=html.escape(parent_role_label),
-        full_name=html.escape(p_name),
-        phone=html.escape(p_phone),
+        full_name=format_clickable_person(p_name, user_id),
+        phone=format_clickable_phone(p_phone, lang, fallback="—"),
         student_name=html.escape(stu_display),
         group=html.escape(grp_display),
     )

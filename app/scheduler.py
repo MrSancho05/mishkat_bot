@@ -21,6 +21,9 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app import config
 from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
+    format_clickable_telegram,
     dual_role_header,
     get_lesson_sessions_for_weekday,
     is_agreed_lesson_time,
@@ -2316,12 +2319,15 @@ async def _resolve_group_teacher(
     username = str((teacher or {}).get("TG_Username") or "").strip().lstrip("@")
     contact_parts: list[str] = []
     if phone and phone != "Ma'lumot kiritilmagan":
-        contact_parts.append(html.escape(phone))
-    if username and username != "Ma'lumot kiritilmagan":
-        contact_parts.append(f"@{html.escape(username)}")
-    elif teacher_cid:
-        contact_parts.append(f'<a href="tg://user?id={teacher_cid}">Telegram</a>')
-    return name or "—", " | ".join(contact_parts) or "—"
+        contact_parts.append(format_clickable_phone(phone, fallback=html.escape(phone)))
+    if (username and username != "Ma'lumot kiritilmagan") or teacher_cid:
+        contact_parts.append(
+            format_clickable_telegram(username, teacher_cid, fallback="Telegram")
+        )
+    return (
+        format_clickable_person(name, teacher_cid) if name else "—",
+        " | ".join(contact_parts) or "—",
+    )
 
 
 async def process_missing_attendance_alerts(bot: Bot) -> None:
@@ -2429,7 +2435,7 @@ async def process_missing_attendance_alerts(bot: Bot) -> None:
                     else "attendance_missing_admin_alert",
                     a_lang,
                     guruh_nomi=html.escape(group_name),
-                    ustoz_ismi=html.escape(teacher_name),
+                    ustoz_ismi=teacher_name,
                     ustoz_aloqa=teacher_contact,
                     sana=format_uz_date_long(today, a_lang),
                     dars_vaqti=html.escape(label),

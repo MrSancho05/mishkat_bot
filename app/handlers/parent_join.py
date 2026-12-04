@@ -38,6 +38,7 @@ from app.database import add_user_role, get_user_lang, get_user_roles, upsert_us
 from app.keyboards import join_share_phone_kb
 from app.locales import t
 from app.sheets import SheetsManager, get_sheets_manager
+from app.utils import format_clickable_person, format_clickable_phone
 from app.utils import make_group_join_slug, now_tashkent
 
 logger = logging.getLogger(__name__)
@@ -526,8 +527,8 @@ async def msg_pj_contact(message: Message, state: FSMContext) -> None:
                     rec_lang,
                     group=html.escape(group_name),
                     parent_role=pt("role_mother" if parent_type == "mother" else "role_father", rec_lang),
-                    parent=html.escape(parent_name),
-                    phone=html.escape(phone),
+                    parent=format_clickable_person(parent_name, message.from_user.id),
+                    phone=format_clickable_phone(phone, rec_lang, fallback="—"),
                     tg=tg,
                     children=_children_lines(children),
                 ),

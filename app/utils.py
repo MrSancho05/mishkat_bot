@@ -8,6 +8,7 @@ timestamp stored in SQLite) must come from here so the bot reports true
 """
 
 import html
+import re
 from datetime import date, datetime
 from typing import Iterable, Optional, Union
 from zoneinfo import ZoneInfo
@@ -677,3 +678,122 @@ async def send_annual_archive_document(
             "Failed sending annual archive %s to %s", filename, chat_id
         )
         return False
+
+
+# ----------------------------------------------------------------------
+# One-tap clickable contacts (phone numbers + Telegram profiles)
+# ----------------------------------------------------------------------
+
+_EMPTY_CONTACT_VALUES = {
+    "", "-", "—", "–", "yo'q", "yo‘q", "yoq", "йўқ", "йук", "none", "null",
+    "ma'lumot kiritilmagan", "ma’lumot kiritilmagan", "kiritilmagan", "киритилмаган",
+}
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
+
+
+def normalize_phone_number(raw_phone: object) -> str:
+    """
+    '90 123-45-67' / '998901234567' / '+998 (90) 123 45 67' -> '+998901234567'.
+    Returns '' for empty / placeholder / non-phone values (< 7 or > 15 digits).
+    """
+    text = str(raw_phone or "").strip()
+    if text.lower() in _EMPTY_CONTACT_VALUES:
+        return ""
+    if re.search(r"[A-Za-zА-Яа-яЎўҚқҒғҲҳ]", text):
+        return ""
+    digits = re.sub(r"\D", "", text)
+    if len(digits) == 9:
+        return f"+998{digits}"
+    if len(digits) == 12 and digits.startswith("998"):
+        return f"+{digits}"
+    if 7 <= len(digits) <= 15:
+        return f"+{digits}"
+    return ""
+
+
+def contact_missing_text(lang: str = "latn") -> str:
+    return "Киритилмаган" if lang == "cyrl" else "Kiritilmagan"
+
+
+def format_clickable_phone(raw_phone: object, lang: str = "latn", fallback: Optional[str] = None) -> str:
+    """
+    Tap-to-call link '<a href="tel:+998901234567">+998901234567</a>'.
+    Empty / "Yo'q" / "Kiritilmagan" -> "Kiritilmagan" ("Киритилмаган" for cyrl),
+    or `fallback` when given. Text that is not a phone number is escaped as is.
+    """
+    text = str(raw_phone or "").strip()
+    clean = normalize_phone_number(text)
+    if clean:
+        safe = html.escape(clean)
+        return f'<a href="tel:{safe}">{safe}</a>'
+    if fallback is not None:
+        return fallback
+    if text.lower() in _EMPTY_CONTACT_VALUES:
+        return contact_missing_text(lang)
+    return html.escape(text)
+
+
+def clean_telegram_username(raw: object) -> str:
+    text = str(raw or "").strip()
+    if text.lower() in _EMPTY_CONTACT_VALUES:
+        return ""
+    if text.startswith(("https://t.me/", "http://t.me/", "t.me/")):
+        text = text.rstrip("/").split("/")[-1]
+    text = text.lstrip("@")
+    return text if _USERNAME_RE.match(text) else ""
+
+
+def _int_chat_id(chat_id: object) -> int:
+    try:
+        value = int(float(str(chat_id).strip().strip("'\"")))
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def format_clickable_person(
+    full_name: object,
+    chat_id: object = None,
+    username: object = None,
+) -> str:
+    """
+    Escaped name; with a chat_id it becomes '<a href="tg://user?id=...">name</a>'
+    (opens the person's Telegram chat in one tap) followed by ' (@username)'
+    when a username is known. Without chat_id the name stays plain text.
+    """
+    name = " ".join(str(full_name or "").split())
+    if name.lower() in _EMPTY_CONTACT_VALUES:
+        name = ""
+    uname = clean_telegram_username(username)
+    cid = _int_chat_id(chat_id)
+    label = html.escape(name) if name else ""
+    if cid:
+        label = f'<a href="tg://user?id={cid}">{label or html.escape("@" + uname if uname else "Telegram")}</a>'
+        return f"{label} (@{html.escape(uname)})" if uname and name else label
+    if not label and uname:
+        return f'<a href="https://t.me/{html.escape(uname)}">@{html.escape(uname)}</a>'
+    return f"{label} (@{html.escape(uname)})" if uname and label else label
+
+
+def format_clickable_telegram(
+    raw_tg: object = "",
+    chat_id: object = None,
+    fallback: str = "—",
+    label: str = "Telegram",
+) -> str:
+    """
+    One-tap Telegram link: '@username' -> https://t.me/username; a numeric
+    chat_id opens the profile via tg://user?id= (label = @username or `label`).
+    """
+    uname = clean_telegram_username(raw_tg)
+    cid = _int_chat_id(chat_id)
+    if cid:
+        shown = f"@{uname}" if uname else label
+        return f'<a href="tg://user?id={cid}">{html.escape(shown)}</a>'
+    if uname:
+        safe = html.escape(uname)
+        return f'<a href="https://t.me/{safe}">@{safe}</a>'
+    text = str(raw_tg or "").strip()
+    if text and text.lower() not in _EMPTY_CONTACT_VALUES:
+        return html.escape(text)
+    return fallback

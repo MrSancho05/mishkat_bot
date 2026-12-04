@@ -56,7 +56,12 @@ from app.keyboards import (
 from app.locales import t
 from app.sheets import get_sheets_manager
 from app.states import CourseManageStates, GuestLeadStates
-from app.utils import format_tashkent, tashkent_now_str
+from app.utils import (
+    format_clickable_person,
+    format_clickable_phone,
+    format_tashkent,
+    tashkent_now_str,
+)
 
 logger = logging.getLogger(__name__)
 router = Router(name="guest")
@@ -352,11 +357,7 @@ def _normalize_phone(raw_phone: str) -> str:
 
 
 def _tel_link(phone: str) -> str:
-    norm = _normalize_phone(phone)
-    if not norm:
-        return "—"
-    safe = html.escape(norm)
-    return f'<a href="tel:{safe}">{safe}</a>'
+    return format_clickable_phone(phone, fallback="—")
 
 
 def _tg_link(chat_id: Any, username: str = "", label: str = "Telegram") -> str:
@@ -774,7 +775,7 @@ def _render_lead_notify(lead: dict[str, Any], a_lang: str) -> str:
     return _g(
         "admin_lead_notify",
         a_lang,
-        name=html.escape(full_name),
+        name=format_clickable_person(full_name, lead.get("telegram_id")),
         phone_link=_tel_link(str(lead.get("phone") or "")),
         tg_link=_tg_link(
             lead.get("telegram_id"), username, label=full_name or "Telegram"
@@ -1233,7 +1234,9 @@ async def _show_recent_leads(message: Message, lang: str) -> None:
                 "adm_lead_item",
                 lang,
                 lead_id=lead.get("id"),
-                name=html.escape(str(lead.get("full_name") or "")),
+                name=format_clickable_person(
+                    str(lead.get("full_name") or ""), lead.get("telegram_id")
+                ),
                 phone_link=_tel_link(str(lead.get("phone") or "")),
                 tg_link=_tg_link(lead.get("telegram_id"), str(lead.get("username") or "")),
                 course=html.escape(str(lead.get("course_name") or "—")),

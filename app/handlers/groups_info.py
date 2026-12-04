@@ -24,6 +24,9 @@ import app.config as _app_config
 from app import database
 from app.scheduler import schedule_group_initial_notice, send_group_chat_message
 from app.utils import (
+    format_clickable_phone,
+    format_clickable_person,
+    format_clickable_telegram,
     build_per_day_lesson_time,
     format_lesson_time_display,
     make_group_join_slug,
@@ -1155,19 +1158,7 @@ def _format_clickable_phone(raw_phone: str, fallback: str = "—") -> str:
     cleaned = str(raw_phone or "").strip()
     if not cleaned or cleaned == PLACEHOLDER_TEXT:
         return fallback
-    if cleaned.lower() in {"yo'q", "yoq", "йўқ"}:
-        return html.escape(cleaned)
-    compact = re.sub(r"[^\d+]", "", cleaned)
-    if re.fullmatch(r"\d{9}", compact):
-        compact = f"+998{compact}"
-    elif re.fullmatch(r"998\d{9}", compact):
-        compact = f"+{compact}"
-    elif compact and not compact.startswith("+") and len(compact) >= 7:
-        compact = f"+{compact}"
-    if compact and re.fullmatch(r"\+\d{7,15}", compact):
-        safe_tel = html.escape(compact)
-        return f'<a href="tel:{safe_tel}">{safe_tel}</a>'
-    return html.escape(cleaned)
+    return format_clickable_phone(cleaned, fallback=fallback)
 
 
 def _format_clickable_tg(
@@ -1175,21 +1166,8 @@ def _format_clickable_tg(
     fallback: str = "—",
     chat_id: Optional[str | int] = None,
 ) -> str:
-    cleaned = str(raw_tg or "").strip()
-    if cleaned and cleaned != PLACEHOLDER_TEXT and cleaned != "-":
-        if cleaned.startswith(("https://t.me/", "http://t.me/", "t.me/")):
-            username = cleaned.rstrip("/").split("/")[-1].lstrip("@")
-        else:
-            username = cleaned.lstrip("@")
-        if re.fullmatch(r"[A-Za-z0-9_]{3,}", username):
-            safe_u = html.escape(username)
-            return f'<a href="https://t.me/{safe_u}">@{safe_u}</a>'
-    clean_cid = str(chat_id or "").strip()
-    if clean_cid.isdigit():
-        return f'<a href="tg://user?id={clean_cid}">Telegram</a>'
-    if cleaned and cleaned != PLACEHOLDER_TEXT:
-        return html.escape(cleaned)
-    return fallback
+    return format_clickable_telegram(raw_tg, chat_id, fallback=fallback)
+
 
 
 async def _resolve_group_teacher_info(
@@ -1237,7 +1215,9 @@ async def _resolve_group_teacher_info(
 
     phone_fmt = _format_clickable_phone(raw_phone, none_val)
     tg_fmt = _format_clickable_tg(raw_tg, none_val, chat_id=clean_id)
-    display_name = html.escape(raw_name)
+    display_name = format_clickable_person(
+        raw_name, clean_id if clean_id.isdigit() else None
+    )
     if viewer_user_id is not None and clean_id == str(viewer_user_id):
         display_name = f"{display_name} {t('self_marker', lang)}"
 
@@ -1613,8 +1593,10 @@ def _format_student_contact_block(
     viewer_user_id: Optional[int] = None,
 ) -> str:
     none_val = _lt("not_provided", lang)
-    name = html.escape(student.get("F.I.O.", "").strip() or none_val)
     stu_cid = str(student.get("Talaba_Chat_ID", "")).strip()
+    name = format_clickable_person(
+        student.get("F.I.O.", "").strip() or none_val, stu_cid if stu_cid.isdigit() else None
+    )
     if viewer_user_id is not None and stu_cid == str(viewer_user_id):
         name = f"{name} {t('self_marker', lang)}"
 
@@ -1648,7 +1630,11 @@ def _format_student_contact_block(
     if include_bot_status or father_fio or father_tel or (
         viewer_user_id is not None and father_cid == str(viewer_user_id)
     ):
-        f_name_disp = html.escape(father_fio) if father_fio else none_val
+        f_name_disp = (
+            format_clickable_person(father_fio, father_cid if father_cid.isdigit() else None)
+            if father_fio
+            else none_val
+        )
         if viewer_user_id is not None and father_cid == str(viewer_user_id):
             f_name_disp = f"{f_name_disp} {t('self_marker', lang)}"
         f_tel_disp = _format_clickable_phone(father_tel, none_val)
@@ -1664,7 +1650,11 @@ def _format_student_contact_block(
     if include_bot_status or mother_fio or mother_tel or (
         viewer_user_id is not None and mother_cid == str(viewer_user_id)
     ):
-        m_name_disp = html.escape(mother_fio) if mother_fio else none_val
+        m_name_disp = (
+            format_clickable_person(mother_fio, mother_cid if mother_cid.isdigit() else None)
+            if mother_fio
+            else none_val
+        )
         if viewer_user_id is not None and mother_cid == str(viewer_user_id):
             m_name_disp = f"{m_name_disp} {t('self_marker', lang)}"
         m_tel_disp = _format_clickable_phone(mother_tel, none_val)
@@ -2576,7 +2566,10 @@ def _build_teacher_card_text(teacher: dict[str, Any], lang: str) -> str:
     none_val = _lt("not_provided", lang)
     t_id = html.escape(str(teacher.get("Ustoz_ID", "")).strip() or none_val)
     t_cid = str(teacher.get("Chat_ID") or teacher.get("Ustoz_Chat_ID") or "").strip()
-    full_name = html.escape(str(teacher.get("F.I.O.", "")).strip() or none_val)
+    full_name = format_clickable_person(
+        str(teacher.get("F.I.O.", "")).strip() or none_val,
+        t_cid if t_cid.isdigit() else None,
+    )
     phone_fmt = _format_clickable_phone(str(teacher.get("Telefon", "")), none_val)
     raw_tg = str(
         teacher.get("TG_Username") or teacher.get("Telegram") or ""
