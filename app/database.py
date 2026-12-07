@@ -685,6 +685,23 @@ async def init_db() -> None:
             );
             """
         )
+        # Partial payments ("🟡 Qisman to‘lov"): cumulative paid amount of one
+        # student's unpaid cycle. remaining = due - paid; the row is removed once
+        # the cycle is fully paid (the normal "To'langan" flow takes over).
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS partial_payments (
+                student_id TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                cycle_title TEXT NOT NULL,
+                paid_amount INTEGER NOT NULL DEFAULT 0,
+                due_amount INTEGER NOT NULL DEFAULT 0,
+                remaining_debt INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT,
+                PRIMARY KEY (student_id, cycle_title)
+            );
+            """
+        )
         await db.execute(
             """
             CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
@@ -781,6 +798,7 @@ async def _migrate_prorated_overrides_to_100() -> None:
 
 AUDIT_PAYMENT_CONFIRMED = "✅ To'lov tasdiqlandi"
 AUDIT_PAYMENT_REVERTED = "↩️ To'lov qaytarildi"
+AUDIT_PAYMENT_PARTIAL = "🟡 Qisman to'lov"
 AUDIT_STUDENT_DELETED = "🗑 Talaba o'chirildi"
 AUDIT_STUDENT_TO_RESERVE = "⏸ Zaxiraga o'tkazildi"
 AUDIT_STUDENT_RESTORED = "▶️ Darsga tiklandi"
@@ -1285,6 +1303,148 @@ async def rename_cycle_overrides_group(old_name: str, new_name: str) -> None:
             (new_key, old_key),
         )
         await db.commit()
+
+
+# ----------------------------------------------------------------------
+# Partial payments (paid_amount / remaining_debt per student cycle)
+# ----------------------------------------------------------------------
+
+
+def _partial_row(row: Any) -> dict[str, Any]:
+    sid, grp, title, paid, due, remaining, updated = row
+    return {
+        "student_id": str(sid),
+        "group_name": str(grp),
+        "cycle_title": str(title),
+        "paid_amount": int(paid or 0),
+        "due_amount": int(due or 0),
+        "remaining_debt": int(remaining or 0),
+        "updated_at": str(updated or ""),
+    }
+
+
+_PARTIAL_COLUMNS = (
+    "student_id, group_name, cycle_title, paid_amount, due_amount, remaining_debt, updated_at"
+)
+
+
+async def get_partial_payment(student_id: str, cycle_title: str) -> Optional[dict[str, Any]]:
+    sid = str(student_id or "").strip()
+    title = str(cycle_title or "").strip()
+    if not sid or not title:
+        return None
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                f"SELECT {_PARTIAL_COLUMNS} FROM partial_payments "
+                "WHERE student_id = ? AND cycle_title = ?;",
+                (sid, title),
+            ) as cur:
+                row = await cur.fetchone()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Failed reading partial_payments")
+        return None
+    return _partial_row(row) if row else None
+
+
+async def add_partial_payment(
+    student_id: str,
+    group_name: str,
+    cycle_title: str,
+    amount: int,
+    due_amount: int,
+) -> dict[str, Any]:
+    """
+    Adds `amount` to the cycle's cumulative paid sum and returns
+    {"paid_amount", "due_amount", "remaining_debt"} (remaining never < 0).
+    """
+    sid = str(student_id or "").strip()
+    title = str(cycle_title or "").strip()
+    due = max(0, int(due_amount or 0))
+    existing = await get_partial_payment(sid, title)
+    paid = max(0, int(amount or 0)) + (existing["paid_amount"] if existing else 0)
+    if existing and existing["due_amount"] > 0:
+        due = existing["due_amount"] if not due else due
+    remaining = max(0, due - paid)
+    stamp = now_tashkent().strftime("%d.%m.%Y %H:%M:%S")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO partial_payments "
+            f"({_PARTIAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(student_id, cycle_title) DO UPDATE SET "
+            "group_name = excluded.group_name, paid_amount = excluded.paid_amount, "
+            "due_amount = excluded.due_amount, remaining_debt = excluded.remaining_debt, "
+            "updated_at = excluded.updated_at;",
+            (sid, str(group_name or "").strip(), title, paid, due, remaining, stamp),
+        )
+        await db.commit()
+    return {"paid_amount": paid, "due_amount": due, "remaining_debt": remaining}
+
+
+async def clear_partial_payment(student_id: str, cycle_title: Optional[str] = None) -> None:
+    sid = str(student_id or "").strip()
+    if not sid:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        if cycle_title:
+            await db.execute(
+                "DELETE FROM partial_payments WHERE student_id = ? AND cycle_title = ?;",
+                (sid, str(cycle_title).strip()),
+            )
+        else:
+            await db.execute("DELETE FROM partial_payments WHERE student_id = ?;", (sid,))
+        await db.commit()
+
+
+async def get_partial_payments_for_students(
+    student_ids: Optional[list[str]] = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """{student_id: [partial rows]}; every student when `student_ids` is None. Never raises."""
+    query = f"SELECT {_PARTIAL_COLUMNS} FROM partial_payments"
+    params: list[Any] = []
+    if student_ids is not None:
+        ids = [str(x or "").strip() for x in student_ids if str(x or "").strip()]
+        if not ids:
+            return {}
+        query += " WHERE student_id IN (%s)" % ",".join("?" for _ in ids)
+        params = ids
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(query + ";", params) as cur:
+                rows = await cur.fetchall()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Failed loading partial_payments")
+        return {}
+    result: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        item = _partial_row(row)
+        result.setdefault(item["student_id"], []).append(item)
+    return result
+
+
+def get_partial_payments_sync(student_id: str) -> list[dict[str, Any]]:
+    """Blocking variant (worker threads) of one student's partial payments."""
+    import sqlite3
+
+    sid = str(student_id or "").strip()
+    if not sid:
+        return []
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        try:
+            rows = conn.execute(
+                f"SELECT {_PARTIAL_COLUMNS} FROM partial_payments WHERE student_id = ?;",
+                (sid,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return [_partial_row(r) for r in rows]
 
 
 async def get_user_lang(telegram_id: int) -> str:

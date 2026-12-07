@@ -63,10 +63,6 @@ _MAIN_MENU_KEYS = (
     "menu_teacher_salary",
     "menu_admin_money",
     "menu_admin_reports",
-    "menu_rahbar_today",
-    "menu_rahbar_cash",
-    "menu_rahbar_attendance",
-    "menu_rahbar_manage",
     "menu_year_rollover",
 )
 

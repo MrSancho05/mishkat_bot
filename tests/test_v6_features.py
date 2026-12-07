@@ -1,5 +1,5 @@
 """
-Tests for the six v6 upgrades, across every role (Ustoz / Admin / Rahbar):
+Tests for the six v6 upgrades, across every role (Ustoz / Admin):
 
 1. Parent + student invite links (parent links one or several children)
 2. Idempotent notifications (notification_hashes) + teacher confirmation
@@ -324,9 +324,13 @@ def test_reminder_text_no_first_lesson_phrase():
 
     src = inspect.getsource(locales)
     assert "1-darsdan" not in src and "1-дарсдан" not in src
-    text = locales.t("group_weekly_reminder", "latn", canonical_group="Kids 2",
-                     unpaid_count=3, card_esc="8600 1234", owner_esc="Mishkat")
-    assert "Iltimos, oylik to‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz." in text
+    text = locales.t("group_weekly_reminder", "latn", month="Dekabr", unpaid_count=3)
+    assert text == (
+        "Hurmatli talabalar! Dekabr oyi uchun to‘lovni hali amalga oshirmagan talabalar "
+        "soni: <b>3 nafar</b>.\n\nTo‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi."
+        "\n\nMishkat NTM Ma'muriyati"
+    )
+    assert "Iltimos" not in text and "Hurmat bilan" not in text
 
 
 def test_card_lines_omitted_when_not_configured(monkeypatch):
@@ -339,10 +343,16 @@ def test_card_lines_omitted_when_not_configured(monkeypatch):
     assert get_payment_card() == ("", "")
     number, owner = payments._get_payment_card_info()
     text = t("weekly_debt_student_dm", "latn", student_name="Ali", group_name="Kids 2",
-             debts="Noyabr", amount="300 000", card_number=number, card_owner=owner)
+             debts="Noyabr", amount="300 000", total_fee="400 000", paid="100 000",
+             card_number=number, card_owner=owner)
     assert "💳" not in text and "👤" not in text and "—" not in text
     assert "\n\n\n" not in text
-    assert text.rstrip().endswith("Mishkat Nodavlat Ta'lim Muassasasi!")
+    assert text.rstrip().endswith(
+        "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\nMishkat NTM Ma'muriyati"
+    )
+    assert "Umumiy oylik to‘lov: <b>400 000 so‘m</b>" in text
+    assert "To‘langan summa: <b>100 000 so‘m</b>" in text
+    assert "Qolgan qarz: <b>300 000 so‘m</b>" in text
 
 
 def test_card_lines_present_when_configured(monkeypatch):
@@ -716,7 +726,7 @@ def test_backup_empty_data_still_renders():
 
 
 # ----------------------------------------------------------------------
-# Roles: Ustoz / Admin / Rahbar menus
+# Roles: Admin / Ustoz menus (no Rahbar)
 # ----------------------------------------------------------------------
 
 
@@ -731,10 +741,10 @@ def test_role_menus(lang):
 
     teacher = _labels(get_main_menu_kb("teacher", lang))
     admin = _labels(get_main_menu_kb("admin", lang))
-    rahbar = _labels(get_main_menu_kb("rahbar", lang))
     assert t("menu_teacher_attendance", lang) in teacher
     assert t("menu_admin_attendance", lang) in admin
-    assert t("menu_rahbar_manage", lang) in rahbar  # 🛠 Boshqaruv
+    assert t("menu_teacher_payments", lang) in teacher
+    assert t("menu_announcement", lang) not in teacher
     assert t("menu_year_rollover", lang) in _labels(admin_more_menu_kb(lang))
     assert t("menu_year_rollover", lang) not in teacher
 

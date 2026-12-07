@@ -116,11 +116,11 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Yakunlangan o‘quv oyi: <b>{cycle_title}</b>"
             "{next_cycle_line}\n\n"
-            "Joriy o‘quv oyi yakunlandi. Keyingi o‘quv oyining 1-darsidan kechikmasdan "
-            "oylik to‘lovni amalga oshirishingizni so‘raymiz.\n\n"
+            "Joriy o‘quv oyi yakunlandi.\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "cycle_end_next_line": (
             "\n🆕 Navbatdagi o‘quv oyi: <b>{next_cycle_title}</b> "
@@ -148,11 +148,11 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗓 Якунланган ўқув ойи: <b>{cycle_title}</b>"
             "{next_cycle_line}\n\n"
-            "Жорий ўқув ойи якунланди. Кейинги ўқув ойининг 1-дарсидан кечикмасдан "
-            "ойлик тўловни амалга оширишингизни сўраймиз.\n\n"
+            "Жорий ўқув ойи якунланди.\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "cycle_end_next_line": (
             "\n🆕 Навбатдаги ўқув ойи: <b>{next_cycle_title}</b> "
@@ -952,13 +952,28 @@ async def _trigger_cycle_completion(
             card_owner=owner_esc,
         )
 
-    await send_group_chat_message(
-        bot,
-        group,
-        _build_cycle_end_text("latn"),
-        tag="[CYCLE_END]",
-        dedupe=("cycle_end_group", group_name, "", str(cycle_title or "")),
+    # Group chat: COUNT ONLY (never names / personal sums); skipped when 0.
+    unpaid_active = sum(
+        1
+        for uid in unpaid_ids
+        if str((students_by_id.get(str(uid).strip()) or {}).get("Status") or "").strip()
+        == "O'qiyapti"
     )
+    if unpaid_active > 0:
+        from app.scheduler import reminder_month_name
+
+        await send_group_chat_message(
+            bot,
+            group,
+            t(
+                "group_weekly_reminder",
+                "latn",
+                month=html.escape(reminder_month_name(cycle_title, "latn")),
+                unpaid_count=unpaid_active,
+            ),
+            tag="[CYCLE_END]",
+            dedupe=("cycle_end_group", group_name, "", str(cycle_title or "")),
+        )
 
     active_students = [
         s

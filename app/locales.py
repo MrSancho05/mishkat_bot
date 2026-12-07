@@ -868,18 +868,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_teacher_salary": "💰 Oylik / Darslarim",
         "menu_admin_money": "💳 To‘lovlar & Qarzdorlar",
         "menu_admin_reports": "📊 Hisobotlar",
-        "menu_rahbar_today": "📊 Bugungi holat",
-        "menu_rahbar_cash": "💰 Kassa & Qarzdorlar",
-        "menu_rahbar_attendance": "📋 Yo‘qlama nazorati",
-        "menu_rahbar_manage": "🛠 Boshqaruv",
-        "role_switch_rahbar": "🧭 Rahbar",
         "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
         "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash yoki qarzdorlar ro‘yxati:",
         "home_menu_title": "🏠 Asosiy menyu",
-        "rahbar_menu_title": "🧭 <b>Rahbar paneli</b>\nBir qarashda: bugungi holat, kassa va yo‘qlama nazorati.",
-        "manage_menu_title": "🛠 <b>Boshqaruv</b> — to‘liq admin menyusi.",
         "menu_year_rollover": "🔁 Yil almashuvi",
-        "year_rollover_inline_hint": "🔁 Yangi yil jadvallarini ochish uchun pastdagi tugmani bosing.",
         "year_rollover_confirm": "🔁 <b>Yil almashuvi: {old} → {new}</b>\n\nNima bo‘ladi:\n• Har bir faol guruh uchun <b>_{new}</b> jadvali ochiladi\n• Faol talabalar, dars jadvali va qarzlar o‘tkaziladi\n• <b>_{old}</b> jadvallari yashiriladi (o‘chirilmaydi)\n\nBoshlaymizmi?",
         "year_rollover_yes": "✅ Ha, boshlash",
         "year_rollover_no": "❌ Bekor qilish",
@@ -893,12 +885,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "report_students_line": "👥 Faol talabalar: <b>{active}</b> | ⏸ Zaxirada: <b>{reserve}</b>",
         "report_cash_today": "💵 Bugun tasdiqlangan to‘lovlar: <b>{count}</b> ta — <b>{amount}</b> so‘m",
         "report_cash_month": "💰 {month} oyi kassasi: <b>{count}</b> ta to‘lov — <b>{amount}</b> so‘m",
-        "report_att_control_title": "📋 <b>Yo‘qlama nazorati — {date}</b>",
-        "report_att_control_empty": "ℹ️ Bugun darsi bor guruh yo‘q.",
-        "report_att_row_done": "✅ {group} — {teacher}",
-        "report_att_row_pending": "⏳ {group} — {teacher} (hali belgilanmagan)",
         "teacher_lessons_title": "💰 <b>Oylik / Darslarim</b>",
-        "teacher_lessons_row": "📚 <b>{group}</b>: joriy siklda <b>{done}</b> / {total} dars o‘tildi",
+        "teacher_lessons_row": "📚 <b>{group}</b> — Joriy siklda: <b>{done}/{total}</b> dars o'tildi",
         "teacher_lessons_total": "🧮 Jami joriy sikllarda: <b>{done}</b> ta dars",
         "teacher_lessons_note": "ℹ️ Oylik summasi administrator tomonidan hisoblanadi; bu yerda o‘tilgan darslaringiz soni ko‘rsatiladi.",
         "teacher_lessons_empty": "ℹ️ Sizga biriktirilgan guruh topilmadi.",
@@ -1254,7 +1242,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
         ),
         "attendance_student_debt_note": (
-            "\n\n💳 Eslatma: Joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lov hali amalga oshirilmagan. To'lovni o‘z vaqtida amalga oshirishingizni so'raymiz.\n"
+            "\n\n💳 Eslatma: Joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lov hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "attendance_parent_present": (
             "🟢 Assalomu alaykum, hurmatli {ota_ona_ismi}!\n\n"
@@ -1271,13 +1259,13 @@ TEXTS: dict[str, dict[str, str]] = {
             "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
         ),
         "attendance_parent_debt_note": (
-            "\n\n💳 Eslatma: Farzandingizning joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lovi hali amalga oshirilmagan. To'lovni o‘z vaqtida amalga oshirishingizni hurmat bilan so'raymiz.\n"
+            "\n\n💳 Eslatma: Farzandingizning joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "attendance_student_debt_note_prorated": (
-            "\n\n💳 Eslatma: Joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lov hali amalga oshirilmagan. To‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz.\n"
+            "\n\n💳 Eslatma: Joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lov hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "attendance_parent_debt_note_prorated": (
-            "\n\n💳 Eslatma: Farzandingizning joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lovi hali amalga oshirilmagan. To‘lovni o‘z vaqtida amalga oshirishingizni hurmat bilan so‘raymiz.\n"
+            "\n\n💳 Eslatma: Farzandingizning joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "group_lesson_progress": (
             "📋 <b>Dars yakunlandi</b>\n\n"
@@ -1333,7 +1321,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "attendance_multi_debt_title": "💳 To'lov eslatmasi:",
         "attendance_multi_debt_item": (
             "• <b>{talaba_ismi}</b> — <b>{qarz_summasi} so'm</b> qarzdorlik mavjud. "
-            "Joriy o'quv oyi to'lovini o‘z vaqtida amalga oshirishingizni so'raymiz."
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi."
         ),
         "parent_pay_header": "💳 Farzandlaringizning to'lov va qarzdorlik holati:\n\n",
         "parent_pay_child": (
@@ -1479,18 +1467,20 @@ TEXTS: dict[str, dict[str, str]] = {
             "🔔 <b>O‘quv oyi yakunlandi!</b>\n\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Davr: <b>{cycle_title}</b>\n\n"
-            "Keyingi darslar uchun oylik to‘lovni amalga oshirishingizni so‘raymiz.\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
-            "👤 Karta egasi: <b>{card_owner}</b>"
+            "👤 Karta egasi: <b>{card_owner}</b>\n\n"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "cycle_completed_remind_parent": (
             "🔔 <b>O‘quv oyi yakunlandi!</b>\n\n"
             "👤 Farzandingiz: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Davr: <b>{cycle_title}</b>\n\n"
-            "Iltimos, navbatdagi oylik to‘lovni o‘z vaqtida amalga oshiring.\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
-            "👤 Karta egasi: <b>{card_owner}</b>"
+            "👤 Karta egasi: <b>{card_owner}</b>\n\n"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "cycle_completed_report_teacher": (
             "📊 <b>O‘quv oyi yakunlandi: {group}</b>\n"
@@ -1498,6 +1488,40 @@ TEXTS: dict[str, dict[str, str]] = {
             "🆕 Yangi o‘quv oyi avtomatik ochildi: <b>{next_cycle_title}</b>"
         ),
         "btn_payment_confirm": "✅ Tasdiqlash",
+        "btn_payment_full": "✅ To'liq to'lov",
+        "payment_partial_card_lines": "🟡 Qisman to‘langan: <b>{paid} so‘m</b> / {due} so‘m\n❗️ Qolgan qarz: <b>{remaining} so‘m</b>",
+        "btn_payment_partial": "🟡 Qisman to'lov",
+        "payment_partial_ask": (
+            "🟡 <b>Qisman to‘lov</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>\n\n"
+            "✍️ To‘langan summani yozing (masalan: <code>300000</code> yoki <code>300 ming</code>):"
+        ),
+        "payment_partial_invalid": "⚠️ Summani tushunmadim. Masalan: <code>300000</code>, <code>300 ming</code> yoki <code>1,2 mln</code>.",
+        "payment_partial_saved": (
+            "🟡 <b>Qisman to‘lov saqlandi</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>"
+        ),
+        "payment_partial_closed": "✅ <b>{student_name}</b> — {cycle_title}: to‘lov to‘liq yopildi ({paid} so‘m).",
+        "payment_partial_notice": (
+            "🔔 <b>To‘lov qabul qilindi (qisman)</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>\n\n"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
         "btn_payment_revert": "↩️ Qaytarish",
         "payment_select_group": "💰 To‘lovni tasdiqlash uchun guruhni tanlang:",
         "payment_select_student": "👤 Talabani tanlang (<b>{group}</b>):",
@@ -1636,74 +1660,78 @@ TEXTS: dict[str, dict[str, str]] = {
             "⚠️ <b>Qarzdorlik eslatmasi</b>\n\n"
             "👤 Talaba: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
-            "To‘lanmagan o‘quv oylari: <b>{debts}</b>\n\n"
-            "Iltimos, to‘lovni imkon qadar tezroq amalga oshiring.\n"
+            "🗓 To‘lanmagan o‘quv oylari: <b>{debts}</b>\n\n"
             "💳 Karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>"
         ),
         "reminder_weekly_debt_parent": (
             "⚠️ <b>Qarzdorlik eslatmasi</b>\n\n"
             "👤 Farzandingiz: <b>{student_name}</b> ({group})\n"
-            "To‘lanmagan o‘quv oylari: <b>{debts}</b>\n\n"
-            "Iltimos, o‘quv markazi to‘lovini amalga oshirishingizni so‘raymiz.\n"
+            "🗓 To‘lanmagan o‘quv oylari: <b>{debts}</b>\n\n"
             "💳 Karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>"
         ),
         "weekly_debt_student_dm": (
             "⚠️ <b>Haftalik to‘lov eslatmasi</b>\n\n"
             "Hurmatli <b>{student_name}</b>,\n\n"
-            "Sizning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovingiz hali amalga oshirilmagan:\n"
-            "🗓 To‘lanmagan davr: <b>{debts}</b>\n"
-            "💰 Qarzdorlik miqdori: <b>{amount} so‘m</b>\n\n"
-            "Iltimos, oylik to‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz.\n\n"
+            "Sizning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovingiz hali to‘liq amalga oshirilmagan:\n"
+            "🗓 To‘lanmagan davr: <b>{debts}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so‘m</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "weekly_debt_parent_single_dm": (
             "⚠️ <b>Haftalik to‘lov eslatmasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n\n"
-            "Farzandingiz <b>{student_name}</b>ning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovi hali amalga oshirilmagan:\n"
-            "🗓 To‘lanmagan davr: <b>{debts}</b>\n"
-            "💰 Qarzdorlik miqdori: <b>{amount} so‘m</b>\n\n"
-            "Iltimos, oylik to‘lovni o‘z vaqtida amalga oshirishingizni hurmat bilan so‘raymiz.\n\n"
+            "Farzandingiz <b>{student_name}</b>ning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovi hali to‘liq amalga oshirilmagan:\n"
+            "🗓 To‘lanmagan davr: <b>{debts}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so‘m</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "weekly_debt_parent_multi_dm": (
             "⚠️ <b>Haftalik to‘lov eslatmasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n\n"
-            "Farzandlaringizning to‘lanmagan o‘quv oylari bo‘yicha qarzdorlik ma’lumoti:\n\n"
+            "Farzandlaringizning to‘lanmagan o‘quv oylari bo‘yicha ma’lumot:\n\n"
             "{children_blocks}\n\n"
-            "💵 <b>Umumiy qarzdorlik: {grand_total} so‘m</b>\n\n"
-            "Iltimos, oylik to‘lovlarni o‘z vaqtida amalga oshirishingizni hurmat bilan so‘raymiz.\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "💵 Umumiy oylik to‘lov: <b>{grand_fee} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{grand_paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{grand_total} so‘m</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "group_initial_notice": (
             "💳 <b>Oylik to‘lov eslatmasi</b>\n\n"
             "📚 Guruh: <b>{canonical_group}</b>\n\n"
-            "Yangi o‘quv oyi boshlanishi munosabati bilan oylik to‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz.\n\n"
+            "Yangi o‘quv oyi boshlandi.\n\n"
             "💳 To‘lov uchun karta: <code>{card_esc}</code>\n"
             "👤 Karta egasi: <b>{owner_esc}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "group_weekly_reminder": (
-            "⚠️ <b>Haftalik to‘lov eslatmasi</b>\n\n"
-            "📚 Guruh: <b>{canonical_group}</b>\n\n"
-            "Joriy o‘quv oyi uchun to‘lovni hali amalga oshirmagan talabalar soni: <b>{unpaid_count} nafar</b>.\n\n"
-            "Iltimos, oylik to‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz.\n\n"
-            "💳 To‘lov uchun karta: <code>{card_esc}</code>\n"
-            "👤 Karta egasi: <b>{owner_esc}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Hurmatli talabalar! {month} oyi uchun to‘lovni hali amalga oshirmagan talabalar soni: <b>{unpaid_count} nafar</b>.\n\n"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
         ),
         "weekly_debt_child_block": (
             "👶 <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group_name}</b>\n"
             "🗓 To‘lanmagan davr: <b>{debts}</b>\n"
-            "💰 Qarzdorlik miqdori: <b>{amount} so‘m</b>"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
+            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so‘m</b>"
         ),
         "error_generic": "❌ Xatolik yuz berdi. Keyinroq qayta urinib ko‘ring.",
     },
@@ -2379,18 +2407,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_teacher_salary": "💰 Ойлик / Дарсларим",
         "menu_admin_money": "💳 Тўловлар & Қарздорлар",
         "menu_admin_reports": "📊 Ҳисоботлар",
-        "menu_rahbar_today": "📊 Бугунги ҳолат",
-        "menu_rahbar_cash": "💰 Касса & Қарздорлар",
-        "menu_rahbar_attendance": "📋 Йўқлама назорати",
-        "menu_rahbar_manage": "🛠 Бошқарув",
-        "role_switch_rahbar": "🧭 Раҳбар",
         "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
         "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш ёки қарздорлар рўйхати:",
         "home_menu_title": "🏠 Асосий меню",
-        "rahbar_menu_title": "🧭 <b>Раҳбар панели</b>\nБир қарашда: бугунги ҳолат, касса ва йўқлама назорати.",
-        "manage_menu_title": "🛠 <b>Бошқарув</b> — тўлиқ админ менюси.",
         "menu_year_rollover": "🔁 Йил алмашуви",
-        "year_rollover_inline_hint": "🔁 Янги йил жадвалларини очиш учун пастдаги тугмани босинг.",
         "year_rollover_confirm": "🔁 <b>Йил алмашуви: {old} → {new}</b>\n\nНима бўлади:\n• Ҳар бир фаол гуруҳ учун <b>_{new}</b> жадвали очилади\n• Фаол талабалар, дарс жадвали ва қарзлар ўтказилади\n• <b>_{old}</b> жадваллари яширилади (ўчирилмайди)\n\nБошлаймизми?",
         "year_rollover_yes": "✅ Ҳа, бошлаш",
         "year_rollover_no": "❌ Бекор қилиш",
@@ -2404,12 +2424,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "report_students_line": "👥 Фаол талабалар: <b>{active}</b> | ⏸ Захирада: <b>{reserve}</b>",
         "report_cash_today": "💵 Бугун тасдиқланган тўловлар: <b>{count}</b> та — <b>{amount}</b> сўм",
         "report_cash_month": "💰 {month} ойи кассаси: <b>{count}</b> та тўлов — <b>{amount}</b> сўм",
-        "report_att_control_title": "📋 <b>Йўқлама назорати — {date}</b>",
-        "report_att_control_empty": "ℹ️ Бугун дарси бор гуруҳ йўқ.",
-        "report_att_row_done": "✅ {group} — {teacher}",
-        "report_att_row_pending": "⏳ {group} — {teacher} (ҳали белгиланмаган)",
         "teacher_lessons_title": "💰 <b>Ойлик / Дарсларим</b>",
-        "teacher_lessons_row": "📚 <b>{group}</b>: жорий циклда <b>{done}</b> / {total} дарс ўтилди",
+        "teacher_lessons_row": "📚 <b>{group}</b> — Жорий циклда: <b>{done}/{total}</b> дарс ўтилди",
         "teacher_lessons_total": "🧮 Жами жорий циклларда: <b>{done}</b> та дарс",
         "teacher_lessons_note": "ℹ️ Ойлик суммаси администратор томонидан ҳисобланади; бу ерда ўтилган дарсларингиз сони кўрсатилади.",
         "teacher_lessons_empty": "ℹ️ Сизга бириктирилган гуруҳ топилмади.",
@@ -2765,7 +2781,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
         ),
         "attendance_student_debt_note": (
-            "\n\n💳 Эслатма: Жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлов ҳали амалга оширилмаган. Тўловни ўз вақтида амалга оширишингизни сўраймиз.\n"
+            "\n\n💳 Эслатма: Жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлов ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
         ),
         "attendance_parent_present": (
             "🟢 Ассалому алайкум, ҳурматли {ota_ona_ismi}!\n\n"
@@ -2782,13 +2798,13 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
         ),
         "attendance_parent_debt_note": (
-            "\n\n💳 Эслатма: Фарзандингизнинг жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлови ҳали амалга оширилмаган. Тўловни ўз вақтида амалга оширишингизни ҳурмат билан сўраймиз.\n"
+            "\n\n💳 Эслатма: Фарзандингизнинг жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлови ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
         ),
         "attendance_student_debt_note_prorated": (
-            "\n\n💳 Эслатма: Жорий ўқув ойининг қолган {remaining_lessons} та дарси учун <b>{qarz_summasi} сўм</b> тўлов ҳали амалга оширилмаган. Тўловни ўз вақтида амалга оширишингизни сўраймиз.\n"
+            "\n\n💳 Эслатма: Жорий ўқув ойининг қолган {remaining_lessons} та дарси учун <b>{qarz_summasi} сўм</b> тўлов ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
         ),
         "attendance_parent_debt_note_prorated": (
-            "\n\n💳 Эслатма: Фарзандингизнинг жорий ўқув ойининг қолган {remaining_lessons} та дарси учун <b>{qarz_summasi} сўм</b> тўлови ҳали амалга оширилмаган. Тўловни ўз вақтида амалга оширишингизни ҳурмат билан сўраймиз.\n"
+            "\n\n💳 Эслатма: Фарзандингизнинг жорий ўқув ойининг қолган {remaining_lessons} та дарси учун <b>{qarz_summasi} сўм</b> тўлови ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
         ),
         "group_lesson_progress": (
             "📋 <b>Дарс якунланди</b>\n\n"
@@ -2844,7 +2860,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "attendance_multi_debt_title": "💳 Тўлов эслатмаси:",
         "attendance_multi_debt_item": (
             "• <b>{talaba_ismi}</b> — <b>{qarz_summasi} сўм</b> қарздорлик мавжуд. "
-            "Жорий ўқув ойи тўловини ўз вақтида амалга оширишингизни сўраймиз."
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади."
         ),
         "parent_pay_header": "💳 Фарзандларингизнинг тўлов ва қарздорлик ҳолати:\n\n",
         "parent_pay_child": (
@@ -2990,18 +3006,20 @@ TEXTS: dict[str, dict[str, str]] = {
             "🔔 <b>Ўқув ойи якунланди!</b>\n\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗓 Давр: <b>{cycle_title}</b>\n\n"
-            "Кейинги дарслар учун ойлик тўловни амалга оширишингизни сўраймиз.\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
-            "👤 Карта эгаси: <b>{card_owner}</b>"
+            "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "cycle_completed_remind_parent": (
             "🔔 <b>Ўқув ойи якунланди!</b>\n\n"
             "👤 Фарзандингиз: <b>{student_name}</b>\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗓 Давр: <b>{cycle_title}</b>\n\n"
-            "Илтимос, навбатдаги ойлик тўловни ўз вақтида амалга оширинг.\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
-            "👤 Карта эгаси: <b>{card_owner}</b>"
+            "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "cycle_completed_report_teacher": (
             "📊 <b>Ўқув ойи якунланди: {group}</b>\n"
@@ -3009,6 +3027,40 @@ TEXTS: dict[str, dict[str, str]] = {
             "🆕 Янги ўқув ойи автоматик очилди: <b>{next_cycle_title}</b>"
         ),
         "btn_payment_confirm": "✅ Тасдиқлаш",
+        "btn_payment_full": "✅ Тўлиқ тўлов",
+        "payment_partial_card_lines": "🟡 Қисман тўланган: <b>{paid} сўм</b> / {due} сўм\n❗️ Қолган қарз: <b>{remaining} сўм</b>",
+        "btn_payment_partial": "🟡 Қисман тўлов",
+        "payment_partial_ask": (
+            "🟡 <b>Қисман тўлов</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "🗓 Ўқув ойи: <b>{cycle_title}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{due} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>\n\n"
+            "✍️ Тўланган суммани ёзинг (масалан: <code>300000</code> ёки <code>300 минг</code>):"
+        ),
+        "payment_partial_invalid": "⚠️ Суммани тушунмадим. Масалан: <code>300000</code>, <code>300 минг</code> ёки <code>1,2 млн</code>.",
+        "payment_partial_saved": (
+            "🟡 <b>Қисман тўлов сақланди</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗓 Ўқув ойи: <b>{cycle_title}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{due} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>"
+        ),
+        "payment_partial_closed": "✅ <b>{student_name}</b> — {cycle_title}: тўлов тўлиқ ёпилди ({paid} сўм).",
+        "payment_partial_notice": (
+            "🔔 <b>Тўлов қабул қилинди (қисман)</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗓 Ўқув ойи: <b>{cycle_title}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{due} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>\n\n"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
+        ),
         "btn_payment_revert": "↩️ Қайтариш",
         "payment_select_group": "💰 Тўловни тасдиқлаш учун гуруҳни танланг:",
         "payment_select_student": "👤 Талабани танланг (<b>{group}</b>):",
@@ -3147,74 +3199,78 @@ TEXTS: dict[str, dict[str, str]] = {
             "⚠️ <b>Қарздорлик эслатмаси</b>\n\n"
             "👤 Талаба: <b>{student_name}</b>\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
-            "Тўланмаган ўқув ойлари: <b>{debts}</b>\n\n"
-            "Илтимос, тўловни имкон қадар тезроқ амалга оширинг.\n"
+            "🗓 Тўланмаган ўқув ойлари: <b>{debts}</b>\n\n"
             "💳 Карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>"
         ),
         "reminder_weekly_debt_parent": (
             "⚠️ <b>Қарздорлик эслатмаси</b>\n\n"
             "👤 Фарзандингиз: <b>{student_name}</b> ({group})\n"
-            "Тўланмаган ўқув ойлари: <b>{debts}</b>\n\n"
-            "Илтимос, ўқув маркази тўловини амалга оширишингизни сўраймиз.\n"
+            "🗓 Тўланмаган ўқув ойлари: <b>{debts}</b>\n\n"
             "💳 Карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>"
         ),
         "weekly_debt_student_dm": (
             "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
             "Ҳурматли <b>{student_name}</b>,\n\n"
-            "Сизнинг <b>{group_name}</b> гуруҳи бўйича қуйидаги ўқув ойи учун тўловингиз ҳали амалга оширилмаган:\n"
-            "🗓 Тўланмаган давр: <b>{debts}</b>\n"
-            "💰 Қарздорлик миқдори: <b>{amount} сўм</b>\n\n"
-            "Илтимос, ойлик тўловни ўз вақтида амалга оширишингизни сўраймиз.\n\n"
+            "Сизнинг <b>{group_name}</b> гуруҳи бўйича қуйидаги ўқув ойи учун тўловингиз ҳали тўлиқ амалга оширилмаган:\n"
+            "🗓 Тўланмаган давр: <b>{debts}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{total_fee} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{amount} сўм</b>\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "weekly_debt_parent_single_dm": (
             "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n\n"
-            "Фарзандингиз <b>{student_name}</b>нинг <b>{group_name}</b> гуруҳи бўйича қуйидаги ўқув ойи учун тўлови ҳали амалга оширилмаган:\n"
-            "🗓 Тўланмаган давр: <b>{debts}</b>\n"
-            "💰 Қарздорлик миқдори: <b>{amount} сўм</b>\n\n"
-            "Илтимос, ойлик тўловни ўз вақтида амалга оширишингизни ҳурмат билан сўраймиз.\n\n"
+            "Фарзандингиз <b>{student_name}</b>нинг <b>{group_name}</b> гуруҳи бўйича қуйидаги ўқув ойи учун тўлови ҳали тўлиқ амалга оширилмаган:\n"
+            "🗓 Тўланмаган давр: <b>{debts}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{total_fee} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{amount} сўм</b>\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "weekly_debt_parent_multi_dm": (
             "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n\n"
-            "Фарзандларингизнинг тўланмаган ўқув ойлари бўйича қарздорлик маълумоти:\n\n"
+            "Фарзандларингизнинг тўланмаган ўқув ойлари бўйича маълумот:\n\n"
             "{children_blocks}\n\n"
-            "💵 <b>Умумий қарздорлик: {grand_total} сўм</b>\n\n"
-            "Илтимос, ойлик тўловларни ўз вақтида амалга оширишингизни ҳурмат билан сўраймиз.\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "💵 Умумий ойлик тўлов: <b>{grand_fee} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{grand_paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{grand_total} сўм</b>\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "group_initial_notice": (
             "💳 <b>Ойлик тўлов эслатмаси</b>\n\n"
             "📚 Гуруҳ: <b>{canonical_group}</b>\n\n"
-            "Янги ўқув ойи бошланиши муносабати билан ойлик тўловни ўз вақтида амалга оширишингизни сўраймиз.\n\n"
+            "Янги ўқув ойи бошланди.\n\n"
             "💳 Тўлов учун карта: <code>{card_esc}</code>\n"
             "👤 Карта эгаси: <b>{owner_esc}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "group_weekly_reminder": (
-            "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
-            "📚 Гуруҳ: <b>{canonical_group}</b>\n\n"
-            "Жорий ўқув ойи учун тўловни ҳали амалга оширмаган талабалар сони: <b>{unpaid_count} нафар</b>.\n\n"
-            "Илтимос, ойлик тўловни ўз вақтида амалга оширишингизни сўраймиз.\n\n"
-            "💳 Тўлов учун карта: <code>{card_esc}</code>\n"
-            "👤 Карта эгаси: <b>{owner_esc}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Ҳурматли талабалар! {month} ойи учун тўловни ҳали амалга оширмаган талабалар сони: <b>{unpaid_count} нафар</b>.\n\n"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Mishkat NTM Маъмурияти"
         ),
         "weekly_debt_child_block": (
             "👶 <b>{student_name}</b>\n"
             "📚 Гуруҳ: <b>{group_name}</b>\n"
             "🗓 Тўланмаган давр: <b>{debts}</b>\n"
-            "💰 Қарздорлик миқдори: <b>{amount} сўм</b>"
+            "💵 Умумий ойлик тўлов: <b>{total_fee} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{amount} сўм</b>"
         ),
         "error_generic": "❌ Хатолик юз берди. Кейинроқ қайта уриниб кўринг.",
     },
@@ -3323,8 +3379,13 @@ class _SafeFormatDict(dict[str, Any]):
         return "{" + key + "}"
 
 
+# Only real payment-card lines ("💳 To‘lov uchun karta: —", "👤 Karta egasi: <b></b>")
+# whose value is empty. Prompts such as "👤 Talabani tanlang (<b>Kids 2</b>):"
+# must never match: erasing them produced empty messages ("message text is
+# empty") and the "Kechirasiz, amal bajarilmadi" error on payment group picks.
 _EMPTY_CARD_LINE_RE = re.compile(
-    r"^[ \t]*(?:💳|👤)[^\n]*?:[ \t]*(?:<code>|<b>)?[ \t]*(?:—|-)?[ \t]*(?:</code>|</b>)?[ \t]*$\n?",
+    r"^[ \t]*(?:💳|👤)[^\n:]*(?:[Kk]arta|[Кк]арта)[^\n:]*:"
+    r"[ \t]*(?:<code>|<b>)?[ \t]*(?:—|-)?[ \t]*(?:</code>|</b>)?[ \t]*$\n?",
     re.MULTILINE,
 )
 
@@ -3337,9 +3398,34 @@ def strip_empty_card_lines(text: str) -> str:
     if "💳" not in text and "👤" not in text:
         return text
     cleaned = _EMPTY_CARD_LINE_RE.sub("", text)
-    if cleaned == text:
+    if cleaned == text or not cleaned.strip():
         return text
     return re.sub(r"\n{3,}", "\n\n", cleaned)
+
+
+# Every DEBT reminder (group / student / parent, weekly & daily) ends with this
+# request line and signature: no "Iltimos", no "Hurmat bilan".
+DEBT_REQUEST_LINE: dict[str, str] = {
+    "latn": "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.",
+    "cyrl": "Тўловларни ўз вақтида амалга оширишингиз сўралади.",
+}
+DEBT_SIGNATURE: dict[str, str] = {
+    "latn": "Mishkat NTM Ma'muriyati",
+    "cyrl": "Mishkat NTM Маъмурияти",
+}
+
+
+def debt_request_line(lang: str = "latn") -> str:
+    return DEBT_REQUEST_LINE.get(lang, DEBT_REQUEST_LINE["latn"])
+
+
+def debt_signature(lang: str = "latn") -> str:
+    return DEBT_SIGNATURE.get(lang, DEBT_SIGNATURE["latn"])
+
+
+def debt_closing(lang: str = "latn") -> str:
+    """'To‘lovlarni o‘z vaqtida ... so‘raladi.\n\nMishkat NTM Ma'muriyati'."""
+    return f"{debt_request_line(lang)}\n\n{debt_signature(lang)}"
 
 
 def t(key: str, lang: str = "latn", **kwargs: Any) -> str:

@@ -390,51 +390,33 @@ def admin_money_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
 
 
 def teacher_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """Simplified teacher home: 4 big buttons + ➕ Boshqa."""
+    """Teacher home: Yo'qlama, To'lovlar, Dars mavzusi, Uyga vazifa + ➕ Boshqa."""
     builder = ReplyKeyboardBuilder()
     builder.row(
         KeyboardButton(text=t("menu_teacher_attendance", lang)),
-        KeyboardButton(text=t("menu_teacher_groups", lang)),
+        KeyboardButton(text=t("menu_teacher_payments", lang)),
     )
     builder.row(
-        KeyboardButton(text=t("menu_teacher_salary", lang)),
-        KeyboardButton(text=t("btn_change_lang", lang)),
+        KeyboardButton(text=t("menu_teacher_topic", lang)),
+        KeyboardButton(text=t("menu_homework", lang)),
     )
     builder.row(KeyboardButton(text=t("menu_more", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
 def teacher_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """➕ Boshqa (teacher): topic, homework, announcement, payments, add student, profile."""
+    """➕ Boshqa (teacher): my groups, salary / lessons, language (+ add student, profile)."""
     builder = ReplyKeyboardBuilder()
     builder.row(
-        KeyboardButton(text=t("menu_teacher_topic", lang)),
-        KeyboardButton(text=t("menu_homework", lang)),
+        KeyboardButton(text=t("menu_teacher_groups", lang)),
+        KeyboardButton(text=t("menu_teacher_salary", lang)),
     )
-    builder.row(
-        KeyboardButton(text=t("menu_announcement", lang)),
-        KeyboardButton(text=t("menu_teacher_payments", lang)),
-    )
+    builder.row(KeyboardButton(text=t("btn_change_lang", lang)))
     builder.row(
         KeyboardButton(text=t("menu_teacher_add_student", lang)),
         KeyboardButton(text=t("menu_profile", lang)),
     )
     builder.row(KeyboardButton(text=t("btn_home", lang)))
-    return builder.as_markup(resize_keyboard=True)
-
-
-def rahbar_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """Rahbar (director) view of the main admin: read-at-a-glance dashboard."""
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_rahbar_today", lang)),
-        KeyboardButton(text=t("menu_rahbar_cash", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_rahbar_attendance", lang)),
-        KeyboardButton(text=t("menu_rahbar_manage", lang)),
-    )
-    builder.row(KeyboardButton(text=t("btn_change_lang", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
@@ -498,7 +480,7 @@ def guest_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     return builder.as_markup(resize_keyboard=True)
 
 
-MAIN_ROLE_CHOICES: tuple[str, ...] = ("admin", "rahbar", "teacher", "student", "parent")
+MAIN_ROLE_CHOICES: tuple[str, ...] = ("admin", "teacher", "student", "parent")
 
 
 def main_admin_role_switch_kb(
@@ -525,8 +507,6 @@ def get_main_menu_kb(
         return guest_menu_kb(lang)
     if role == "admin":
         return admin_menu_kb(lang)
-    if role == "rahbar":
-        return rahbar_menu_kb(lang)
     if role == "teacher":
         return teacher_menu_kb(lang)
     if role == "student":
@@ -1517,15 +1497,21 @@ def payment_confirm_kb(
     revert_btn = _btn(
         t("btn_payment_revert", lang), f"pay_revert:{student_id}:{cycle_idx}"
     )
-    if include_confirm:
+    if include_confirm and not is_paid:
         builder.row(toggle_btn)
         builder.row(
             _btn(
-                t("btn_payment_confirm", lang),
+                t("btn_payment_full", lang),
                 f"pay_confirm:{student_id}:{cycle_idx}",
             ),
-            revert_btn,
+            _btn(
+                t("btn_payment_partial", lang),
+                f"pay_partial:{student_id}:{cycle_idx}",
+            ),
         )
+        _nav_row(builder, lang=lang, back_cb=back_cb, cancel_cb="pay_cancel")
+    elif include_confirm:
+        builder.row(toggle_btn, revert_btn)
         _nav_row(builder, lang=lang, back_cb=back_cb, cancel_cb="pay_cancel")
     elif is_paid:
         builder.row(toggle_btn, revert_btn)

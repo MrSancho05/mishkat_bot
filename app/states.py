@@ -160,6 +160,7 @@ class PaymentStates(StatesGroup):
     selecting_student = State()
     selecting_cycle = State()
     confirming = State()
+    entering_partial_amount = State()
 
 
 class ProfileEditStates(StatesGroup):

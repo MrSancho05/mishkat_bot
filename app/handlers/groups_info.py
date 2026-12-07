@@ -392,7 +392,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Davr: <b>{cycle_title}</b> ({start_date} — {end_date})\n"
             "💳 <b>Muhim eslatma:</b> Yangi o‘quv oyi uchun to‘lov 1-darsdan oldin "
             "(1-darsdan boshlab) amalga oshirilishi lozim.{fee_block}{card_block}\n\n"
-            "<i>Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!</i>"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n<i>Mishkat NTM Ma'muriyati</i>"
         ),
         "upfront_cycle_student_notice": (
             "🆕 <b>Yangi o‘quv oyi ochildi!</b>\n\n"
@@ -401,7 +401,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Davr: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Yangi o‘quv oyi uchun oylik to‘lov <b>1-darsdan boshlab (1-darsdan oldin)</b> "
             "to‘lanishi lozim.{fee_block}{card_block}\n\n"
-            "<i>Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!</i>"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n<i>Mishkat NTM Ma'muriyati</i>"
         ),
         "upfront_cycle_parent_notice": (
             "🆕 <b>Yangi o‘quv oyi boshlandi!</b>\n\n"
@@ -411,7 +411,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Davr: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Yangi o‘quv oyi uchun to‘lov <b>1-darsdan boshlab (1-darsdan oldin)</b> "
             "amalga oshirilishi lozim.{fee_block}{card_block}\n\n"
-            "<i>Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!</i>"
+            "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n<i>Mishkat NTM Ma'muriyati</i>"
         ),
         "admins_panel_title": (
             "👑 <b>Adminlar boshqaruvi</b>\n\n"
@@ -651,7 +651,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n"
             "💳 <b>Муҳим эслатма:</b> Янги ўқув ойи учун тўлов 1-дарсдан олдин "
             "(1-дарсдан бошлаб) амалга оширилиши лозим.{fee_block}{card_block}\n\n"
-            "<i>Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
         ),
         "upfront_cycle_student_notice": (
             "🆕 <b>Янги ўқув ойи очилди!</b>\n\n"
@@ -660,7 +660,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Янги ўқув ойи учун ойлик тўлов <b>1-дарсдан бошлаб (1-дарсдан олдин)</b> "
             "тўланиши лозим.{fee_block}{card_block}\n\n"
-            "<i>Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
         ),
         "upfront_cycle_parent_notice": (
             "🆕 <b>Янги ўқув ойи бошланди!</b>\n\n"
@@ -670,7 +670,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Янги ўқув ойи учун тўлов <b>1-дарсдан бошлаб (1-дарсдан олдин)</b> "
             "амалга оширилиши лозим.{fee_block}{card_block}\n\n"
-            "<i>Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
         ),
         "admins_panel_title": (
             "👑 <b>Админлар бошқаруви</b>\n\n"

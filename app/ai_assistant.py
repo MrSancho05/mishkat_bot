@@ -124,6 +124,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "title_topic": "📝 <b>Dars mavzusini saqlash (qoralama)</b>",
         "done_schedule": "✅ <b>{group}</b> guruhi jadvali yangilandi. Xabar yuborildi: {sent} ta.",
         "done_payment": "✅ <b>{student}</b> ({group}) — <b>{cycle}</b> to‘lovi tasdiqlandi.",
+        "done_payment_partial": "🟡 <b>{student}</b> ({group}) — <b>{cycle}</b>: qisman to‘lov saqlandi. To‘langan: <b>{paid} so'm</b>, qolgan qarz: <b>{remaining} so'm</b>.",
         "done_to_zaxira": "✅ <b>{student}</b> Zaxiraga o‘tkazildi (avvalgi guruh: {group}).",
         "done_restore": "✅ <b>{student}</b> <b>{group}</b> guruhiga tiklandi.",
         "done_lead": "✅ Lid #{lead_id} ({name}) «Bog'lanildi» deb belgilandi.",
@@ -190,6 +191,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "title_topic": "📝 <b>Дарс мавзусини сақлаш (қоралама)</b>",
         "done_schedule": "✅ <b>{group}</b> гуруҳи жадвали янгиланди. Хабар юборилди: {sent} та.",
         "done_payment": "✅ <b>{student}</b> ({group}) — <b>{cycle}</b> тўлови тасдиқланди.",
+        "done_payment_partial": "🟡 <b>{student}</b> ({group}) — <b>{cycle}</b>: қисман тўлов сақланди. Тўланган: <b>{paid} сўм</b>, қолган қарз: <b>{remaining} сўм</b>.",
         "done_to_zaxira": "✅ <b>{student}</b> Захирага ўтказилди (аввалги гуруҳ: {group}).",
         "done_restore": "✅ <b>{student}</b> <b>{group}</b> гуруҳига тикланди.",
         "done_lead": "✅ Лид #{lead_id} ({name}) «Боғланилди» деб белгиланди.",
@@ -954,10 +956,13 @@ async def tool_prepare_schedule_update(
 
 
 async def tool_prepare_payment_confirmation(
-    ctx: ToolContext, student: str = "", group: str = "", cycle: str = ""
+    ctx: ToolContext, student: str = "", group: str = "", cycle: str = "", amount: Any = None
 ) -> dict[str, Any]:
+    from app.database import get_partial_payment
     from app.handlers.payments import _fetch_full_cycle_history_sync
+    from app.utils import parse_money_amount
 
+    amount_raw = amount
     grp_name = ""
     if group:
         grp, err = await _match_group(ctx, group)
@@ -996,14 +1001,29 @@ async def tool_prepare_payment_confirmation(
     amount = int(chosen["prorated_amount"]) if chosen.get("prorated_amount") else (
         int(fee_digits) if fee_digits else 0
     )
+    due = amount
+    partial = await get_partial_payment(str(stu["Talaba_ID"]), chosen["cycle_title"])
+    already = int(partial["paid_amount"]) if partial else 0
+    remaining = max(0, due - already)
+    paid_now = parse_money_amount(amount_raw) if amount_raw not in (None, "") else None
     payload = {
         "student_id": str(stu["Talaba_ID"]),
         "student_name": str(stu.get("F.I.O.") or ""),
         "group": grp_name,
         "cycle_title": chosen["cycle_title"],
-        "amount": amount,
+        "amount": remaining if already else amount,
         "other_unpaid": [c["cycle_title"] for c in unpaid if c is not chosen],
     }
+    if paid_now and paid_now < remaining:
+        # "Ali 300 ming to'ladi" -> partial payment (Qisman to'lov).
+        payload.update(
+            amount=paid_now,
+            due_amount=due,
+            paid_before=already,
+            paid_after=already + paid_now,
+            remaining_after=max(0, remaining - paid_now),
+        )
+        return await _make_draft(ctx, "payment_partial", payload)
     return await _make_draft(ctx, "payment", payload)
 
 
@@ -2188,7 +2208,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "debtor_lesson_dates": (_BOTH, "Detailed debtor view: unpaid cycles with every lesson date and attendance status.", _schema({"student": _S}, ["student"]), tool_debtor_lesson_dates),
     "list_lesson_topics": (_BOTH, "Saved lesson topics of a group.", _schema({"group": _S, "limit": _I}, ["group"]), tool_list_lesson_topics),
     "send_homework": (_BOTH, "DRAFT broadcasting HOMEWORK ('📚 Uyga vazifa:') to the group chat, students and parents. Separate from the lesson topic.", _schema({"group": _S, "text": _S, "date": _S}, ["group", "text"]), tool_send_homework),
-    "publish_group_announcement": (_BOTH, "DRAFT announcement to group(s) (admin may use ['all']). mode 'general' = just broadcast; mode 'holiday' = the lesson on `date` is skipped (Bayram, not counted, no debt) and a makeup lesson is appended to the cycle end.", _schema({"groups": _LIST, "text": _S, "mode": {"type": "string", "enum": ["general", "holiday"]}, "date": _S}, ["groups", "text"]), tool_publish_group_announcement),
+    "publish_group_announcement": (_ADMIN, "DRAFT announcement to group(s) (admin only; may use ['all']). mode 'general' = just broadcast; mode 'holiday' = the lesson on `date` is skipped (Bayram, not counted, no debt) and a makeup lesson is appended to the cycle end.", _schema({"groups": _LIST, "text": _S, "mode": {"type": "string", "enum": ["general", "holiday"]}, "date": _S}, ["groups", "text"]), tool_publish_group_announcement),
     "send_individual_debt_notice": (_BOTH, "DRAFT private debt reminder ONLY to the named debtor student(s) and their parents (or all debtors of one group). Never posts to the group chat.", _schema({"students": _LIST, "group": _S, "all_debtors_in_group": _B}, []), tool_send_individual_debt_notice),
     "switch_language": (_BOTH, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
     "call_person": (_BOTH, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
@@ -2203,7 +2223,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _schema({"group": _S, "date": _S, "absent": _LIST, "present": _LIST, "session": _I}, ["group"]),
         tool_prepare_attendance,
     ),
-    "prepare_payment_confirmation": (_BOTH, "DRAFT confirming a student's payment for an unpaid cycle (oldest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_confirmation),
+    "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["group", "topic"]), tool_prepare_lesson_topic),
     "prepare_student_status": (_BOTH, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
@@ -2311,7 +2331,10 @@ def _system_prompt(ctx: ToolContext) -> str:
         "5. Lesson day abbreviations: Du, Se, Chor, Pay, Ju, Shan, Yak.\n"
         "6. Attendance: 'hamma keldi' = absent []; 'faqat X kelmadi' = absent [X]; "
         "'bugun' = today, 'kecha' = yesterday. Never use a future date.\n"
-        "9. CALL vs INFO: 'telefon qil / qo'ng'iroq qil' -> call_person; 'ma'lumot ber / "
+        "10. Payments: 'X to'ladi' / 'X to'lov qildi' -> prepare_payment_confirmation; "
+        "when a sum is said ('Ali 300 ming to'ladi') pass it as amount (partial payment "
+        "if it is less than the debt).\n"
+                "9. CALL vs INFO: 'telefon qil / qo'ng'iroq qil' -> call_person; 'ma'lumot ber / "
         "haqida' -> get_student_info. Topic -> send_lesson_topic, homework -> "
         "send_homework (two separate tools even in one sentence). Holiday / "
         "'dars bo'lmaydi' on a future date for the whole group -> "
@@ -2556,6 +2579,7 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     # action: (latn, cyrl)
     "schedule": ("🗓 <b>Dars jadvalini o‘zgartirish</b>", "🗓 <b>Дарс жадвалини ўзгартириш</b>"),
     "payment": ("💳 <b>To‘lovni tasdiqlash</b>", "💳 <b>Тўловни тасдиқлаш</b>"),
+    "payment_partial": ("🟡 <b>Qisman to‘lov</b>", "🟡 <b>Қисман тўлов</b>"),
     "payment_revert": ("↩️ <b>To‘lovni bekor qilish</b>", "↩️ <b>Тўловни бекор қилиш</b>"),
     "to_zaxira": ("⏸ <b>Talabani Zaxiraga o‘tkazish</b>", "⏸ <b>Талабани Захирага ўтказиш</b>"),
     "restore": ("▶️ <b>Talabani darsga tiklash</b>", "▶️ <b>Талабани дарсга тиклаш</b>"),
@@ -2627,6 +2651,21 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         lines += [student_line, group_line, f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>"]
         if int(payload.get("amount") or 0) > 0:
             lines.append(f"{tr('lbl_amount', lang)}: <b>{_fmt_money(payload['amount'])} so'm</b>")
+    elif action == "payment_partial":
+        cur = "сўм" if cy else "so'm"
+        lines += [
+            student_line,
+            group_line,
+            f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>",
+            (f"💵 Умумий ойлик тўлов: <b>{_fmt_money(payload['due_amount'])} {cur}</b>" if cy
+             else f"💵 Umumiy oylik to‘lov: <b>{_fmt_money(payload['due_amount'])} {cur}</b>"),
+            (f"➕ Ҳозир тўланди: <b>{_fmt_money(payload['amount'])} {cur}</b>" if cy
+             else f"➕ Hozir to‘landi: <b>{_fmt_money(payload['amount'])} {cur}</b>"),
+            (f"✅ Тўланган сумма: <b>{_fmt_money(payload['paid_after'])} {cur}</b>" if cy
+             else f"✅ To‘langan summa: <b>{_fmt_money(payload['paid_after'])} {cur}</b>"),
+            (f"❗️ Қолган қарз: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>" if cy
+             else f"❗️ Qolgan qarz: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>"),
+        ]
     elif action in {"to_zaxira", "restore", "student_delete", "device_link"}:
         lines += [student_line, group_line]
         if action == "device_link" and payload.get("phone"):
@@ -2802,6 +2841,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
 _ACTION_ROLES: dict[str, set[str]] = {
     "attendance": _BOTH,
     "payment": _BOTH,
+    "payment_partial": _BOTH,
     "payment_revert": _BOTH,
     "topic": _BOTH,
     "to_zaxira": _BOTH,
@@ -2824,7 +2864,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "legacy_edit": _ADMIN,
     "legacy_delete": _ADMIN,
     "lead_delete": _ADMIN,
-    "announcement": _BOTH,
+    "announcement": _ADMIN,
     "homework": _BOTH,
     "debt_notice": _BOTH,
     "admin_invite": _ADMIN,
@@ -2832,7 +2872,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
 }
 
 _STUDENT_ACTIONS = {
-    "payment", "payment_revert", "to_zaxira", "student_edit", "device_link",
+    "payment", "payment_partial", "payment_revert", "to_zaxira", "student_edit", "device_link",
     "student_transfer", "student_delete",
 }
 
@@ -2955,6 +2995,38 @@ async def _execute_draft_inner(
             student=esc(str(payload["student_name"])),
             group=esc(group_name),
             cycle=esc(str(payload["cycle_title"])),
+        )
+
+    if action == "payment_partial":
+        from app.handlers.payments import execute_partial_payment
+
+        result = await execute_partial_payment(
+            bot,
+            actor_id,
+            actor_name,
+            group_name,
+            str(payload["student_id"]),
+            str(payload["cycle_title"]),
+            int(payload.get("amount") or 0),
+        )
+        if not result["ok"]:
+            return tr("exec_failed", lang, reason=esc(result["reason"]))
+        if result["full"]:
+            return tr(
+                "done_payment",
+                lang,
+                student=esc(str(payload["student_name"])),
+                group=esc(group_name),
+                cycle=esc(str(payload["cycle_title"])),
+            )
+        return tr(
+            "done_payment_partial",
+            lang,
+            student=esc(str(payload["student_name"])),
+            group=esc(group_name),
+            cycle=esc(str(payload["cycle_title"])),
+            paid=_fmt_money(result["paid_amount"]),
+            remaining=_fmt_money(result["remaining_debt"]),
         )
 
     if action == "attendance":

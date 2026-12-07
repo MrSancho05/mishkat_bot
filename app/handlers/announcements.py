@@ -40,6 +40,7 @@ HOMEWORK_TEXTS = button_texts("menu_homework")
 T: dict[str, dict[str, str]] = {
     "latn": {
         "no_access": "⛔️ Bu bo‘lim faqat admin va ustozlar uchun.",
+        "admin_only": "⛔️ E'lon berish faqat adminlar uchun.",
         "no_groups": "ℹ️ Sizga biriktirilgan guruh topilmadi.",
         "pick_group": "📚 Qaysi guruhga yuborilsin?",
         "all_groups": "🌐 Barcha guruhlar",
@@ -65,6 +66,7 @@ T: dict[str, dict[str, str]] = {
     },
     "cyrl": {
         "no_access": "⛔️ Бу бўлим фақат админ ва устозлар учун.",
+        "admin_only": "⛔️ Эълон бериш фақат админлар учун.",
         "no_groups": "ℹ️ Сизга бириктирилган гуруҳ топилмади.",
         "pick_group": "📚 Қайси гуруҳга юборилсин?",
         "all_groups": "🌐 Барча гуруҳлар",
@@ -162,6 +164,10 @@ async def _start(message: Message, state: FSMContext, kind: str) -> None:
     role, names, _teacher = await resolve_actor(user_id)
     if role is None:
         await message.answer(_t("no_access", lang))
+        return
+    if kind != "homework" and role != "admin":
+        # Teachers may only send homework; announcements are admin-only.
+        await message.answer(_t("admin_only", lang))
         return
     if not names:
         await message.answer(_t("no_groups", lang))
@@ -316,6 +322,10 @@ async def cb_ann_send(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     role, allowed, teacher_name = await resolve_actor(user_id)
     groups = [g for g in (data.get("ann_groups") or []) if g in allowed]
+    if role == "teacher" and str(data.get("ann_mode") or "general") != "homework":
+        await state.clear()
+        await callback.answer(_t("admin_only", lang), show_alert=True)
+        return
     if role is None or not groups:
         await state.clear()
         await callback.answer(_t("no_access", lang), show_alert=True)

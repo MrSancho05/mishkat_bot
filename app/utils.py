@@ -797,3 +797,43 @@ def format_clickable_telegram(
     if text and text.lower() not in _EMPTY_CONTACT_VALUES:
         return html.escape(text)
     return fallback
+
+
+# ----------------------------------------------------------------------
+# Money amounts typed or spoken in Uzbek ("300 ming", "1,2 mln", "300 000")
+# ----------------------------------------------------------------------
+
+_MONEY_UNIT_RE = _re.compile(
+    r"(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>"
+    r"mln|million|millon|миллион|млн|"
+    r"ming|минг|мың|k|к|тыс|"
+    r")?(?![\w])",
+    _re.IGNORECASE,
+)
+_MONEY_MULTIPLIERS = {
+    "mln": 1_000_000, "million": 1_000_000, "millon": 1_000_000,
+    "миллион": 1_000_000, "млн": 1_000_000,
+    "ming": 1_000, "минг": 1_000, "мың": 1_000, "k": 1_000, "к": 1_000, "тыс": 1_000,
+}
+
+
+def parse_money_amount(raw: object) -> Optional[int]:
+    """
+    '300000' / '300 000' / '300.000 so‘m' -> 300000; '300 ming' / '300k' -> 300000;
+    '1,2 mln' / '1.5 million' -> 1200000 / 1500000. None when no positive amount.
+    """
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    # Thousands separators: "300 000", "1 200 000", "300.000", "300,000".
+    grouped = _re.search(r"\d{1,3}(?:[  .,]\d{3})+(?!\d)", text)
+    if grouped and not _re.search(r"\d\s*(mln|million|millon|миллион|млн|ming|минг|мың|k|к|тыс)", text):
+        value = int(_re.sub(r"\D", "", grouped.group(0)))
+        return value if value > 0 else None
+    match = _MONEY_UNIT_RE.search(text)
+    if not match:
+        return None
+    number = float(match.group("num").replace(",", "."))
+    unit = (match.group("unit") or "").lower()
+    value = int(round(number * _MONEY_MULTIPLIERS.get(unit, 1)))
+    return value if value > 0 else None

@@ -67,7 +67,14 @@ from app.debt_view import (
     format_cycle_title,
     send_expandable_notice,
 )
-from app.locales import format_uz_date, format_uz_date_long, format_weekday_full, t
+from app.locales import (
+    MONTHS_UZ,
+    debt_closing,
+    format_uz_date,
+    format_uz_date_long,
+    format_weekday_full,
+    t,
+)
 from app.sheets import (
     SheetsManager,
     get_next_lesson_date_after,
@@ -242,6 +249,16 @@ def _center_signature(lang: str) -> str:
     if lang == "cyrl":
         return "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
     return "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+
+
+def reminder_month_name(cycle_title: str = "", lang: str = "latn", today: Optional[date] = None) -> str:
+    """'NOYABR 2026 (Sikl #3)' -> 'Noyabr'; without a parsable title the current month."""
+    safe = lang if lang in MONTHS_UZ else "latn"
+    word = str(cycle_title or "").strip().split(" ", 1)[0].upper()
+    for idx, name in MONTHS_UZ["latn"].items():
+        if word and name.upper() == word:
+            return MONTHS_UZ[safe][idx]
+    return MONTHS_UZ[safe][(today or today_tashkent()).month]
 
 
 def _teacher_signature(teacher_name: str, lang: str) -> str:
@@ -639,11 +656,6 @@ def _format_cycle_parent_combined_message(
         if lang == "cyrl"
         else "🔔 <b>O‘quv oyi yakunlandi!</b>"
     )
-    notice = (
-        "Илтимос, навбатдаги ойлик тўловни ўз вақтида амалга оширинг."
-        if lang == "cyrl"
-        else "Iltimos, navbatdagi oylik to‘lovni o‘z vaqtida amalga oshiring."
-    )
     total_line = (
         f"\n💵 Умумий тўлов суммаси: <b>{_format_uzs(grand_total)} {currency}</b>"
         if len(grouped) > 1
@@ -660,9 +672,8 @@ def _format_cycle_parent_combined_message(
     return (
         f"{prefix}{header}\n\n"
         f"{body}{total_line}\n\n"
-        f"{notice}\n\n"
         f"{card_block}\n\n"
-        f"{_center_signature(lang)}"
+        f"{debt_closing(lang)}"
     )
 
 
@@ -700,22 +711,27 @@ async def handle_cycle_completion(
     card_esc = html.escape(card_number)
     owner_esc = html.escape(card_owner)
 
-    # Group Telegram chat reminder (Latin script)
-    if (await resolve_group_chat_id(group)):
-        group_msg = (
-            "🔔 <b>O‘quv oyi yakunlandi!</b>\n\n"
-            f"📚 Guruh: <b>{grp_escaped}</b>\n"
-            f"🗓 Davr: <b>{cyc_escaped}</b>\n\n"
-            "Navbatdagi darslar uchun oylik to‘lovni o‘z vaqtida amalga oshirishingizni so‘raymiz.\n\n"
-            f"💳 To‘lov uchun karta: <code>{card_esc}</code>\n"
-            f"👤 Karta egasi: <b>{owner_esc}</b>"
-        )
-        await send_group_chat_message(bot, group, group_msg)
-
     students = await asyncio.to_thread(
         sheets.get_all_students, group_name=group_name, active_only=False
     )
     students_by_id = {s["Talaba_ID"].strip(): s for s in students}
+
+    # Group Telegram chat reminder: COUNT ONLY (never names or personal sums);
+    # nothing is sent when every active student has paid.
+    unpaid_active = sum(
+        1
+        for uid in unpaid_ids
+        if str((students_by_id.get(uid) or {}).get("Status") or "").strip() == "O'qiyapti"
+    )
+    if unpaid_active > 0 and (await resolve_group_chat_id(group)):
+        group_msg = t(
+            "group_weekly_reminder",
+            "latn",
+            month=html.escape(reminder_month_name(cycle_title, "latn")),
+            unpaid_count=unpaid_active,
+        )
+        await send_group_chat_message(bot, group, group_msg)
+
     all_students = await asyncio.to_thread(sheets.get_all_students, None, False)
     phone_map = _build_phone_parent_map(all_students)
 
@@ -1742,11 +1758,6 @@ def _format_weekly_debt_parent_message(
         if lang == "cyrl"
         else "⚠️ <b>Qarzdorlik eslatmasi</b>"
     )
-    prompt = (
-        "Илтимос, ўқув маркази тўловини ўз вақтида амалга оширишингизни сўраймиз."
-        if lang == "cyrl"
-        else "Iltimos, o‘quv markazi to‘lovini o‘z vaqtida amalga oshirishingizni so‘raymiz."
-    )
     total_line = (
         (
             f"\n💵 <b>Умумий қарздорлик: {_format_uzs(grand_total)} {currency}</b>"
@@ -1767,9 +1778,8 @@ def _format_weekly_debt_parent_message(
     return (
         f"{prefix}{header}\n\n"
         f"{body}{total_line}\n\n"
-        f"{prompt}\n\n"
         f"{card_block}\n\n"
-        f"{_center_signature(lang)}"
+        f"{debt_closing(lang)}"
     )
 
 
@@ -1903,6 +1913,10 @@ async def weekly_debt_reminder(bot: Bot) -> None:
         student_name = student.get("F.I.O.", "").strip() or stu_id
         fee = group_fees.get(group_raw.lower(), default_fee)
         total = child_debt["total_sum"] if child_debt else months * fee
+        paid = int(child_debt.get("paid_sum") or 0) if child_debt else 0
+        gross = int(child_debt.get("gross_sum") or 0) if child_debt else total
+        if total <= 0:
+            continue
 
         item = {
             "student_id": stu_id,
@@ -1912,6 +1926,8 @@ async def weekly_debt_reminder(bot: Bot) -> None:
             "months": months,
             "fee": fee,
             "total": total,
+            "paid": paid,
+            "gross": max(gross, total + paid),
         }
 
         stu_chat_id = _parse_int_chat_id(student.get("Talaba_Chat_ID"))
@@ -1953,6 +1969,8 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                     child_by_sid.get(it["student_id"]), it["debts"], s_lang
                 ),
                 amount=_format_uzs(int(it["total"])),
+                total_fee=_format_uzs(int(it["gross"])),
+                paid=_format_uzs(int(it["paid"])),
                 card_number=card_esc,
                 card_owner=owner_esc,
             )
@@ -1985,6 +2003,8 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                     child_by_sid.get(it["student_id"]), it["debts"], p_lang
                 ),
                 amount=_format_uzs(int(it["total"])),
+                total_fee=_format_uzs(int(it["gross"])),
+                paid=_format_uzs(int(it["paid"])),
                 card_number=card_esc,
                 card_owner=owner_esc,
             )
@@ -1999,6 +2019,8 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                         child_by_sid.get(it["student_id"]), it["debts"], p_lang
                     ),
                     amount=_format_uzs(int(it["total"])),
+                    total_fee=_format_uzs(int(it["gross"])),
+                    paid=_format_uzs(int(it["paid"])),
                 )
                 for it in p_items
             ]
@@ -2008,6 +2030,8 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                 parent_name=html.escape(p_name),
                 children_blocks="\n\n──────────────────\n\n".join(child_blocks),
                 grand_total=_format_uzs(sum(int(it["total"]) for it in p_items)),
+                grand_fee=_format_uzs(sum(int(it["gross"]) for it in p_items)),
+                grand_paid=_format_uzs(sum(int(it["paid"]) for it in p_items)),
                 card_number=card_esc,
                 card_owner=owner_esc,
             )
@@ -2087,14 +2111,11 @@ async def maybe_send_group_weekly_reminder(
         if not claimed:
             return False
 
-        card_number, card_owner = _get_payment_card_info()
         group_msg = t(
             "group_weekly_reminder",
             "latn",
-            canonical_group=html.escape(canonical_group),
+            month=html.escape(reminder_month_name("", "latn")),
             unpaid_count=unpaid_count,
-            card_esc=html.escape(card_number),
-            owner_esc=html.escape(card_owner),
         )
         delivered = await send_group_chat_message(bot, group, group_msg)
         if not delivered:

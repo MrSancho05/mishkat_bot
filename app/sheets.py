@@ -7200,6 +7200,48 @@ class SheetsManager:
             )
         self._execute_with_retry(ss.batch_update, {"requests": requests})
 
+    def get_active_cycle_progress(self, group_name: str) -> dict[str, Any]:
+        """
+        Lesson progress of the group's ACTIVE cycle, read straight from the
+        {Group}_{Year} tab so "Oylik / Darslarim" matches Google Sheets:
+        done  = non-cancelled date columns that are marked (✅/❌/NB cells or the
+                yellow/green "lesson held" background);
+        total = non-cancelled date columns of the cycle (falls back to
+                Oylik_Dars_Soni when the tab has no date columns yet).
+        """
+        result: dict[str, Any] = {"cycle_title": "", "done": 0, "total": 0, "found": False}
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return result
+            ws, cycle, _dated = located
+            marked_bg, cancelled = self._get_cycle_colored_columns(ws, cycle)
+            live_cols = [
+                dc["col_idx"] for dc in cycle["date_columns"] if dc["col_idx"] not in cancelled
+            ]
+            done = 0
+            for col_idx in live_cols:
+                has_marks = any(
+                    _is_recorded_mark(row["marks"].get(col_idx, ""))
+                    for row in cycle["student_rows"]
+                )
+                if has_marks or col_idx in marked_bg:
+                    done += 1
+            total = len(live_cols)
+            if total <= 0:
+                group = self.get_group(group_name) or {}
+                try:
+                    total = int(float(str(group.get("Oylik_Dars_Soni") or 0)))
+                except (TypeError, ValueError):
+                    total = 0
+            result.update(
+                cycle_title=cycle["title"],
+                done=min(done, total) if total > 0 else done,
+                total=total,
+                found=True,
+            )
+            return result
+
     def get_active_cycle_elapsed_info(
         self, group_name: str, today: Optional[date] = None
     ) -> dict[str, Any]:
@@ -8310,6 +8352,63 @@ class SheetsManager:
             )
         finally:
             self._cycle_snapshot_cache.clear()
+
+    @staticmethod
+    def format_partial_payment_cell(paid_amount: int, remaining_debt: int) -> str:
+        """To'lov cell text of a partially paid cycle (never parsed as paid)."""
+        paid = f"{max(0, int(paid_amount or 0)):,}".replace(",", " ")
+        left = f"{max(0, int(remaining_debt or 0)):,}".replace(",", " ")
+        return f"Qisman: {paid} | Qoldi: {left}"
+
+    def record_partial_payment(
+        self,
+        student_id: str,
+        group_name: str,
+        cycle_title: str,
+        paid_amount: int,
+        remaining_debt: int,
+    ) -> bool:
+        """
+        Writes paid_amount / remaining_debt of a partially paid cycle into the
+        student's To'lov cell ("Qisman: 300 000 | Qoldi: 100 000"). The cycle
+        stays unpaid (Qarzdor_Oylar untouched) until the remainder is paid.
+        """
+        with self._lock:
+            located = self._locate_student_cycle(
+                student_id,
+                group_name,
+                cycle_title=cycle_title,
+                prefer_paid=False,
+            )
+            if not located:
+                return False
+            target_ws, target_cycle, student_row, _ = located
+            cell = f"{_col_letter(target_cycle['tolov_col_idx'])}{student_row['row_idx'] + 1}"
+            self._retry_sheets_op(
+                target_ws.update,
+                cell,
+                [[self.format_partial_payment_cell(paid_amount, remaining_debt)]],
+                value_input_option="RAW",
+            )
+            self._cycle_snapshot_cache.clear()
+            return True
+
+    async def a_record_partial_payment(
+        self,
+        student_id: str,
+        group_name: str,
+        cycle_title: str,
+        paid_amount: int,
+        remaining_debt: int,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.record_partial_payment,
+            student_id,
+            group_name,
+            cycle_title,
+            paid_amount,
+            remaining_debt,
+        )
 
     async def a_confirm_student_payment(
         self,

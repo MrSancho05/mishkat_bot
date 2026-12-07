@@ -1194,7 +1194,7 @@ def build_language_keyboard(mode: str = "init") -> InlineKeyboardMarkup:
 def build_main_menu(
     role: str, lang: str = "latn", has_dual_role: bool = False
 ) -> Any:
-    if role in {"admin", "rahbar", "teacher", "student", "parent"}:
+    if role in {"admin", "teacher", "student", "parent"}:
         return get_main_menu_kb(role, lang, has_dual_role=has_dual_role)
     return ReplyKeyboardRemove()
 
@@ -3067,8 +3067,7 @@ async def cb_main_admin_role_switch(
     if role not in MAIN_ROLE_CHOICES:
         await callback.answer()
         return
-    # Rahbar is a dashboard VIEW of the admin role: permissions stay "admin".
-    db_role = "admin" if role == "rahbar" else role
+    db_role = role
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "UPDATE users SET active_role = ? WHERE telegram_id = ?;", (db_role, user_id)
@@ -3082,14 +3081,6 @@ async def cb_main_admin_role_switch(
             t("role_switch_done", lang, role=html.escape(role_label)),
             parse_mode="HTML",
         )
-        if role == "rahbar":
-            await callback.message.answer(
-                _with_signature(t("rahbar_menu_title", lang), lang),
-                reply_markup=build_main_menu("rahbar", lang),
-                parse_mode="HTML",
-            )
-            await callback.answer()
-            return
         greeting = await _welcome_menu_text(user_id, display_name, db_role, lang, sheets_mgr)
         await callback.message.answer(
             _with_signature(greeting, lang),

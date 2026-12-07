@@ -16,11 +16,19 @@ from typing import Any, Optional
 
 from app.database import (
     get_cycle_overrides_for_students,
+    get_partial_payments_for_students,
     get_unpaid_legacy_debts_map,
     save_notification_details,
 )
 from app.keyboards import build_expandable_notif_kb
-from app.locales import MONTHS_UZ, WEEKDAYS_FULL, WEEKDAYS_SHORT, t
+from app.locales import (
+    MONTHS_UZ,
+    WEEKDAYS_FULL,
+    WEEKDAYS_SHORT,
+    debt_request_line,
+    debt_signature,
+    t,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +59,6 @@ _TEXTS: dict[str, dict[str, str]] = {
         "child_short_line": "👤 <b>{name}</b> ({group}) — <b>{months} oy</b>, <b>{total} so‘m</b>",
         "total_sum_line": "💰 Jami qarzdorlik: <b>{total} so‘m</b>",
         "total_months_line": "🗓 Jami to‘lanmagan oylar: <b>{months} oy</b>",
-        "polite_request": (
-            "To‘lovni imkoniyatingiz bo‘yicha o‘z vaqtida amalga oshirishingizni "
-            "iltimos qilamiz. Tushunganingiz uchun rahmat!"
-        ),
         "detail_hint": "ℹ️ Har bir oy va dars sanalarini ko‘rish uchun «📄 Batafsil» tugmasini bosing.",
         "detail_header": "📄 <b>Qarzdorlik tafsilotlari</b>",
         "child_detail_header": "👤 <b>{name}</b> — 📚 {group}",
@@ -74,6 +78,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "admin_dates_line": "  📅 To‘lanmagan darslar: {dates}",
         "admin_legacy_line": "  📜 Avvalgi qarz: {items}",
         "prorated_suffix": " (qolgan {remaining} ta dars)",
+        "gross_line": "💵 Umumiy oylik to‘lov: <b>{amount} so‘m</b>",
+        "paid_line": "✅ To‘langan summa: <b>{amount} so‘m</b>",
+        "remaining_line": "❗️ Qolgan qarz: <b>{amount} so‘m</b>",
+        "child_paid_line": "   ✅ To‘langan: <b>{paid} so‘m</b> | ❗️ Qolgan qarz: <b>{remaining} so‘m</b>",
     },
     "cyrl": {
         "currency": "сўм",
@@ -96,10 +104,6 @@ _TEXTS: dict[str, dict[str, str]] = {
         "child_short_line": "👤 <b>{name}</b> ({group}) — <b>{months} ой</b>, <b>{total} сўм</b>",
         "total_sum_line": "💰 Жами қарздорлик: <b>{total} сўм</b>",
         "total_months_line": "🗓 Жами тўланмаган ойлар: <b>{months} ой</b>",
-        "polite_request": (
-            "Тўловни имкониятингиз бўйича ўз вақтида амалга оширишингизни "
-            "илтимос қиламиз. Тушунганингиз учун раҳмат!"
-        ),
         "detail_hint": "ℹ️ Ҳар бир ой ва дарс саналарини кўриш учун «📄 Батафсил» тугмасини босинг.",
         "detail_header": "📄 <b>Қарздорлик тафсилотлари</b>",
         "child_detail_header": "👤 <b>{name}</b> — 📚 {group}",
@@ -119,6 +123,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "admin_dates_line": "  📅 Тўланмаган дарслар: {dates}",
         "admin_legacy_line": "  📜 Аввалги қарз: {items}",
         "prorated_suffix": " (қолган {remaining} та дарс)",
+        "gross_line": "💵 Умумий ойлик тўлов: <b>{amount} сўм</b>",
+        "paid_line": "✅ Тўланган сумма: <b>{amount} сўм</b>",
+        "remaining_line": "❗️ Қолган қарз: <b>{amount} сўм</b>",
+        "child_paid_line": "   ✅ Тўланган: <b>{paid} сўм</b> | ❗️ Қолган қарз: <b>{remaining} сўм</b>",
     },
 }
 
@@ -218,6 +226,7 @@ def build_child_debt(
     unpaid_cycles: list[dict[str, Any]],
     legacy_rows: list[dict[str, Any]],
     overrides: Optional[list[dict[str, Any]]] = None,
+    partials: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     debt_raw = str(student.get("Qarzdor_Oylar") or "").strip()
     current_months = count_debt_months(debt_raw)
@@ -264,9 +273,18 @@ def build_child_debt(
                 "custom_amount": int(item.get("custom_amount") or 0),
             }
     prorated_count = min(len(active_overrides), max(current_months, 0))
-    current_sum = (max(current_months, 0) - prorated_count) * int(fee or 0) + sum(
+    gross_current = (max(current_months, 0) - prorated_count) * int(fee or 0) + sum(
         v["custom_amount"] for v in active_overrides.values()
     )
+    # Partial payments of still-unpaid cycles: paid_amount is subtracted, the
+    # rest (remaining_debt) is what the student still owes for that cycle.
+    partial_by_title: dict[str, int] = {}
+    for item in partials or []:
+        title = str(item.get("cycle_title") or "").strip()
+        if title in debt_title_set or (not debt_title_set and current_months > 0):
+            partial_by_title[title] = max(0, int(item.get("paid_amount") or 0))
+    paid_sum = min(sum(partial_by_title.values()), gross_current)
+    current_sum = max(0, gross_current - paid_sum)
     return {
         "student_id": str(student.get("Talaba_ID") or "").strip(),
         "name": str(student.get("F.I.O.") or student.get("Talaba_ID") or "").strip(),
@@ -281,6 +299,9 @@ def build_child_debt(
         "legacy": legacy_items,
         "legacy_months": legacy_months,
         "legacy_sum": legacy_sum,
+        "partials": partial_by_title,
+        "paid_sum": paid_sum,
+        "gross_sum": gross_current + legacy_sum,
         "total_months": current_months + legacy_months,
         "total_sum": current_sum + legacy_sum,
         "student": student,
@@ -369,6 +390,15 @@ def format_child_detail(child: dict[str, Any], lang: str) -> str:
             total=format_uzs(child["total_sum"]),
         )
     )
+    if int(child.get("paid_sum") or 0) > 0:
+        lines.append(
+            _dt(
+                "child_paid_line",
+                lang,
+                paid=format_uzs(child["paid_sum"]),
+                remaining=format_uzs(child["total_sum"]),
+            )
+        )
     return "\n".join(lines)
 
 
@@ -408,16 +438,14 @@ def build_debt_notice(
     """
     Returns (short_text, detailed_text) for a student / parent recipient.
     audience: 'student' | 'parent'.
-    teacher_name: when the notice is sent on behalf of a teacher, it is signed
-    "Guruh ustozi: {teacher_name}"; otherwise with the official
-    Mishkat signature.
+    teacher_name: kept for API compatibility; debt notices are always closed
+    with "To‘lovlarni o‘z vaqtida ... so‘raladi." + "Mishkat NTM Ma'muriyati".
     """
     debt_children = [c for c in children if c["total_sum"] > 0 or c["total_months"] > 0]
-    sig = (
-        f"<i>{teacher_signature(teacher_name, lang)}</i>"
-        if teacher_name.strip()
-        else f"<i>{signature(lang)}</i>"
-    )
+    # Debt reminders always close with the request line and the official
+    # "Mishkat NTM Ma'muriyati" signature (no "Iltimos" / "Hurmat bilan"),
+    # also when they are sent on a teacher's behalf.
+    closing = f"{debt_request_line(lang)}\n\n{debt_signature(lang)}"
     card = _dt(
         "card_block",
         lang,
@@ -427,11 +455,14 @@ def build_debt_notice(
     header = _dt(header_key or f"header_{'parent' if audience == 'parent' else 'student'}", lang)
 
     if not debt_children:
-        text = f"{prefix}{header}\n\n{_dt('no_debt', lang)}\n\n{sig}"
+        text = f"{prefix}{header}\n\n{_dt('no_debt', lang)}\n\n{debt_signature(lang)}"
         return text, text
 
     total_sum = sum(c["total_sum"] for c in debt_children)
     total_months = sum(c["total_months"] for c in debt_children)
+    paid_sum = sum(int(c.get("paid_sum") or 0) for c in debt_children)
+    gross_sum = sum(int(c.get("gross_sum") or c["total_sum"]) for c in debt_children)
+    gross_sum = max(gross_sum, total_sum + paid_sum)
 
     if audience == "parent":
         greet = _dt("greet_parent", lang)
@@ -458,20 +489,27 @@ def build_debt_notice(
         for c in debt_children
     )
     totals = (
-        f"{_dt('total_sum_line', lang, total=format_uzs(total_sum))}\n"
+        f"{_dt('gross_line', lang, amount=format_uzs(gross_sum))}\n"
+        f"{_dt('paid_line', lang, amount=format_uzs(paid_sum))}\n"
+        f"{_dt('remaining_line', lang, amount=format_uzs(total_sum))}\n"
         f"{_dt('total_months_line', lang, months=total_months)}"
     )
-    short_text = (
+    body_limit = 4000 - len(closing) - 2
+    short_body = (
         f"{prefix}{header}\n\n{greet}\n{intro}\n\n{child_lines}\n\n{totals}\n\n"
-        f"{_dt('polite_request', lang)}\n\n{card}\n\n{_dt('detail_hint', lang)}\n\n{sig}"
+        f"{_dt('detail_hint', lang)}\n\n{card}"
     )
 
     detail_blocks = "\n\n".join(format_child_detail(c, lang) for c in debt_children)
-    detailed_text = (
+    detailed_body = (
         f"{prefix}{_dt('detail_header', lang)}\n\n{detail_blocks}\n\n━━━━━━━━━━━━━━\n"
-        f"{totals}\n\n{_dt('polite_request', lang)}\n\n{card}\n\n{sig}"
+        f"{totals}\n\n{card}"
     )
-    return safe_html_truncate(short_text), safe_html_truncate(detailed_text)
+    # The closing lines must survive truncation of very long notices.
+    return (
+        f"{safe_html_truncate(short_body, body_limit)}\n\n{closing}",
+        f"{safe_html_truncate(detailed_body, body_limit)}\n\n{closing}",
+    )
 
 
 def safe_html_truncate(text: str, limit: int = 4000) -> str:
@@ -515,6 +553,7 @@ async def compute_children_debts(
             logger.exception("Failed loading unpaid cycles")
             unpaid_map = {}
     overrides_map = await get_cycle_overrides_for_students(sids)
+    partials_map = await get_partial_payments_for_students(sids)
     result: list[dict[str, Any]] = []
     for stu in students:
         sid = str(stu.get("Talaba_ID") or "").strip()
@@ -528,6 +567,7 @@ async def compute_children_debts(
                 unpaid_map.get(sid, []),
                 legacy_map.get(sid, []),
                 overrides_map.get(sid, []),
+                partials_map.get(sid, []),
             )
         )
     return result
