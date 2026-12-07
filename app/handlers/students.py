@@ -18,6 +18,8 @@ from aiogram.types import (
     Message,
 )
 
+from app.services import money_input
+from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.scheduler import schedule_group_initial_notice
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, SUPPORT_PHONE
@@ -192,7 +194,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_legacy_add": "➕ Qarz qo‘shish",
         "btn_legacy_list": "📜 Avvalgi qarzlar",
-        "legacy_card_line": "📜 Avvalgi qarzlar: <b>{months} oy — {amount} so‘m</b>",
+        "legacy_card_line": "📜 Avvalgi qarzlar: <b>{months} oy — {amount} so'm</b>",
         "legacy_enter_label": (
             "➕ <b>{full_name}</b> uchun <b>avvalgi (tizimdan oldingi) qarz</b> qo‘shish\n\n"
             "1️⃣ Qarzdor bo‘lgan o‘quv oyi / sikl nomini kiriting "
@@ -206,8 +208,8 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         ),
         "legacy_enter_months": "3️⃣ Necha oylik qarz? (raqam, masalan: <code>1</code> yoki <code>2</code>):",
         "legacy_enter_amount": (
-            "4️⃣ Umumiy qarz summasini kiriting (so‘mda).\n"
-            "Guruhning oylik to‘lovi bo‘yicha taklif: <b>{suggested} so‘m</b> — "
+            "4️⃣ Umumiy qarz summasini kiriting (so'mda).\n"
+            "Guruhning oylik to‘lovi bo‘yicha taklif: <b>{suggested} so'm</b> — "
             "uni qabul qilish uchun «✅ {suggested}» tugmasini bosing."
         ),
         "legacy_invalid_number": "❌ Iltimos, faqat musbat raqam kiriting.",
@@ -218,13 +220,13 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Sikl: <b>{label}</b>\n"
             "📅 Dars sanalari: <i>{dates}</i>\n"
             "🔢 Oylar soni: <b>{months}</b>\n"
-            "💰 Summa: <b>{amount} so‘m</b>"
+            "💰 Summa: <b>{amount} so'm</b>"
         ),
         "legacy_saved": "✅ Avvalgi qarz saqlandi! Endi u barcha qarzdorlik xabarlarida hisobga olinadi.",
         "legacy_list_header": "📜 <b>{full_name}</b> — avvalgi (tizimdan oldingi) qarzlar:",
         "legacy_list_empty": "ℹ️ <b>{full_name}</b> uchun avvalgi qarzlar kiritilmagan.",
         "legacy_list_item": (
-            "{idx}. <b>{label}</b> — {months} oy, <b>{amount} so‘m</b> {status}\n"
+            "{idx}. <b>{label}</b> — {months} oy, <b>{amount} so'm</b> {status}\n"
             "   📅 {dates}"
         ),
         "legacy_status_paid": "✅ to‘langan",
@@ -238,7 +240,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         "legacy_deleted_ok": "🗑 Avvalgi qarz yozuvi o‘chirildi.",
         "legacy_paid_notify": (
             "✅ <b>To‘lov qabul qilindi!</b>\n\n"
-            "👤 <b>{full_name}</b> bo‘yicha avvalgi qarz (<b>{label}</b>, {amount} so‘m) "
+            "👤 <b>{full_name}</b> bo‘yicha avvalgi qarz (<b>{label}</b>, {amount} so'm) "
             "to‘langan deb belgilandi. Rahmat!\n\n"
             "<i>Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!</i>"
         ),
@@ -956,7 +958,7 @@ def _format_legacy_card_line(
         "legacy_card_line",
         lang,
         months=months,
-        amount=f"{amount:,}".replace(",", " "),
+        amount=_money_format_amount(amount),
     )
 
 
@@ -3685,7 +3687,7 @@ _LEGACY_DATE_RE = re.compile(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?")
 
 
 def _fmt_sum(amount: int) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 def _legacy_nav_kb(
@@ -3735,7 +3737,7 @@ def _legacy_confirm_kb(lang: str) -> InlineKeyboardMarkup:
 
 def _parse_positive_int(raw: str) -> Optional[int]:
     cleaned = (raw or "").strip().lower()
-    for suffix in ("so'm", "so‘m", "som", "sum", "сўм", "uzs"):
+    for suffix in ("so'm", "so'm", "som", "sum", "сўм", "uzs"):
         cleaned = cleaned.replace(suffix, "")
     cleaned = re.sub(r"[\s,._]", "", cleaned)
     if not cleaned.isdigit():
@@ -4061,17 +4063,25 @@ async def msg_legacy_amount(message: Message, state: FSMContext) -> None:
     if not await _is_admin(message.from_user.id):
         await state.clear()
         return
-    amount = _parse_positive_int(message.text or "")
-    if amount is None or amount > 1_000_000_000:
+
+    async def _apply(amount: int) -> None:
+        await _legacy_show_confirm(message, state, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, message.from_user.id, lang, message.text, "legacy_amount", _apply,
+        state=await state.get_state(), max_amount=1_000_000_000,
+    )
+    if outcome == "invalid":
         suggested = int((await state.get_data()).get("legacy_suggested") or 0)
         await message.answer(
             _st("legacy_invalid_number", lang),
             reply_markup=_legacy_nav_kb(lang, suggested=suggested or None),
         )
-        return
-    if amount < 10000:
-        amount *= 1000
-    await _legacy_show_confirm(message, state, lang, amount)
+
+
+@money_input.register_money_resolver("legacy_amount")
+async def _resolve_legacy_amount(target, state, user, lang, amount, context) -> None:
+    await _legacy_show_confirm(target, state, lang, amount)
 
 
 @router.callback_query(LegacyDebtStates.confirming, F.data == "legacy:save")

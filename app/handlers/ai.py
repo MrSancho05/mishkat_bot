@@ -23,10 +23,23 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app import ai_assistant as ai
 from app.config import AI_ENABLED
 from app.database import claim_ai_draft, get_user_lang, has_dual_student_parent_role
+from app.services import money_input
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="ai_assistant")
+
+
+AI_MONEY_PREFIX = "ai_mk_amt:"
+
+
+def _money_choice_kb(draft_id: str, short: int, lang: str) -> InlineKeyboardMarkup:
+    """Same [✅ Ha, 300,000 so'm] [🔹 Yo'q, 300 so'm] buttons as every money input."""
+    kb = money_input.choice_keyboard(draft_id, short, lang, prefix=AI_MONEY_PREFIX)
+    kb.inline_keyboard.append(
+        [InlineKeyboardButton(text=ai.tr("btn_cancel", lang), callback_data=f"ai_mk_cancel:{draft_id}")]
+    )
+    return kb
 
 
 def _draft_kb(draft_id: str, lang: str) -> InlineKeyboardMarkup:
@@ -208,9 +221,13 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
             logger.exception("Could not send contact card %s", contact.get("phone_number"))
             await message.answer(f"📞 {html.escape(contact['phone_number'])}")
     for draft in reply.drafts:
+        if draft["action"] == "money_choice":
+            markup = _money_choice_kb(draft["draft_id"], int(draft["payload"]["short"]), reply.lang)
+        else:
+            markup = _draft_kb(draft["draft_id"], reply.lang)
         await message.answer(
             ai.render_draft_card(draft["action"], draft["payload"], reply.lang),
-            reply_markup=_draft_kb(draft["draft_id"], reply.lang),
+            reply_markup=markup,
             disable_web_page_preview=True,
         )
 
@@ -312,3 +329,48 @@ async def cb_ai_draft_decision(callback: CallbackQuery) -> None:
         outcome = ai.tr("exec_failed", lang, reason="internal")
     if callback.message:
         await callback.message.edit_text(f"{card}\n\n{outcome}")
+
+
+@router.callback_query(F.data.startswith(AI_MONEY_PREFIX))
+async def cb_ai_money_choice(callback: CallbackQuery) -> None:
+    """Ha / Yo'q on an AI "Oxiriga 000 qo'shilsinmi?" card: finishes the command."""
+    if not callback.from_user:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    parsed = money_input.parse_choice_callback(callback.data or "", prefix=AI_MONEY_PREFIX)
+    if parsed is None:
+        await callback.answer()
+        return
+    draft_id, add_zeros = parsed
+    result, draft = await claim_ai_draft(draft_id, user_id, "confirmed")
+    logger.info("[AI] money choice %s add_zeros=%s by user=%s -> %s", draft_id, add_zeros, user_id, result)
+    if result != "ok" or draft is None:
+        key = {
+            "expired": "draft_expired",
+            "done": "draft_done",
+            "forbidden": "draft_forbidden",
+        }.get(result, "draft_not_found")
+        await callback.answer(ai.tr(key, lang), show_alert=True)
+        return
+    await callback.answer("⏳")
+    if callback.message:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("could not remove money choice keyboard", exc_info=True)
+    try:
+        outcome = await ai.execute_money_choice(
+            callback.bot,
+            user_id,
+            callback.from_user.full_name or str(user_id),
+            draft,
+            lang,
+            add_zeros,
+        )
+    except Exception:
+        logger.exception("AI money choice %s failed", draft_id)
+        outcome = ai.tr("exec_failed", lang, reason="internal")
+    if callback.message:
+        await callback.message.edit_text(outcome, disable_web_page_preview=True)

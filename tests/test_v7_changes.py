@@ -63,7 +63,7 @@ def test_payment_group_selection_loads_students(monkeypatch):
             return [{"Talaba_ID": "T1", "F.I.O.": "Ali Valiyev", "Status": "O'qiyapti", "Guruh": "Kids 2"}]
 
         async def a_get_group(self, name):
-            return {"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400 000"}
+            return {"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400,000"}
 
     monkeypatch.setattr(P, "get_sheets_manager", lambda: FakeSheets())
     monkeypatch.setattr(P, "_can_manage_group", AsyncMock(return_value=True))
@@ -96,7 +96,7 @@ def test_payment_group_selection_loads_students(monkeypatch):
     "raw,expected",
     [
         ("300000", 300000),
-        ("300 000", 300000),
+        ("300,000", 300000),
         ("300 ming", 300000),
         ("Ali 300 ming to'ladi", 300000),
         ("300 минг", 300000),
@@ -146,7 +146,7 @@ def test_partial_cell_is_never_read_as_paid():
     from app.sheets import SheetsManager, _is_paid_status
 
     cell = SheetsManager.format_partial_payment_cell(300000, 100000)
-    assert cell == "Qisman: 300 000 | Qoldi: 100 000"
+    assert cell == "Qisman: 300,000 | Qoldi: 100,000"
     assert _is_paid_status(cell) is False
 
 
@@ -159,7 +159,7 @@ def test_record_partial_payment_writes_tolov_cell(kids_group):
     sm = make_manager([ws], kids_group)
     sm.get_student_by_id = lambda sid: {"Talaba_ID": "S1", "F.I.O.": "Ali", "Guruh": "Кидс 2"}
     assert sm.record_partial_payment("S1", "Кидс 2", "DEKABR 2026 (Sikl #4)", 300000, 100000)
-    assert ws.cell_text(2, 4) == "Qisman: 300 000 | Qoldi: 100 000"
+    assert ws.cell_text(2, 4) == "Qisman: 300,000 | Qoldi: 100,000"
 
 
 def test_child_debt_subtracts_partial_payment():
@@ -176,9 +176,9 @@ def test_child_debt_subtracts_partial_payment():
     assert child["gross_sum"] == 400000
     short, detailed = build_debt_notice([child], "latn", "student", "", "", teacher_name="Ustoz A")
     for text in (short, detailed):
-        assert "Umumiy oylik to‘lov: <b>400 000 so‘m</b>" in text
-        assert "To‘langan summa: <b>300 000 so‘m</b>" in text
-        assert "Qolgan qarz: <b>100 000 so‘m</b>" in text
+        assert "Umumiy oylik to‘lov: <b>400,000 so'm</b>" in text
+        assert "To‘langan summa: <b>300,000 so'm</b>" in text
+        assert "Qolgan qarz: <b>100,000 so'm</b>" in text
         assert text.endswith(
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\nMishkat NTM Ma'muriyati"
         )
@@ -195,15 +195,14 @@ def _patch_partial_env(monkeypatch, P, *, cycles, existing=None):
             return {"Talaba_ID": sid, "F.I.O.": "Ali", "Guruh": "Kids 2", "Talaba_Chat_ID": ""}
 
         async def a_get_group(self, name):
-            return {"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400 000"}
+            return {"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400,000"}
 
         async def a_record_partial_payment(self, *args):
             calls["record"].append(args)
             return True
 
-    async def fake_add(sid, grp, title, amount, due):
-        calls["add"].append((sid, title, amount, due))
-        paid = amount + (existing or 0)
+    async def fake_set(sid, grp, title, paid, due):
+        calls["add"].append((sid, title, paid, due))
         return {"paid_amount": paid, "due_amount": due, "remaining_debt": max(0, due - paid)}
 
     async def fake_audit(**kw):
@@ -221,7 +220,7 @@ def _patch_partial_env(monkeypatch, P, *, cycles, existing=None):
         "get_partial_payment",
         AsyncMock(return_value={"paid_amount": existing} if existing else None),
     )
-    monkeypatch.setattr(P, "add_partial_payment", fake_add)
+    monkeypatch.setattr(P, "set_partial_payment", fake_set)
     monkeypatch.setattr(P, "log_audit_event", fake_audit)
     monkeypatch.setattr(P, "execute_payment_confirmation", fake_full)
     return calls
@@ -292,7 +291,7 @@ def test_ai_prepares_partial_draft(monkeypatch):
 
     ctx = MagicMock()
     ctx.group_names_lower = AsyncMock(return_value={"kids 2"})
-    ctx.groups = AsyncMock(return_value=[{"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400 000"}])
+    ctx.groups = AsyncMock(return_value=[{"Guruh_Nomi": "Kids 2", "Oylik_Tolov_Summa": "400,000"}])
     monkeypatch.setattr(ai, "_match_student", AsyncMock(return_value=(
         {"Talaba_ID": "S1", "F.I.O.": "Ali Valiyev", "Guruh": "Kids 2"}, None)))
     monkeypatch.setattr(P, "_fetch_full_cycle_history_sync", lambda g, s: [
@@ -377,7 +376,7 @@ def test_group_reminder_is_count_only_and_stops_at_zero(monkeypatch):
     assert text.startswith(f"Hurmatli talabalar! {month} oyi uchun")
     assert "<b>4 nafar</b>" in text
     assert text.endswith("To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\nMishkat NTM Ma'muriyati")
-    assert "Kids 2" not in text and "so‘m" not in text
+    assert "Kids 2" not in text and "so'm" not in text
 
 
 def test_reminder_month_name_from_cycle_title():

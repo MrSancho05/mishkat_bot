@@ -66,7 +66,7 @@ def test_cash_summary_nets_reverts_and_filters_month():
     ]
     cash = summarize_cash(rows, date(2026, 12, 2))
     assert cash == {"today_count": 1, "today_amount": 400_000, "month_count": 2, "month_amount": 600_000}
-    assert format_uzs(600_000) == "600 000"
+    assert format_uzs(600_000) == "600,000"
 
 
 def test_delivery_errors_are_human_uzbek():

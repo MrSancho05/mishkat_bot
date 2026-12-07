@@ -19,6 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.services.money_input import format_amount as _money_format_amount
 from app import config
 from app.utils import (
     dual_role_header,
@@ -117,7 +118,7 @@ def _parse_group_fee(group: Optional[dict[str, Any]]) -> int:
 
 
 def _format_uzs(amount: int) -> str:
-    return f"{amount:,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 def _count_debt_months(debt_raw: str) -> int:
@@ -577,7 +578,7 @@ def _format_cycle_parent_combined_message(
         if has_dual_role
         else ""
     )
-    currency = "сўм" if lang == "cyrl" else "so‘m"
+    currency = "сўм" if lang == "cyrl" else "so'm"
 
     grouped: dict[str, list[dict[str, Any]]] = {}
     for it in items:
@@ -1687,7 +1688,7 @@ def _format_weekly_debt_parent_message(
         if has_dual_role
         else ""
     )
-    currency = "сўм" if lang == "cyrl" else "so‘m"
+    currency = "сўм" if lang == "cyrl" else "so'm"
     month_unit = "ой" if lang == "cyrl" else "oy"
 
     grouped: dict[str, list[dict[str, Any]]] = {}

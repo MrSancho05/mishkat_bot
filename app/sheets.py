@@ -1380,6 +1380,29 @@ class SheetsManager:
             )
             self._ensure_missing_headers(ws_audit, AUDIT_HEADERS)
 
+            # Money cells display as "500,000 so'm" (number format #,##0" so'm").
+            self.apply_money_number_format(ws_groups, "Oylik_Tolov_Summa")
+            self.apply_money_number_format(ws_audit, "Summa")
+
+    def apply_money_number_format(self, ws: Any, header: str) -> bool:
+        """Formats one money column (below its header) as #,##0" so'm". Never raises."""
+        from app.services.money_input import SHEETS_MONEY_FORMAT
+
+        try:
+            headers = [str(h).strip() for h in self._execute_with_retry(ws.row_values, 1)]
+            if header not in headers:
+                return False
+            col = _col_letter(headers.index(header))
+            self._execute_with_retry(
+                ws.format,
+                f"{col}2:{col}",
+                {"numberFormat": {"type": "NUMBER", "pattern": SHEETS_MONEY_FORMAT}},
+            )
+            return True
+        except Exception:
+            _sheets_logger.exception("Money number format failed for %s.%s", getattr(ws, "title", "?"), header)
+            return False
+
     # ------------------------------------------------------------------
     # CRUD: Baza_Talabalar & Global Propagation
     # ------------------------------------------------------------------
@@ -8443,8 +8466,10 @@ class SheetsManager:
     @staticmethod
     def format_partial_payment_cell(paid_amount: int, remaining_debt: int) -> str:
         """To'lov cell text of a partially paid cycle (never parsed as paid)."""
-        paid = f"{max(0, int(paid_amount or 0)):,}".replace(",", " ")
-        left = f"{max(0, int(remaining_debt or 0)):,}".replace(",", " ")
+        from app.services.money_input import format_amount
+
+        paid = format_amount(max(0, int(paid_amount or 0)))
+        left = format_amount(max(0, int(remaining_debt or 0)))
         return f"Qisman: {paid} | Qoldi: {left}"
 
     def record_partial_payment(
@@ -8457,7 +8482,7 @@ class SheetsManager:
     ) -> bool:
         """
         Writes paid_amount / remaining_debt of a partially paid cycle into the
-        student's To'lov cell ("Qisman: 300 000 | Qoldi: 100 000"). The cycle
+        student's To'lov cell ("Qisman: 300,000 | Qoldi: 100,000"). The cycle
         stays unpaid (Qarzdor_Oylar untouched) until the remainder is paid.
         """
         with self._lock:

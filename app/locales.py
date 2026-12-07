@@ -887,8 +887,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "report_att_line": "📋 Yo‘qlama: ✅ <b>{done}</b> ta qilingan, ⏳ <b>{pending}</b> ta kutilmoqda",
         "report_pending_groups": "⏳ Kutilayotgan guruhlar: {groups}",
         "report_students_line": "👥 Faol talabalar: <b>{active}</b> | ⏸ Zaxirada: <b>{reserve}</b>",
-        "report_cash_today": "💵 Bugun tasdiqlangan to‘lovlar: <b>{count}</b> ta — <b>{amount}</b> so‘m",
-        "report_cash_month": "💰 {month} oyi kassasi: <b>{count}</b> ta to‘lov — <b>{amount}</b> so‘m",
+        "report_cash_today": "💵 Bugun tasdiqlangan to‘lovlar: <b>{count}</b> ta — <b>{amount}</b> so'm",
+        "report_cash_month": "💰 {month} oyi kassasi: <b>{count}</b> ta to‘lov — <b>{amount}</b> so'm",
         "teacher_lessons_title": "💰 <b>Oylik / Darslarim</b>",
         "teacher_lessons_row": "📚 <b>{group}</b> — Joriy siklda: <b>{done}/{total}</b> dars o'tildi",
         "teacher_lessons_total": "🧮 Jami joriy sikllarda: <b>{done}</b> ta dars",
@@ -989,13 +989,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "group_price_select_group": "💰 Oylik to‘lov summasini belgilash uchun guruhni tanlang:",
         "group_price_enter": (
             "💰 <b>{group} — Guruh to‘lov summasi</b>\n\n"
-            "Oylik to‘lov summasini ming so‘mda kiriting.\n"
+            "Oylik to‘lov summasini ming so'mda kiriting.\n"
             "💡 <i>Masalan:</i> <code>500</code> yozsangiz — avtomatik ravishda "
-            "<b>500 000 so‘m</b> deb saqlanadi (yoki to‘liq <code>500000</code> kiriting):"
+            "<b>500 000 so'm</b> deb saqlanadi (yoki to‘liq <code>500000</code> kiriting):"
         ),
         "group_price_invalid": (
             "❌ Noto‘g‘ri summa kiritildi. Iltimos, faqat musbat son kiriting "
-            "(masalan: <code>500</code> → 500 000 so‘m)."
+            "(masalan: <code>500</code> → 500 000 so'm)."
         ),
         "group_price_saved": (
             "✅ <b>{group}</b> guruhi uchun oylik to‘lov summasi saqlandi: <b>{price}</b>."
@@ -1266,10 +1266,10 @@ TEXTS: dict[str, dict[str, str]] = {
             "\n\n💳 Eslatma: Farzandingizning joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "attendance_student_debt_note_prorated": (
-            "\n\n💳 Eslatma: Joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lov hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
+            "\n\n💳 Eslatma: Joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so'm</b> to‘lov hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "attendance_parent_debt_note_prorated": (
-            "\n\n💳 Eslatma: Farzandingizning joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so‘m</b> to‘lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
+            "\n\n💳 Eslatma: Farzandingizning joriy o‘quv oyining qolgan {remaining_lessons} ta darsi uchun <b>{qarz_summasi} so'm</b> to‘lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
         ),
         "group_lesson_progress": (
             "📋 <b>Dars yakunlandi</b>\n\n"
@@ -1301,11 +1301,11 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "enroll_result_full": (
             "📚 O‘tgan <b>{marked} ta</b> dars jimgina ✅ deb belgilandi (xabarnomasiz).\n"
-            "💰 To‘liq oylik to‘lov: <b>{amount} so‘m</b>"
+            "💰 To‘liq oylik to‘lov: <b>{amount} so'm</b>"
         ),
         "enroll_result_new": (
             "🆕 Joriy o‘quv oyining qolgan <b>{remaining} ta</b> darsi uchun to‘lov: "
-            "<b>{amount} so‘m</b>.\n"
+            "<b>{amount} so'm</b>.\n"
             "Keyingi o‘quv oyidan boshlab to‘liq oylik to‘lov qo‘llanadi."
         ),
         "attendance_multi_header": (
@@ -1493,15 +1493,41 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_payment_confirm": "✅ Tasdiqlash",
         "btn_payment_full": "✅ To'liq to'lov",
-        "payment_partial_card_lines": "🟡 Qisman to‘langan: <b>{paid} so‘m</b> / {due} so‘m\n❗️ Qolgan qarz: <b>{remaining} so‘m</b>",
-        "btn_payment_partial": "🟡 Qisman to'lov",
+        "payment_partial_card_lines": (
+            "🟡 Qisman to‘lov ({due} so'm dan)\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>"
+        ),
+        "btn_payment_partial": "💳 Qisman to'lov",
+        "btn_payment_partial_edit": "✏️ Qisman to'lovni o'zgartirish",
+        "payment_partial_edit_ask": (
+            "✏️ <b>Qisman to‘lovni o‘zgartirish</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so'm</b>\n"
+            "✅ Hozirgi to‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>\n\n"
+            "✍️ To‘g‘ri (yangi) to‘langan summani yozing "
+            "(masalan: <code>350000</code> yoki <code>350 ming</code>):"
+        ),
+        "payment_partial_edited": (
+            "✏️ <b>Qisman to‘lov o‘zgartirildi</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so'm</b>\n"
+            "🔁 Avval: <b>{old_paid} so'm</b> → Yangi: <b>{paid} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>"
+        ),
+        "payment_partial_edit_none": "ℹ️ Bu oy uchun qisman to‘lov yo‘q.",
         "payment_partial_ask": (
             "🟡 <b>Qisman to‘lov</b>\n\n"
             "👤 Talaba: <b>{student_name}</b>\n"
             "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
-            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>\n\n"
             "✍️ To‘langan summani yozing (masalan: <code>300000</code> yoki <code>300 ming</code>):"
         ),
         "payment_partial_invalid": "⚠️ Summani tushunmadim. Masalan: <code>300000</code>, <code>300 ming</code> yoki <code>1,2 mln</code>.",
@@ -1510,19 +1536,19 @@ TEXTS: dict[str, dict[str, str]] = {
             "👤 Talaba: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
-            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>"
+            "💵 Umumiy oylik to‘lov: <b>{due} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>"
         ),
-        "payment_partial_closed": "✅ <b>{student_name}</b> — {cycle_title}: to‘lov to‘liq yopildi ({paid} so‘m).",
+        "payment_partial_closed": "✅ <b>{student_name}</b> — {cycle_title}: to‘lov to‘liq yopildi ({paid} so'm).",
         "payment_partial_notice": (
             "🔔 <b>To‘lov qabul qilindi (qisman)</b>\n\n"
             "👤 Talaba: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 O‘quv oyi: <b>{cycle_title}</b>\n\n"
-            "💵 Umumiy oylik to‘lov: <b>{due} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{remaining} so‘m</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{due} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{remaining} so'm</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
@@ -1680,9 +1706,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "Hurmatli <b>{student_name}</b>,\n\n"
             "Sizning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovingiz hali to‘liq amalga oshirilmagan:\n"
             "🗓 To‘lanmagan davr: <b>{debts}</b>\n\n"
-            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{amount} so‘m</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so'm</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
@@ -1693,9 +1719,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n\n"
             "Farzandingiz <b>{student_name}</b>ning <b>{group_name}</b> guruhi bo‘yicha quyidagi o‘quv oyi uchun to‘lovi hali to‘liq amalga oshirilmagan:\n"
             "🗓 To‘lanmagan davr: <b>{debts}</b>\n\n"
-            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{amount} so‘m</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so'm</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
@@ -1707,9 +1733,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "Farzandlaringizning to‘lanmagan o‘quv oylari bo‘yicha ma’lumot:\n\n"
             "{children_blocks}\n\n"
             "━━━━━━━━━━━━━━\n"
-            "💵 Umumiy oylik to‘lov: <b>{grand_fee} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{grand_paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{grand_total} so‘m</b>\n\n"
+            "💵 Umumiy oylik to‘lov: <b>{grand_fee} so'm</b>\n"
+            "✅ To‘langan summa: <b>{grand_paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{grand_total} so'm</b>\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
@@ -1733,9 +1759,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "👶 <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group_name}</b>\n"
             "🗓 To‘lanmagan davr: <b>{debts}</b>\n"
-            "💵 Umumiy oylik to‘lov: <b>{total_fee} so‘m</b>\n"
-            "✅ To‘langan summa: <b>{paid} so‘m</b>\n"
-            "❗️ Qolgan qarz: <b>{amount} so‘m</b>"
+            "💵 Umumiy oylik to‘lov: <b>{total_fee} so'm</b>\n"
+            "✅ To‘langan summa: <b>{paid} so'm</b>\n"
+            "❗️ Qolgan qarz: <b>{amount} so'm</b>"
         ),
         "error_generic": "❌ Xatolik yuz berdi. Keyinroq qayta urinib ko‘ring.",
     },
@@ -3036,8 +3062,34 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_payment_confirm": "✅ Тасдиқлаш",
         "btn_payment_full": "✅ Тўлиқ тўлов",
-        "payment_partial_card_lines": "🟡 Қисман тўланган: <b>{paid} сўм</b> / {due} сўм\n❗️ Қолган қарз: <b>{remaining} сўм</b>",
-        "btn_payment_partial": "🟡 Қисман тўлов",
+        "payment_partial_card_lines": (
+            "🟡 Қисман тўлов ({due} сўм дан)\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>"
+        ),
+        "btn_payment_partial": "💳 Қисман тўлов",
+        "btn_payment_partial_edit": "✏️ Қисман тўловни ўзгартириш",
+        "payment_partial_edit_ask": (
+            "✏️ <b>Қисман тўловни ўзгартириш</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "🗓 Ўқув ойи: <b>{cycle_title}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{due} сўм</b>\n"
+            "✅ Ҳозирги тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>\n\n"
+            "✍️ Тўғри (янги) тўланган суммани ёзинг "
+            "(масалан: <code>350000</code> ёки <code>350 минг</code>):"
+        ),
+        "payment_partial_edited": (
+            "✏️ <b>Қисман тўлов ўзгартирилди</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗓 Ўқув ойи: <b>{cycle_title}</b>\n\n"
+            "💵 Умумий ойлик тўлов: <b>{due} сўм</b>\n"
+            "🔁 Аввал: <b>{old_paid} сўм</b> → Янги: <b>{paid} сўм</b>\n"
+            "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
+            "❗️ Қолган қарз: <b>{remaining} сўм</b>"
+        ),
+        "payment_partial_edit_none": "ℹ️ Бу ой учун қисман тўлов йўқ.",
         "payment_partial_ask": (
             "🟡 <b>Қисман тўлов</b>\n\n"
             "👤 Талаба: <b>{student_name}</b>\n"
@@ -3527,10 +3579,9 @@ def format_uzs(amount: int | str, lang: str = "latn") -> str:
     digits = "".join(ch for ch in str(amount) if ch.isdigit())
     if not digits:
         return t("group_price_not_set", lang)
-    val = int(digits)
-    formatted = f"{val:,}".replace(",", " ")
-    suffix = "сўм" if lang == "cyrl" else "so‘m"
-    return f"{formatted} {suffix}"
+    from app.services.money_input import format_uzs as _money_format_uzs
+
+    return _money_format_uzs(int(digits), lang)
 
 
 def format_uz_date(date_str: str, lang: str = "latn") -> str:

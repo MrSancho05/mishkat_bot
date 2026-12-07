@@ -25,6 +25,8 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from app.services import money_input
+from app.services.money_input import format_amount as _money_format_amount
 from app import config
 from app.config import ADMIN_IDS, DB_PATH
 from app.database import (
@@ -93,7 +95,7 @@ _G: dict[str, dict[str, str]] = {
             "⏳ Davomiyligi: <b>{duration}</b>\n"
             "📆 Dars jadvali: <b>{schedule}</b>"
         ),
-        "price_monthly": "{amount} so‘m / oy",
+        "price_monthly": "{amount} so'm / oy",
         "price_ask": "administrator bilan kelishiladi",
         "btn_enroll_this": "✍️ Kursga yozilish",
         "btn_back_courses": "⬅️ Kurslar",
@@ -178,7 +180,7 @@ _G: dict[str, dict[str, str]] = {
         "adm_enter_name": "➕ <b>Yangi kurs</b>\n\n1️⃣ Kurs nomini kiriting:",
         "adm_enter_desc": "2️⃣ Kurs haqida qisqacha tavsif kiriting:",
         "adm_enter_price": (
-            "3️⃣ Oylik narxini kiriting (so‘mda, masalan <code>450000</code>).\n"
+            "3️⃣ Oylik narxini kiriting (so'mda, masalan <code>450000</code>).\n"
             "Narx kelishiladigan bo‘lsa <code>0</code> kiriting:"
         ),
         "adm_enter_duration": (
@@ -334,7 +336,7 @@ def _sig(lang: str) -> str:
 
 
 def _fmt_sum(amount: int) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 def _price_text(course: dict[str, Any], lang: str) -> str:
@@ -1250,6 +1252,16 @@ async def _show_recent_leads(message: Message, lang: str) -> None:
     await message.answer(text, parse_mode="HTML", disable_web_page_preview=True)
 
 
+async def _apply_course_price_edit(target: Message, state: FSMContext, lang: str, amount: int) -> None:
+    course_id = int((await state.get_data()).get("crs_edit_id") or 0)
+    await state.clear()
+    if course_id:
+        await update_course(course_id, {"price": amount})
+        await _show_admin_course(
+            target, course_id, lang, edit=False, notice=_g("adm_price_saved", lang)
+        )
+
+
 @router.message(CourseManageStates.editing_price)
 async def msg_admin_course_price(message: Message, state: FSMContext) -> None:
     if not message.from_user:
@@ -1258,20 +1270,21 @@ async def msg_admin_course_price(message: Message, state: FSMContext) -> None:
     if not await _is_admin(message.from_user.id):
         await state.clear()
         return
-    digits = re.sub(r"[\s,._]", "", (message.text or "").strip())
-    if not digits.isdigit():
+
+    async def _apply(amount: int) -> None:
+        await _apply_course_price_edit(message, state, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, message.from_user.id, lang, message.text, "course_price_edit", _apply,
+        state=await state.get_state(), max_amount=COURSE_PRICE_MAX,
+    )
+    if outcome == "invalid":
         await message.answer(_g("adm_invalid_price", lang), reply_markup=_admin_cancel_kb(lang))
-        return
-    amount = int(digits)
-    if 0 < amount < 10000:
-        amount *= 1000
-    course_id = int((await state.get_data()).get("crs_edit_id") or 0)
-    await state.clear()
-    if course_id:
-        await update_course(course_id, {"price": amount})
-        await _show_admin_course(
-            message, course_id, lang, edit=False, notice=_g("adm_price_saved", lang)
-        )
+
+
+@money_input.register_money_resolver("course_price_edit")
+async def _resolve_course_price_edit(target, state, user, lang, amount, context) -> None:
+    await _apply_course_price_edit(target, state, lang, amount)
 
 
 @router.message(CourseManageStates.entering_name)
@@ -1306,6 +1319,14 @@ async def msg_admin_course_desc(message: Message, state: FSMContext) -> None:
     )
 
 
+async def _apply_course_price_new(target: Message, state: FSMContext, lang: str, amount: int) -> None:
+    await state.update_data(crs_price=amount)
+    await state.set_state(CourseManageStates.entering_duration)
+    await target.answer(
+        _g("adm_enter_duration", lang), reply_markup=_admin_cancel_kb(lang), parse_mode="HTML"
+    )
+
+
 @router.message(CourseManageStates.entering_price)
 async def msg_admin_course_new_price(message: Message, state: FSMContext) -> None:
     if not message.from_user:
@@ -1314,18 +1335,24 @@ async def msg_admin_course_new_price(message: Message, state: FSMContext) -> Non
     if not await _is_admin(message.from_user.id):
         await state.clear()
         return
-    digits = re.sub(r"[\s,._]", "", (message.text or "").strip())
-    if not digits.isdigit():
-        await message.answer(_g("adm_invalid_price", lang), reply_markup=_admin_cancel_kb(lang))
-        return
-    amount = int(digits)
-    if 0 < amount < 10000:
-        amount *= 1000
-    await state.update_data(crs_price=amount)
-    await state.set_state(CourseManageStates.entering_duration)
-    await message.answer(
-        _g("adm_enter_duration", lang), reply_markup=_admin_cancel_kb(lang), parse_mode="HTML"
+
+    async def _apply(amount: int) -> None:
+        await _apply_course_price_new(message, state, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, message.from_user.id, lang, message.text, "course_price_new", _apply,
+        state=await state.get_state(), max_amount=COURSE_PRICE_MAX,
     )
+    if outcome == "invalid":
+        await message.answer(_g("adm_invalid_price", lang), reply_markup=_admin_cancel_kb(lang))
+
+
+@money_input.register_money_resolver("course_price_new")
+async def _resolve_course_price_new(target, state, user, lang, amount, context) -> None:
+    await _apply_course_price_new(target, state, lang, amount)
+
+
+COURSE_PRICE_MAX = 100_000_000
 
 
 @router.message(CourseManageStates.entering_duration)

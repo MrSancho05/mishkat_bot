@@ -21,6 +21,8 @@ from aiogram.types import (
 )
 
 import app.config as _app_config
+from app.services import money_input
+from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.scheduler import schedule_group_initial_notice, send_group_chat_message
 from app.utils import (
@@ -268,7 +270,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<i>Masalan: <code>500000</code> yoki <code>500</code> "
             "(10 000 dan kichik son avtomatik 1000 ga ko‘paytiriladi).</i>"
         ),
-        "add_group_fee_line": "💰 Oylik to‘lov summasi: <b>{amount} so‘m</b>",
+        "add_group_fee_line": "💰 Oylik to‘lov summasi: <b>{amount} so'm</b>",
         "add_group_confirm_summary": (
             "📋 <b>Yangi guruh ma'lumotlarini tasdiqlang:</b>\n\n"
             "📚 Guruh nomi: <b>{group}</b>\n"
@@ -305,7 +307,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "teacher_reassigned_notify": (
             "📚 Siz <b>{group}</b> guruhiga yangi ustoz sifatida tayinlandingiz!"
         ),
-        "group_fee_line": "💰 Oylik to‘lov summasi: <b>{amount} so‘m</b>",
+        "group_fee_line": "💰 Oylik to‘lov summasi: <b>{amount} so'm</b>",
         "group_fee_not_set": "💰 Oylik to‘lov summasi: <i>belgilanmagan</i>",
         "edit_enter_price": (
             "💰 <b>{group}</b> guruhi uchun oylik to‘lov summasini kiriting:\n\n"
@@ -705,7 +707,7 @@ def _lt(key: str, lang: str = "latn", **kwargs: Any) -> str:
 
 
 def _format_uzs(amount: int) -> str:
-    return f"{amount:,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 async def _ensure_admin_tables() -> None:
@@ -3871,19 +3873,17 @@ async def msg_add_group_time(message: Message, state: FSMContext) -> None:
     await _finish_lesson_time(message, state, "add", lang, lesson_time)
 
 
-def _parse_fee_input(raw: str) -> Optional[int]:
-    raw_text = (raw or "").strip().lower()
-    for suffix in ("so'm", "so‘m", "som", "sum", "сўм", "uzs"):
-        raw_text = raw_text.replace(suffix, "")
-    cleaned = re.sub(r"[\s,._]", "", raw_text)
-    if not cleaned.isdigit():
-        return None
-    amount = int(cleaned)
-    if amount <= 0 or amount > 100_000_000:
-        return None
-    if amount < 10000:
-        amount *= 1000
-    return amount
+FEE_MAX_AMOUNT = 100_000_000
+
+
+async def _apply_add_group_fee(target: Message, state: FSMContext, lang: str, amount: int) -> None:
+    data = await state.get_data()
+    default_start = _group_add_default_start(data)
+    await state.update_data(monthly_fee=amount, start_date=default_start.isoformat())
+    data = await state.get_data()
+    await state.set_state(GroupAddStates.confirming)
+    summary, kb = _build_group_add_confirmation(data, lang)
+    await target.answer(summary, reply_markup=kb, parse_mode="HTML")
 
 
 @router.message(GroupAddStates.entering_fee)
@@ -3896,21 +3896,25 @@ async def msg_add_group_fee(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer(_lt("no_permission", lang), parse_mode="HTML")
         return
-    amount = _parse_fee_input(message.text or "")
-    if amount is None:
+
+    async def _apply(amount: int) -> None:
+        await _apply_add_group_fee(message, state, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, user_id, lang, message.text, "grp_add_fee", _apply,
+        state=await state.get_state(), max_amount=FEE_MAX_AMOUNT,
+    )
+    if outcome == "invalid":
         await message.answer(
             _lt("edit_invalid_price", lang),
             reply_markup=group_add_cancel_kb(lang, back_cb="grp_add:back:tm"),
             parse_mode="HTML",
         )
-        return
-    data = await state.get_data()
-    default_start = _group_add_default_start(data)
-    await state.update_data(monthly_fee=amount, start_date=default_start.isoformat())
-    data = await state.get_data()
-    await state.set_state(GroupAddStates.confirming)
-    summary, kb = _build_group_add_confirmation(data, lang)
-    await message.answer(summary, reply_markup=kb, parse_mode="HTML")
+
+
+@money_input.register_money_resolver("grp_add_fee")
+async def _resolve_grp_add_fee(target, state, user, lang, amount, context) -> None:
+    await _apply_add_group_fee(target, state, lang, amount)
 
 
 def _group_add_default_start(data: dict[str, Any]) -> date:
@@ -5114,58 +5118,17 @@ async def cb_edit_group_schedule_confirm(
     await callback.answer()
 
 
-@router.message(StateFilter(EDIT_PRICE_STATE))
-async def msg_edit_group_price(message: Message, state: FSMContext) -> None:
-    if not message.from_user:
-        return
-    user_id = message.from_user.id
-    lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
-        await state.clear()
-        await message.answer(_lt("no_permission", lang), parse_mode="HTML")
-        return
+async def _apply_edit_group_price(
+    target: Message, state: FSMContext, user_id: int, lang: str, amount: int
+) -> None:
     group_name = (await state.get_data()).get("edit_group_name", "")
-
-    raw_text = (message.text or "").strip().lower()
-    for suffix in ("so'm", "so‘m", "som", "sum", "сўм", "uzs"):
-        raw_text = raw_text.replace(suffix, "")
-    cleaned = re.sub(r"[\s,_]", "", raw_text)
-
-    if not cleaned.isdigit():
-        await message.answer(
-            _lt("edit_invalid_price", lang),
-            reply_markup=step_nav_inline_kb(
-                lang,
-                back_cb=f"grp_edit:back:fields:{group_name}",
-                cancel_cb="grp_edit:cancel",
-            ),
-            parse_mode="HTML",
-        )
-        return
-
-    amount = int(cleaned)
-    if amount <= 0 or amount > 100_000_000:
-        await message.answer(
-            _lt("edit_invalid_price", lang),
-            reply_markup=step_nav_inline_kb(
-                lang,
-                back_cb=f"grp_edit:back:fields:{group_name}",
-                cancel_cb="grp_edit:cancel",
-            ),
-            parse_mode="HTML",
-        )
-        return
-
-    if amount < 10000:
-        amount *= 1000
-
     sheets = get_sheets_manager()
     old_group = await sheets.a_get_group(group_name)
     old_fee = str(old_group.get("Oylik_Tolov_Summa", "") if old_group else "").strip()
 
     await asyncio.to_thread(_sync_update_group_fee, sheets, group_name, amount)
     await _broadcast_group_update(
-        message.bot,
+        target.bot,
         sheets,
         group_name,
         change_items=[("Oylik_Tolov_Summa", old_fee, str(amount))],
@@ -5178,8 +5141,44 @@ async def msg_edit_group_price(message: Message, state: FSMContext) -> None:
         amount=_format_uzs(amount),
     )
     await _show_group_edit_panel(
-        message, state, group_name, lang, edit=False, notice=notice
+        target, state, group_name, lang, edit=False, notice=notice
     )
+
+
+@router.message(StateFilter(EDIT_PRICE_STATE))
+async def msg_edit_group_price(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await state.clear()
+        await message.answer(_lt("no_permission", lang), parse_mode="HTML")
+        return
+    group_name = (await state.get_data()).get("edit_group_name", "")
+
+    async def _apply(amount: int) -> None:
+        await _apply_edit_group_price(message, state, user_id, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, user_id, lang, message.text, "grp_edit_price", _apply,
+        state=await state.get_state(), max_amount=FEE_MAX_AMOUNT,
+    )
+    if outcome == "invalid":
+        await message.answer(
+            _lt("edit_invalid_price", lang),
+            reply_markup=step_nav_inline_kb(
+                lang,
+                back_cb=f"grp_edit:back:fields:{group_name}",
+                cancel_cb="grp_edit:cancel",
+            ),
+            parse_mode="HTML",
+        )
+
+
+@money_input.register_money_resolver("grp_edit_price")
+async def _resolve_grp_edit_price(target, state, user, lang, amount, context) -> None:
+    await _apply_edit_group_price(target, state, user.id, lang, amount)
 
 
 # ----------------------------------------------------------------------
@@ -5941,6 +5940,14 @@ async def msg_lesson_day_time(message: Message, state: FSMContext) -> None:
     await _finish_lesson_time(message, state, ctx, lang, combined)
 
 
+async def _apply_full_group_fee(target: Message, state: FSMContext, lang: str, amount: int) -> None:
+    data = await state.get_data()
+    full_new = dict(data.get("full_new", {}))
+    full_new["Oylik_Tolov_Summa"] = str(amount)
+    await state.update_data(full_new=full_new)
+    await _advance_full_group_step(target, state, "chat_id", lang, edit=False)
+
+
 @router.message(FullGroupEditStates.editing_fee)
 async def msg_full_group_fee(message: Message, state: FSMContext) -> None:
     if not message.from_user:
@@ -5951,25 +5958,25 @@ async def msg_full_group_fee(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer(_lt("no_permission", lang), parse_mode="HTML")
         return
-    raw_text = (message.text or "").strip().lower()
-    for suffix in ("so'm", "so‘m", "som", "sum", "сўм", "uzs"):
-        raw_text = raw_text.replace(suffix, "")
-    cleaned = re.sub(r"[\s,_]", "", raw_text)
-    if not cleaned.isdigit() or int(cleaned) <= 0 or int(cleaned) > 100_000_000:
+
+    async def _apply(amount: int) -> None:
+        await _apply_full_group_fee(message, state, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message, user_id, lang, message.text, "grp_full_fee", _apply,
+        state=await state.get_state(), max_amount=FEE_MAX_AMOUNT,
+    )
+    if outcome == "invalid":
         await message.answer(
             _lt("edit_invalid_price", lang),
             reply_markup=full_group_edit_step_kb(lang),
             parse_mode="HTML",
         )
-        return
-    amount = int(cleaned)
-    if amount < 10000:
-        amount *= 1000
-    data = await state.get_data()
-    full_new = dict(data.get("full_new", {}))
-    full_new["Oylik_Tolov_Summa"] = str(amount)
-    await state.update_data(full_new=full_new)
-    await _advance_full_group_step(message, state, "chat_id", lang, edit=False)
+
+
+@money_input.register_money_resolver("grp_full_fee")
+async def _resolve_grp_full_fee(target, state, user, lang, amount, context) -> None:
+    await _apply_full_group_fee(target, state, lang, amount)
 
 
 @router.message(FullGroupEditStates.editing_chat_id)

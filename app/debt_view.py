@@ -14,6 +14,7 @@ import uuid
 from datetime import date
 from typing import Any, Optional
 
+from app.services.money_input import format_amount as _money_format_amount
 from app.database import (
     get_cycle_overrides_for_students,
     get_partial_payments_for_students,
@@ -39,7 +40,7 @@ CENTER_SIGNATURE: dict[str, str] = {
 
 _TEXTS: dict[str, dict[str, str]] = {
     "latn": {
-        "currency": "so‘m",
+        "currency": "so'm",
         "month_unit": "oy",
         "lesson_unit": "ta dars",
         "greet_student": "Assalomu alaykum, hurmatli <b>{name}</b>!",
@@ -56,20 +57,20 @@ _TEXTS: dict[str, dict[str, str]] = {
             "Sizga hurmat bilan ma'lum qilamizki, farzandlaringiz bo‘yicha "
             "to‘lanmagan o‘quv oylari mavjud:"
         ),
-        "child_short_line": "👤 <b>{name}</b> ({group}) — <b>{months} oy</b>, <b>{total} so‘m</b>",
-        "total_sum_line": "💰 Jami qarzdorlik: <b>{total} so‘m</b>",
+        "child_short_line": "👤 <b>{name}</b> ({group}) — <b>{months} oy</b>, <b>{total} so'm</b>",
+        "total_sum_line": "💰 Jami qarzdorlik: <b>{total} so'm</b>",
         "total_months_line": "🗓 Jami to‘lanmagan oylar: <b>{months} oy</b>",
         "detail_hint": "ℹ️ Har bir oy va dars sanalarini ko‘rish uchun «📄 Batafsil» tugmasini bosing.",
         "detail_header": "📄 <b>Qarzdorlik tafsilotlari</b>",
         "child_detail_header": "👤 <b>{name}</b> — 📚 {group}",
-        "fee_line": "💵 Oylik to‘lov: <b>{fee} so‘m</b>",
+        "fee_line": "💵 Oylik to‘lov: <b>{fee} so'm</b>",
         "legacy_title": "📜 <b>Avvalgi (tizimdan oldingi) qarzlar:</b>",
-        "legacy_item": "   • <b>{label}</b> — {months} oy, <b>{amount} so‘m</b>",
+        "legacy_item": "   • <b>{label}</b> — {months} oy, <b>{amount} so'm</b>",
         "current_title": "🗓 <b>Joriy to‘lanmagan sikllar:</b>",
-        "current_item": "   • <b>{title}</b> — {count} ta dars, <b>{fee} so‘m</b>",
+        "current_item": "   • <b>{title}</b> — {count} ta dars, <b>{fee} so'm</b>",
         "dates_line": "      📅 {dates}",
-        "extra_item": "   • <b>{title}</b> — <b>{fee} so‘m</b>",
-        "child_total": "   💰 Jami: <b>{months} oy</b> — <b>{total} so‘m</b>",
+        "extra_item": "   • <b>{title}</b> — <b>{fee} so'm</b>",
+        "child_total": "   💰 Jami: <b>{months} oy</b> — <b>{total} so'm</b>",
         "no_debt": "✅ Hozircha qarzdorlik mavjud emas. Rahmat!",
         "card_block": "💳 To‘lov uchun karta: <code>{card_number}</code>\n👤 Karta egasi: <b>{card_owner}</b>",
         "header_student": "🔔 <b>To‘lov bo‘yicha eslatma</b>",
@@ -78,10 +79,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "admin_dates_line": "  📅 To‘lanmagan darslar: {dates}",
         "admin_legacy_line": "  📜 Avvalgi qarz: {items}",
         "prorated_suffix": " (qolgan {remaining} ta dars)",
-        "gross_line": "💵 Umumiy oylik to‘lov: <b>{amount} so‘m</b>",
-        "paid_line": "✅ To‘langan summa: <b>{amount} so‘m</b>",
-        "remaining_line": "❗️ Qolgan qarz: <b>{amount} so‘m</b>",
-        "child_paid_line": "   ✅ To‘langan: <b>{paid} so‘m</b> | ❗️ Qolgan qarz: <b>{remaining} so‘m</b>",
+        "gross_line": "💵 Umumiy oylik to‘lov: <b>{amount} so'm</b>",
+        "paid_line": "✅ To‘langan summa: <b>{amount} so'm</b>",
+        "remaining_line": "❗️ Qolgan qarz: <b>{amount} so'm</b>",
+        "child_paid_line": "   ✅ To‘langan: <b>{paid} so'm</b> | ❗️ Qolgan qarz: <b>{remaining} so'm</b>",
     },
     "cyrl": {
         "currency": "сўм",
@@ -146,7 +147,7 @@ def teacher_signature(teacher_name: str, lang: str) -> str:
 
 
 def format_uzs(amount: int) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 def count_debt_months(debt_raw: Any) -> int:

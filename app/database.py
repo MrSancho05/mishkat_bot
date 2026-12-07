@@ -1387,6 +1387,37 @@ async def add_partial_payment(
     return {"paid_amount": paid, "due_amount": due, "remaining_debt": remaining}
 
 
+async def set_partial_payment(
+    student_id: str,
+    group_name: str,
+    cycle_title: str,
+    paid_amount: int,
+    due_amount: int,
+) -> dict[str, Any]:
+    """
+    OVERWRITES the cycle's paid sum ("✏️ Qisman to'lovni o'zgartirish"):
+    remaining_debt = due_amount - paid_amount (never < 0).
+    """
+    sid = str(student_id or "").strip()
+    title = str(cycle_title or "").strip()
+    due = max(0, int(due_amount or 0))
+    paid = max(0, int(paid_amount or 0))
+    remaining = max(0, due - paid)
+    stamp = now_tashkent().strftime("%d.%m.%Y %H:%M:%S")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO partial_payments "
+            f"({_PARTIAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(student_id, cycle_title) DO UPDATE SET "
+            "group_name = excluded.group_name, paid_amount = excluded.paid_amount, "
+            "due_amount = excluded.due_amount, remaining_debt = excluded.remaining_debt, "
+            "updated_at = excluded.updated_at;",
+            (sid, str(group_name or "").strip(), title, paid, due, remaining, stamp),
+        )
+        await db.commit()
+    return {"paid_amount": paid, "due_amount": due, "remaining_debt": remaining}
+
+
 async def clear_partial_payment(student_id: str, cycle_title: Optional[str] = None) -> None:
     sid = str(student_id or "").strip()
     if not sid:

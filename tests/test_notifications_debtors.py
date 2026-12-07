@@ -430,7 +430,7 @@ def test_debtor_cards_layout(lang):
     if lang == "latn":
         assert page.startswith("💳 <b>QARZDOR TALABALAR RO‘YXATI</b>\n\n")
         assert "👥 Jami qarzdorlar: <b>2 nafar</b>" in page
-        assert "💰 Umumiy qarz: <b>600 000 so‘m</b>" in page
+        assert "💰 Umumiy qarz: <b>600,000 so'm</b>" in page
         assert "📞 Tel: Kiritilmagan" in page
     else:
         assert "ҚАРЗДОР ТАЛАБАЛАР РЎЙХАТИ" in page and "<b>2 нафар</b>" in page
@@ -442,7 +442,7 @@ def test_debtor_cards_layout(lang):
     assert first[0] == "<b>1.</b> 👤 <b>Talaba 1 &lt;x&gt;</b>"
     assert first[1].endswith("Kids &amp; 2")
     assert "12.11 - 10.12 (Sikl #3)" in first[2]
-    assert "<b>300 000 " in first[3]
+    assert "<b>300,000 " in first[3]
     assert "+998901112233" in first[4]
     assert len(first) == 5  # name, group, month, debt, phone: each on its own line
 
@@ -456,7 +456,7 @@ def test_debtor_cards_paginate_under_telegram_limit():
     assert all(len(p) < 4096 for p in pages)
     numbers = [int(n) for p in pages for n in re.findall(r"<b>(\d+)\.</b> 👤", p)]
     assert numbers == list(range(1, 121))  # nobody lost or duplicated
-    assert "<b>120 nafar</b>" in pages[0] and "18 000 000 so‘m" in pages[0]
+    assert "<b>120 nafar</b>" in pages[0] and "18,000,000 so'm" in pages[0]
     assert "davomi, 2-sahifa" in pages[1]
     assert not any("\n\n\n" in p for p in pages)
 
@@ -499,9 +499,9 @@ def test_debtors_button_renders_cards(monkeypatch):
     monkeypatch.setattr(payments, "get_sheets_manager", lambda: None)
     views = run(payments._build_debtor_views(1, "latn"))
     page = views["compact"][0]
-    assert "<b>2 nafar</b>" in page and "900 000 so‘m" in page
+    assert "<b>2 nafar</b>" in page and "900,000 so'm" in page
     assert "🗓 Oy: 12.10 - 08.11 (Sikl #2), 12.11 - 10.12 (Sikl #3)" in page
-    assert "💵 Qarz: <b>600 000 so‘m</b>" in page
+    assert "💵 Qarz: <b>600,000 so'm</b>" in page
     assert "📞 Tel: Kiritilmagan" in page
     assert "\n\n<b>2.</b> 👤 <b>Bobur</b>" in page
     # The detailed view still exists, now with blank lines between students.

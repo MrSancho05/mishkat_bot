@@ -343,16 +343,16 @@ def test_card_lines_omitted_when_not_configured(monkeypatch):
     assert get_payment_card() == ("", "")
     number, owner = payments._get_payment_card_info()
     text = t("weekly_debt_student_dm", "latn", student_name="Ali", group_name="Kids 2",
-             debts="Noyabr", amount="300 000", total_fee="400 000", paid="100 000",
+             debts="Noyabr", amount="300,000", total_fee="400,000", paid="100,000",
              card_number=number, card_owner=owner)
     assert "💳" not in text and "👤" not in text and "—" not in text
     assert "\n\n\n" not in text
     assert text.rstrip().endswith(
         "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\nMishkat NTM Ma'muriyati"
     )
-    assert "Umumiy oylik to‘lov: <b>400 000 so‘m</b>" in text
-    assert "To‘langan summa: <b>100 000 so‘m</b>" in text
-    assert "Qolgan qarz: <b>300 000 so‘m</b>" in text
+    assert "Umumiy oylik to‘lov: <b>400,000 so'm</b>" in text
+    assert "To‘langan summa: <b>100,000 so'm</b>" in text
+    assert "Qolgan qarz: <b>300,000 so'm</b>" in text
 
 
 def test_card_lines_present_when_configured(monkeypatch):
@@ -363,7 +363,7 @@ def test_card_lines_present_when_configured(monkeypatch):
     monkeypatch.setenv("PAYMENT_CARD_OWNER", "Mishkat NTM")
     number, owner = payments._get_payment_card_info()
     text = t("weekly_debt_student_dm", "latn", student_name="Ali", group_name="Kids 2",
-             debts="Noyabr", amount="300 000", card_number=number, card_owner=owner)
+             debts="Noyabr", amount="300,000", card_number=number, card_owner=owner)
     assert "<code>8600 1111 2222 3333</code>" in text
     assert "<b>Mishkat NTM</b>" in text
 

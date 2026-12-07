@@ -101,4 +101,4 @@ def test_teacher_lessons_and_reports_text():
         [{"Status": "O'qiyapti"}, {"Status": "O'qiyapti"}, {"Status": "O'qimayapti"}],
         {"today_count": 1, "today_amount": 400000, "month_count": 3, "month_amount": 1200000},
     )
-    assert "02.12.2026" in report and "Kids 2" in report and "1 200 000" in report
+    assert "02.12.2026" in report and "Kids 2" in report and "1,200,000" in report

@@ -74,7 +74,8 @@ DEEP_LINK_START_RE = re.compile(r"^/start(?:@\w+)?\s+\S+")
 
 # Callback prefixes strictly tied to specific local FSM flows
 _STRICT_STATE_CALLBACK_PREFIXES: dict[str, tuple[str, ...]] = {
-    "GroupAddStates": ("grp_add:", "grp_cal:"),
+    # "money:" = the "Oxiriga 000 qo'shilsinmi?" answer of the fee step.
+    "GroupAddStates": ("grp_add:", "grp_cal:", "money:"),
     "TeacherAddStates": ("tch_add:",),
     "GroupJoinStates": (),
 }
@@ -520,6 +521,8 @@ SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "pjoin_ok:",
     "approve_role_change:",
     "yr_roll:go:",
+    "money:",
+    "ai_mk_amt:",
 )
 
 

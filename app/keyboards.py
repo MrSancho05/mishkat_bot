@@ -1487,6 +1487,7 @@ def payment_confirm_kb(
     include_confirm: bool = True,
     back_cb: Optional[str] = "pay_back:cycle",
     is_paid: bool = False,
+    has_partial: bool = False,
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     toggle_text = t("btn_compact", lang) if is_detailed else t("btn_details", lang)
@@ -1509,6 +1510,14 @@ def payment_confirm_kb(
                 f"pay_partial:{student_id}:{cycle_idx}",
             ),
         )
+        if has_partial:
+            # A partial payment exists for this month: correct its paid amount.
+            builder.row(
+                _btn(
+                    t("btn_payment_partial_edit", lang),
+                    f"pay_pedit:{student_id}:{cycle_idx}",
+                )
+            )
         _nav_row(builder, lang=lang, back_cb=back_cb, cancel_cb="pay_cancel")
     elif include_confirm:
         builder.row(toggle_btn, revert_btn)

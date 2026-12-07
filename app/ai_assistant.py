@@ -24,6 +24,7 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 
+from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.config import (
     ADMIN_IDS,
@@ -47,6 +48,7 @@ from app.database import (
     mark_lead_contacted,
     save_lesson_topic,
 )
+from app.services import money_input
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager, parse_weekdays
 from app.utils import (
     format_clickable_person,
@@ -128,6 +130,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "done_schedule": "✅ <b>{group}</b> guruhi jadvali yangilandi. Xabar yuborildi: {sent} ta.",
         "done_payment": "✅ <b>{student}</b> ({group}) — <b>{cycle}</b> to‘lovi tasdiqlandi.",
         "done_payment_partial": "🟡 <b>{student}</b> ({group}) — <b>{cycle}</b>: qisman to‘lov saqlandi. To‘langan: <b>{paid} so'm</b>, qolgan qarz: <b>{remaining} so'm</b>.",
+        "done_payment_partial_edit": "✏️ <b>{student}</b> ({group}) — <b>{cycle}</b>: qisman to‘lov o‘zgartirildi. To‘langan: <b>{paid} so'm</b>, qolgan qarz: <b>{remaining} so'm</b>.",
         "done_to_zaxira": "✅ <b>{student}</b> Zaxiraga o‘tkazildi (avvalgi guruh: {group}).",
         "done_restore": "✅ <b>{student}</b> <b>{group}</b> guruhiga tiklandi.",
         "done_lead": "✅ Lid #{lead_id} ({name}) «Bog'lanildi» deb belgilandi.",
@@ -195,6 +198,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "done_schedule": "✅ <b>{group}</b> гуруҳи жадвали янгиланди. Хабар юборилди: {sent} та.",
         "done_payment": "✅ <b>{student}</b> ({group}) — <b>{cycle}</b> тўлови тасдиқланди.",
         "done_payment_partial": "🟡 <b>{student}</b> ({group}) — <b>{cycle}</b>: қисман тўлов сақланди. Тўланган: <b>{paid} сўм</b>, қолган қарз: <b>{remaining} сўм</b>.",
+        "done_payment_partial_edit": "✏️ <b>{student}</b> ({group}) — <b>{cycle}</b>: қисман тўлов ўзгартирилди. Тўланган: <b>{paid} сўм</b>, қолган қарз: <b>{remaining} сўм</b>.",
         "done_to_zaxira": "✅ <b>{student}</b> Захирага ўтказилди (аввалги гуруҳ: {group}).",
         "done_restore": "✅ <b>{student}</b> <b>{group}</b> гуруҳига тикланди.",
         "done_lead": "✅ Лид #{lead_id} ({name}) «Боғланилди» деб белгиланди.",
@@ -613,7 +617,7 @@ def _parse_lesson_date(raw: str) -> Optional[date]:
 
 
 def _fmt_money(amount: Any) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 # ----------------------------------------------------------------------
@@ -883,6 +887,46 @@ async def _make_draft(ctx: ToolContext, action: str, payload: dict[str, Any]) ->
     }
 
 
+async def _ai_money(
+    ctx: ToolContext,
+    tool: str,
+    args: dict[str, Any],
+    field: str,
+    raw: Any,
+    summary: str = "",
+    max_amount: int = money_input.MAX_AMOUNT,
+) -> tuple[Optional[int], Optional[dict[str, Any]]]:
+    """
+    Smart money input for AI tools: (exact amount, None) or (None, result to
+    return). A bare short number ("Ali 300 to'ladi") creates a "money_choice"
+    card with the same [✅ Ha, 300,000 so'm] [🔹 Yo'q, 300 so'm] buttons; the
+    tap re-runs `tool` with the chosen exact amount and completes it at once.
+    """
+    parsed = money_input.parse_money(raw, max_amount)
+    if parsed.amount is not None:
+        return parsed.amount, None
+    if parsed.short is None:
+        return None, {"error": "invalid_amount", "hint": "e.g. 300000, '300 ming', '1.5 mln'"}
+    clean_args = {k: v for k, v in args.items() if v not in (None, "", [], {})}
+    clean_args.pop(field, None)
+    result = await _make_draft(
+        ctx,
+        "money_choice",
+        {
+            "tool": tool,
+            "args": clean_args,
+            "field": field,
+            "short": parsed.short,
+            "summary": summary,
+        },
+    )
+    result["note"] = (
+        "Short amount: the user must tap whether 000 is added (card buttons). "
+        "Tell them in one short line; nothing is changed yet."
+    )
+    return None, result
+
+
 def _validate_schedule(
     grp: dict[str, Any], lesson_time: str = "", lesson_days: str = "", lesson_count: int = 0
 ) -> dict[str, Any]:
@@ -974,7 +1018,6 @@ async def tool_prepare_payment_confirmation(
 ) -> dict[str, Any]:
     from app.database import get_partial_payment
     from app.handlers.payments import _fetch_full_cycle_history_sync
-    from app.utils import parse_money_amount
 
     amount_raw = amount
     grp_name = ""
@@ -1019,7 +1062,18 @@ async def tool_prepare_payment_confirmation(
     partial = await get_partial_payment(str(stu["Talaba_ID"]), chosen["cycle_title"])
     already = int(partial["paid_amount"]) if partial else 0
     remaining = max(0, due - already)
-    paid_now = parse_money_amount(amount_raw) if amount_raw not in (None, "") else None
+    paid_now: Optional[int] = None
+    if amount_raw not in (None, ""):
+        paid_now, early = await _ai_money(
+            ctx,
+            "prepare_payment_confirmation",
+            {"student": str(stu["Talaba_ID"]), "group": grp_name, "cycle": chosen["cycle_title"]},
+            "amount",
+            amount_raw,
+            summary=f"👤 {stu.get('F.I.O.') or ''} — {grp_name}, {chosen['cycle_title']}",
+        )
+        if early is not None:
+            return early
     payload = {
         "student_id": str(stu["Talaba_ID"]),
         "student_name": str(stu.get("F.I.O.") or ""),
@@ -1039,6 +1093,83 @@ async def tool_prepare_payment_confirmation(
         )
         return await _make_draft(ctx, "payment_partial", payload)
     return await _make_draft(ctx, "payment", payload)
+
+
+async def tool_prepare_partial_payment_edit(
+    ctx: ToolContext, student: str = "", group: str = "", cycle: str = "", amount: Any = None
+) -> dict[str, Any]:
+    """
+    "Alining qisman to'lovini 350 mingga o'zgartir": OVERWRITES the paid sum of a
+    partially paid cycle; remaining = monthly fee - new paid sum.
+    """
+    from app.database import get_partial_payment
+    from app.handlers.payments import _fetch_full_cycle_history_sync
+
+    grp_name = ""
+    if group:
+        grp, err = await _match_group(ctx, group)
+        if not grp:
+            return err
+        grp_name = grp["Guruh_Nomi"]
+    stu, err = await _match_student(ctx, student, grp_name)
+    if not stu:
+        return err
+    grp_name = grp_name or str(stu.get("Guruh") or "").strip()
+    if grp_name.strip().lower() not in await ctx.group_names_lower():
+        return {"error": "group_not_allowed"}
+    sid = str(stu["Talaba_ID"])
+    cycles = await asyncio.to_thread(_fetch_full_cycle_history_sync, grp_name, sid)
+    with_partial: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for c in cycles:
+        if c.get("is_paid"):
+            continue
+        part = await get_partial_payment(sid, c["cycle_title"])
+        if part and int(part.get("paid_amount") or 0) > 0:
+            with_partial.append((c, part))
+    if not with_partial:
+        return {"error": "no_partial_payment", "student": stu.get("F.I.O.")}
+    chosen, part = with_partial[-1]
+    if cycle:
+        q = _norm(cycle)
+        match = next(((c, p) for c, p in with_partial if q in _norm(c.get("cycle_title"))), None)
+        if match is None:
+            return {
+                "error": "cycle_not_found",
+                "partial_cycles": [c["cycle_title"] for c, _p in with_partial],
+            }
+        chosen, part = match
+    if amount in (None, ""):
+        return {"error": "amount_required"}
+    new_paid, early = await _ai_money(
+        ctx,
+        "prepare_partial_payment_edit",
+        {"student": sid, "group": grp_name, "cycle": chosen["cycle_title"]},
+        "amount",
+        amount,
+        summary=f"✏️ {stu.get('F.I.O.') or ''} — {grp_name}, {chosen['cycle_title']}",
+    )
+    if early is not None:
+        return early
+    group_row = next(
+        (g for g in await ctx.groups() if g["Guruh_Nomi"].strip().lower() == grp_name.lower()),
+        {},
+    )
+    fee_digits = re.sub(r"\D", "", str(group_row.get("Oylik_Tolov_Summa") or ""))
+    due = int(chosen["prorated_amount"]) if chosen.get("prorated_amount") else (
+        int(fee_digits) if fee_digits else int(part.get("due_amount") or 0)
+    )
+    payload = {
+        "student_id": sid,
+        "student_name": str(stu.get("F.I.O.") or ""),
+        "group": grp_name,
+        "cycle_title": chosen["cycle_title"],
+        "due_amount": due,
+        "old_paid": int(part["paid_amount"]),
+        "amount": int(new_paid),
+        "remaining_after": max(0, due - int(new_paid)),
+        "closes_cycle": int(new_paid) >= due > 0,
+    }
+    return await _make_draft(ctx, "payment_partial_edit", payload)
 
 
 async def tool_prepare_student_status(
@@ -1159,14 +1290,7 @@ def _active_roster(students: list[dict[str, Any]], group_name: str) -> list[dict
     ]
 
 
-def _parse_fee(raw: Any) -> Optional[int]:
-    digits = re.sub(r"\D", "", str(raw or ""))
-    if not digits:
-        return None
-    amount = int(digits)
-    if amount <= 0 or amount > 100_000_000:
-        return None
-    return amount * 1000 if amount < 10000 else amount
+FEE_MAX_AMOUNT = 100_000_000
 
 
 async def _match_teacher(query: str) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
@@ -1547,9 +1671,21 @@ async def tool_prepare_group_create(
             time_value = ", ".join(
                 f"{LESSON_DAY_ABBR[i]} {' / '.join(per_day[i])}" for i in sorted(per_day)
             )
-    fee = _parse_fee(monthly_fee) if monthly_fee else 0
-    if monthly_fee and fee is None:
-        return {"error": "invalid_fee"}
+    fee = 0
+    if monthly_fee not in (None, ""):
+        fee, early = await _ai_money(
+            ctx,
+            "prepare_group_create",
+            {"name": group_name, "teacher": teacher, "lesson_count": lesson_count,
+             "lesson_days": lesson_days, "lesson_time": lesson_time,
+             "lessons_per_day": lessons_per_day, "start_date": start_date},
+            "monthly_fee",
+            monthly_fee,
+            summary=f"📚 {group_name} — oylik to'lov",
+            max_amount=FEE_MAX_AMOUNT,
+        )
+        if early is not None:
+            return early
     teacher_chat, teacher_label = "", ""
     if teacher:
         tch, err = await _match_teacher(teacher)
@@ -1601,10 +1737,19 @@ async def tool_prepare_group_update(
             return sched
         if sched.pop("changed"):
             changes["schedule"] = {"old": sched["old"], "new": sched["new"]}
-    if monthly_fee:
-        fee = _parse_fee(monthly_fee)
-        if fee is None:
-            return {"error": "invalid_fee"}
+    if monthly_fee not in (None, ""):
+        fee, early = await _ai_money(
+            ctx,
+            "edit_group_full",
+            {"group": grp["Guruh_Nomi"], "new_name": new_name, "teacher": teacher,
+             "lesson_days": lesson_days, "lesson_time": lesson_time, "lesson_count": lesson_count},
+            "monthly_fee",
+            monthly_fee,
+            summary=f"📚 {grp['Guruh_Nomi']} — oylik to'lov",
+            max_amount=FEE_MAX_AMOUNT,
+        )
+        if early is not None:
+            return early
         changes["fee"] = {"old": str(grp.get("Oylik_Tolov_Summa") or ""), "new": fee}
     if teacher:
         tch, err = await _match_teacher(teacher)
@@ -1762,12 +1907,18 @@ async def tool_prepare_legacy_debt_add(
     stu, err = await _match_student(ctx, student)
     if not stu:
         return err
-    digits = re.sub(r"\D", "", str(amount or ""))
-    if not digits or int(digits) <= 0:
+    if amount in (None, ""):
         return {"error": "amount_required"}
-    value = int(digits)
-    if value < 10000:
-        value *= 1000
+    value, early = await _ai_money(
+        ctx,
+        "prepare_legacy_debt_add",
+        {"student": str(stu["Talaba_ID"]), "months": months, "label": label, "dates": dates},
+        "amount",
+        amount,
+        summary=f"📜 {stu.get('F.I.O.') or ''} — avvalgi qarz",
+    )
+    if early is not None:
+        return early
     group_name = str(stu.get("Guruh") or "").strip()
     if group_name.lower() == RESERVE_GROUP_NAME.lower() and stu.get("Sobiq_Guruh"):
         group_name = str(stu.get("Sobiq_Guruh"))
@@ -1808,12 +1959,18 @@ async def tool_prepare_legacy_debt_edit(
     if not row:
         return err
     changes: dict[str, Any] = {}
-    if amount:
-        digits = re.sub(r"\D", "", str(amount))
-        if not digits:
-            return {"error": "invalid_amount"}
-        value = int(digits)
-        changes["amount"] = value * 1000 if value < 10000 else value
+    if amount not in (None, ""):
+        value, early = await _ai_money(
+            ctx,
+            "prepare_legacy_debt_edit",
+            {"debt_id": str(debt_id), "months": months, "label": label, "dates": dates},
+            "amount",
+            amount,
+            summary=f"📜 #{debt_id} — avvalgi qarz",
+        )
+        if early is not None:
+            return early
+        changes["amount"] = value
     if months:
         changes["months"] = max(1, int(months))
     if label:
@@ -2274,6 +2431,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         tool_prepare_attendance,
     ),
     "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
+    "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["group", "topic"]), tool_prepare_lesson_topic),
     "prepare_student_status": (_BOTH, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
@@ -2397,7 +2555,11 @@ def _system_prompt(ctx: ToolContext) -> str:
         "'bugun' = today, 'kecha' = yesterday. Never use a future date.\n"
         "10. Payments: 'X to'ladi' / 'X to'lov qildi' -> prepare_payment_confirmation; "
         "when a sum is said ('Ali 300 ming to'ladi') pass it as amount (partial payment "
-        "if it is less than the debt).\n"
+        "if it is less than the debt). Correcting an existing partial payment "
+        "('qisman to'lovini 350 mingga o'zgartir', 'to'lovini 350 qilib o'zgartir') -> "
+        "prepare_partial_payment_edit. ALWAYS pass money EXACTLY as said ('300', "
+        "'300 ming', '1.5 mln'); never add or remove zeros yourself — for a bare short "
+        "number the bot asks the user 'Oxiriga 000 qo'shilsinmi?'.\n"
                 "9. CALL vs INFO: 'telefon qil / qo'ng'iroq qil' -> call_person; 'ma'lumot ber / "
         "haqida' -> get_student_info. Topic -> send_lesson_topic, homework -> "
         "send_homework (two separate tools even in one sentence). Holiday / "
@@ -2658,6 +2820,8 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "schedule": ("🗓 <b>Dars jadvalini o‘zgartirish</b>", "🗓 <b>Дарс жадвалини ўзгартириш</b>"),
     "payment": ("💳 <b>To‘lovni tasdiqlash</b>", "💳 <b>Тўловни тасдиқлаш</b>"),
     "payment_partial": ("🟡 <b>Qisman to‘lov</b>", "🟡 <b>Қисман тўлов</b>"),
+    "payment_partial_edit": ("✏️ <b>Qisman to‘lovni o‘zgartirish</b>", "✏️ <b>Қисман тўловни ўзгартириш</b>"),
+    "money_choice": ("💬 <b>Summani aniqlang</b>", "💬 <b>Суммани аниқланг</b>"),
     "payment_revert": ("↩️ <b>To‘lovni bekor qilish</b>", "↩️ <b>Тўловни бекор қилиш</b>"),
     "to_zaxira": ("⏸ <b>Talabani Zaxiraga o‘tkazish</b>", "⏸ <b>Талабани Захирага ўтказиш</b>"),
     "restore": ("▶️ <b>Talabani darsga tiklash</b>", "▶️ <b>Талабани дарсга тиклаш</b>"),
@@ -2744,6 +2908,27 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             (f"❗️ Қолган қарз: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>" if cy
              else f"❗️ Qolgan qarz: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>"),
         ]
+    elif action == "payment_partial_edit":
+        cur = "сўм" if cy else "so'm"
+        lines += [
+            student_line,
+            group_line,
+            f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>",
+            (f"💵 Умумий ойлик тўлов: <b>{_fmt_money(payload['due_amount'])} {cur}</b>" if cy
+             else f"💵 Umumiy oylik to‘lov: <b>{_fmt_money(payload['due_amount'])} {cur}</b>"),
+            (f"🔁 Аввал: <b>{_fmt_money(payload['old_paid'])} {cur}</b> → Янги: <b>{_fmt_money(payload['amount'])} {cur}</b>" if cy
+             else f"🔁 Avval: <b>{_fmt_money(payload['old_paid'])} {cur}</b> → Yangi: <b>{_fmt_money(payload['amount'])} {cur}</b>"),
+            (f"✅ Тўланган сумма: <b>{_fmt_money(payload['amount'])} {cur}</b>" if cy
+             else f"✅ To‘langan summa: <b>{_fmt_money(payload['amount'])} {cur}</b>"),
+            (f"❗️ Қолган қарз: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>" if cy
+             else f"❗️ Qolgan qarz: <b>{_fmt_money(payload['remaining_after'])} {cur}</b>"),
+        ]
+    elif action == "money_choice":
+        if payload.get("summary"):
+            lines.append(esc(str(payload["summary"])))
+        lines.append(money_input.prompt_text(int(payload["short"]), lang))
+        # The two buttons below the card are the answer (no separate confirm).
+        return "\n".join(lines)
     elif action in {"to_zaxira", "restore", "student_delete", "device_link"}:
         lines += [student_line, group_line]
         if action == "device_link" and payload.get("phone"):
@@ -2920,6 +3105,8 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "attendance": _BOTH,
     "payment": _BOTH,
     "payment_partial": _BOTH,
+    "payment_partial_edit": _BOTH,
+    "money_choice": _BOTH,
     "payment_revert": _BOTH,
     "topic": _BOTH,
     "to_zaxira": _BOTH,
@@ -2950,7 +3137,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
 }
 
 _STUDENT_ACTIONS = {
-    "payment", "payment_partial", "payment_revert", "to_zaxira", "student_edit", "device_link",
+    "payment", "payment_partial", "payment_partial_edit", "payment_revert", "to_zaxira", "student_edit", "device_link",
     "student_transfer", "student_delete",
 }
 
@@ -3016,6 +3203,35 @@ async def execute_draft(bot: Any, actor_id: int, actor_name: str, draft: dict[st
             logger.exception("Cache invalidation after AI draft failed")
 
 
+async def execute_money_choice(
+    bot: Any, actor_id: int, actor_name: str, draft: dict[str, Any], lang: str, add_zeros: bool
+) -> str:
+    """
+    "Oxiriga 000 qo'shilsinmi?" answer of an AI command: re-runs the original
+    tool with the chosen exact amount and executes the resulting draft at once.
+    """
+    payload = dict(draft.get("payload") or {})
+    short = int(payload.get("short") or 0)
+    amount = short * 1000 if add_zeros else short
+    role = await resolve_ai_role(actor_id)
+    if role not in STAFF_AI_ROLES:
+        return tr("no_permission", lang)
+    ctx = ToolContext(actor_id, role, lang, actor_name, bot)
+    args = dict(payload.get("args") or {})
+    args[str(payload.get("field") or "amount")] = amount
+    result = await dispatch_tool(ctx, str(payload.get("tool") or ""), args)
+    created = [d for d in ctx.drafts if d.get("action") != "money_choice"]
+    if not result.get("draft_created") or not created:
+        return tr("exec_failed", lang, reason=html.escape(str(result.get("error") or "failed")))
+    new_draft = created[-1]
+    status, stored = await database.claim_ai_draft(new_draft["draft_id"], actor_id, "confirmed")
+    if status != "ok" or stored is None:
+        return tr("exec_failed", lang, reason=status)
+    card = render_draft_card(str(stored["action"]), dict(stored["payload"]), lang)
+    outcome = await execute_draft(bot, actor_id, actor_name, stored, lang)
+    return f"{card}\n\n{outcome}"
+
+
 async def _execute_draft_inner(
     bot: Any, actor_id: int, actor_name: str, draft: dict[str, Any], lang: str
 ) -> str:
@@ -3073,6 +3289,42 @@ async def _execute_draft_inner(
             student=esc(str(payload["student_name"])),
             group=esc(group_name),
             cycle=esc(str(payload["cycle_title"])),
+        )
+
+    if action == "money_choice":
+        # Answered with the Ha / Yo'q buttons (execute_money_choice), never confirmed.
+        return tr("exec_failed", lang, reason="choose_amount")
+
+    if action == "payment_partial_edit":
+        from app.handlers.payments import execute_partial_payment_edit
+
+        result = await execute_partial_payment_edit(
+            bot,
+            actor_id,
+            actor_name,
+            group_name,
+            str(payload["student_id"]),
+            str(payload["cycle_title"]),
+            int(payload.get("amount") or 0),
+        )
+        if not result["ok"]:
+            return tr("exec_failed", lang, reason=esc(result["reason"]))
+        if result["full"]:
+            return tr(
+                "done_payment",
+                lang,
+                student=esc(str(payload["student_name"])),
+                group=esc(group_name),
+                cycle=esc(str(payload["cycle_title"])),
+            )
+        return tr(
+            "done_payment_partial_edit",
+            lang,
+            student=esc(str(payload["student_name"])),
+            group=esc(group_name),
+            cycle=esc(str(payload["cycle_title"])),
+            paid=_fmt_money(result["paid_amount"]),
+            remaining=_fmt_money(result["remaining_debt"]),
         )
 
     if action == "payment_partial":

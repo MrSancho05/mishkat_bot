@@ -15,6 +15,7 @@ from app.handlers.attendance import router as attendance_router
 from app.handlers.groups_info import router as groups_info_router
 from app.handlers.guest import router as guest_router
 from app.handlers.menus import router as menus_router
+from app.handlers.money import router as money_router
 from app.handlers.parent_join import router as parent_join_router
 from app.handlers.payments import router as payments_router
 from app.handlers.schedule import router as schedule_router
@@ -94,6 +95,8 @@ async def main() -> None:
     dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
 
     dp.include_router(start_router)
+    # "Oxiriga 000 qo'shilsinmi?" answers of every money input (payments, fees, AI).
+    dp.include_router(money_router)
     dp.include_router(menus_router)
     dp.include_router(parent_join_router)
     dp.include_router(guest_router)

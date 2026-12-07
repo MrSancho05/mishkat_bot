@@ -18,6 +18,9 @@ from aiogram.types import (
     Message,
 )
 
+from app.services import money_input
+from app.services.money_input import currency as _money_currency
+from app.services.money_input import format_amount as _money_format_amount
 from app import config
 from app.utils import (
     dual_role_header,
@@ -25,7 +28,6 @@ from app.utils import (
     format_clickable_phone,
     format_clickable_telegram,
     now_tashkent,
-    parse_money_amount,
 )
 from app.config import ADMIN_IDS, DB_PATH, TZ
 from app.database import (
@@ -34,8 +36,8 @@ from app.database import (
     AUDIT_PAYMENT_CONFIRMED,
     AUDIT_PAYMENT_PARTIAL,
     AUDIT_PAYMENT_REVERTED,
-    add_partial_payment,
     clear_partial_payment,
+    set_partial_payment,
     get_partial_payment,
     get_legacy_debts,
     log_audit_event,
@@ -95,24 +97,24 @@ DEBTORS_MENU_TEXTS = button_texts("menu_admin_debtors", "menu_teacher_debtors")
 
 LOCAL_TEXTS: dict[str, dict[str, str]] = {
     "latn": {
-        "fee_summary_line": "💰 Guruh oylik to‘lovi: <b>{fee} so‘m</b>",
-        "cycle_fee_line": "💰 To‘lov summasi: <b>{fee} so‘m</b>",
+        "fee_summary_line": "💰 Guruh oylik to‘lovi: <b>{fee} so'm</b>",
+        "cycle_fee_line": "💰 To‘lov summasi: <b>{fee} so'm</b>",
         "debt_summary_line": (
-            "⚠️ Jami qarzdorlik: <b>{months} oy × {fee} = {total} so‘m</b>\n"
+            "⚠️ Jami qarzdorlik: <b>{months} oy × {fee} = {total} so'm</b>\n"
             "🗓 Qarzdor sikllar: <i>{cycles}</i>"
         ),
-        "debtor_amount_part": "💰 <b>{months} oy × {fee} = {total} so‘m</b>",
+        "debtor_amount_part": "💰 <b>{months} oy × {fee} = {total} so'm</b>",
         "debtors_grand_total": (
             "\n━━━━━━━━━━━━━━\n"
             "👥 Jami qarzdorlar: <b>{count} ta</b>\n"
-            "💵 Umumiy qarz summasi: <b>{total} so‘m</b>"
+            "💵 Umumiy qarz summasi: <b>{total} so'm</b>"
         ),
         "btn_remind_debtors": "📢 Eslatma yuborish",
         "btn_debtors_compact": "🔼 Qisqacha",
         "debtors_card_header": (
             "💳 <b>QARZDOR TALABALAR RO‘YXATI</b>\n\n"
             "👥 Jami qarzdorlar: <b>{count} nafar</b>\n"
-            "💰 Umumiy qarz: <b>{total} so‘m</b>\n"
+            "💰 Umumiy qarz: <b>{total} so'm</b>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "debtors_card_header_cont": "💳 <b>QARZDOR TALABALAR</b> (davomi, {page}-sahifa)\n━━━━━━━━━━━━━━━━━━━━",
@@ -120,14 +122,14 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<b>{index}.</b> 👤 <b>{name}</b>\n"
             "📚 Guruh: {group}\n"
             "🗓 Oy: {period}\n"
-            "💵 Qarz: <b>{amount} so‘m</b>\n"
+            "💵 Qarz: <b>{amount} so'm</b>\n"
             "📞 Tel: {phone}"
         ),
         "debtor_phone_missing": "Kiritilmagan",
         "debtor_card_paid": (
-            "\n💵 Umumiy oylik to‘lov: <b>{gross} so‘m</b>"
-            "\n✅ To‘langan summa: <b>{paid} so‘m</b>"
-            "\n❗️ Qolgan qarz: <b>{remaining} so‘m</b>"
+            "\n💵 Umumiy oylik to‘lov: <b>{gross} so'm</b>"
+            "\n✅ To‘langan summa: <b>{paid} so'm</b>"
+            "\n❗️ Qolgan qarz: <b>{remaining} so'm</b>"
         ),
         "debtor_card_father": "\n👨 Otasi: {person}",
         "debtor_card_mother": "\n👩 Onasi: {person}",
@@ -160,7 +162,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "👤 Talaba: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Qarzdor oylar: <b>{cycles}</b>\n"
-            "💰 Qarzdorlik summasi: <b>{months} oy × {fee} = {total} so‘m</b>\n\n"
+            "💰 Qarzdorlik summasi: <b>{months} oy × {fee} = {total} so'm</b>\n\n"
             "💳 Karta: <code>{card_number}</code>\n"
             "👤 Karta egasi: <b>{card_owner}</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
@@ -168,7 +170,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "reminder_parent_same_group": (
             "🔔 <b>To‘lov eslatmasi</b>\n\n"
-            "📚 Guruh: <b>{group}</b> (Oylik to‘lov: <b>{fee} so‘m</b>)\n\n"
+            "📚 Guruh: <b>{group}</b> (Oylik to‘lov: <b>{fee} so'm</b>)\n\n"
             "👨‍👩‍👧‍👦 <b>Farzandlaringiz ({child_count} nafar):</b>\n{children_lines}\n\n"
             "{amount_lines}\n\n"
             "💳 Karta: <code>{card_number}</code>\n"
@@ -388,7 +390,7 @@ def _parse_group_fee(group: Optional[dict[str, Any]]) -> int:
 
 
 def _format_uzs(amount: int) -> str:
-    return f"{amount:,}".replace(",", " ")
+    return _money_format_amount(amount)
 
 
 def _count_debt_months(debt_raw: str) -> int:
@@ -941,7 +943,7 @@ def _build_parent_payment_context_lines(
         amount_label = "Tasdiqlangan summa" if is_confirm else "Yangilangan summa"
         lines = [
             f"👦 <b>Farzandingiz {html.escape(stu_name)}</b> ({html.escape(group_name)})",
-            f"💰 {amount_label}: <b>{shown_amount_fmt} so‘m</b>",
+            f"💰 {amount_label}: <b>{shown_amount_fmt} so'm</b>",
         ]
 
     debt_months = _count_debt_months(str(target_student.get("Qarzdor_Oylar") or "").strip())
@@ -974,17 +976,17 @@ def _build_parent_payment_context_lines(
     else:
         if total_months <= 0:
             lines.append(
-                f"✅ <b>{html.escape(stu_name)}</b> bo‘yicha qolgan qarzdorlik: <b>0 so‘m</b>"
+                f"✅ <b>{html.escape(stu_name)}</b> bo‘yicha qolgan qarzdorlik: <b>0 so'm</b>"
             )
         else:
             lines.append(
                 f"⚠️ <b>{html.escape(stu_name)}</b> bo‘yicha qolgan qarzdorlik: "
-                f"<b>{total_months} oy — {_format_uzs(total_sum)} so‘m</b>"
+                f"<b>{total_months} oy — {_format_uzs(total_sum)} so'm</b>"
             )
             if legacy_sum:
                 lines.append(
-                    f"   (joriy: {debt_months} oy × {fee_fmt} = {_format_uzs(rem_sum)} so‘m; "
-                    f"avvalgi qarz: {legacy_months} oy — {_format_uzs(legacy_sum)} so‘m)"
+                    f"   (joriy: {debt_months} oy × {fee_fmt} = {_format_uzs(rem_sum)} so'm; "
+                    f"avvalgi qarz: {legacy_months} oy — {_format_uzs(legacy_sum)} so'm)"
                 )
     return "\n".join(lines)
 
@@ -1437,6 +1439,7 @@ async def cb_payment_select_cycle(callback: CallbackQuery, state: FSMContext) ->
             include_confirm=True,
             back_cb="pay_back:cycle",
             is_paid=bool(cycle["is_paid"]),
+            has_partial=bool(cycle.get("partial_paid")),
         ),
         parse_mode="HTML",
     )
@@ -1500,6 +1503,7 @@ async def cb_payment_toggle_detail(callback: CallbackQuery, state: FSMContext) -
             include_confirm=True,
             back_cb="pay_back:cycle",
             is_paid=bool(cycle["is_paid"]),
+            has_partial=bool(cycle.get("partial_paid")),
         ),
         parse_mode="HTML",
     )
@@ -1763,6 +1767,77 @@ async def _notify_partial_payment(
             logger.exception("Partial payment notice failed for chat_id=%s", cid)
 
 
+async def _partial_context(
+    actor_id: int, group_name: str, student_id: str, cycle_title: str
+) -> tuple[Optional[dict[str, Any]], str]:
+    """Shared checks of partial payment create / edit -> (context, error reason)."""
+    if not await _can_manage_group(actor_id, group_name):
+        return None, "no_permission"
+    cycles = await asyncio.to_thread(_fetch_full_cycle_history_sync, group_name, student_id)
+    cycle = next(
+        (c for c in cycles if str(c.get("cycle_title") or "").strip() == cycle_title.strip()),
+        None,
+    )
+    if cycle is None:
+        return None, "cycle_not_found"
+    if cycle.get("is_paid"):
+        return None, "already_paid"
+    sheets = get_sheets_manager()
+    student = await sheets.a_get_student_by_id(student_id)
+    if not student:
+        return None, "student_not_found"
+    group = await sheets.a_get_group(group_name) or {}
+    due = _cycle_due_amount(cycle, _parse_group_fee(group) or None)
+    existing = await get_partial_payment(student_id, cycle_title)
+    already = int(existing["paid_amount"]) if existing else 0
+    return {
+        "sheets": sheets,
+        "cycle": cycle,
+        "student": student,
+        "due": due,
+        "already": already,
+    }, ""
+
+
+async def _store_partial_atomic(
+    sheets: Any,
+    student_id: str,
+    group_name: str,
+    cycle_title: str,
+    new_paid: int,
+    due: int,
+    previous_paid: int,
+) -> Optional[dict[str, Any]]:
+    """
+    Google Sheets To'lov cell first, then SQLite (partial_payments). If the
+    SQLite write fails the Sheets cell is put back, so both stores always
+    agree. Returns the saved {"paid_amount", "due_amount", "remaining_debt"}
+    or None when nothing was changed.
+    """
+    remaining = max(0, int(due) - int(new_paid))
+    ok = await sheets.a_record_partial_payment(
+        student_id, group_name, cycle_title, int(new_paid), remaining
+    )
+    if not ok:
+        logger.warning("Partial payment: To'lov cell not found for %s %s", student_id, cycle_title)
+        return None
+    try:
+        return await set_partial_payment(student_id, group_name, cycle_title, int(new_paid), int(due))
+    except Exception:
+        logger.exception("Partial payment SQLite write failed; restoring the Sheets cell")
+        try:
+            await sheets.a_record_partial_payment(
+                student_id,
+                group_name,
+                cycle_title,
+                int(previous_paid),
+                max(0, int(due) - int(previous_paid)),
+            )
+        except Exception:
+            logger.exception("Could not restore the To'lov cell of %s %s", student_id, cycle_title)
+        return None
+
+
 async def execute_partial_payment(
     bot: Any,
     actor_id: int,
@@ -1774,9 +1849,10 @@ async def execute_partial_payment(
 ) -> dict[str, Any]:
     """
     Records a payment of `amount` UZS for one unpaid cycle (buttons + AI).
-    amount < remaining  -> partial: paid_amount / remaining_debt saved in SQLite
-                           (partial_payments) and in the cycle's To'lov cell in
-                           Google Sheets; AUDIT_PAYMENT_PARTIAL logged.
+    amount < remaining  -> partial: the new cumulative paid_amount and
+                           remaining_debt are written to the cycle's To'lov
+                           cell in Google Sheets and to SQLite (atomically);
+                           AUDIT_PAYMENT_PARTIAL logged.
     amount >= remaining -> the cycle is closed with the normal full
                            confirmation flow (green row, debt removed).
     Returns {"ok", "reason", "full", "due", "paid_amount", "remaining_debt", "amount"}.
@@ -1789,29 +1865,11 @@ async def execute_partial_payment(
     if amount <= 0:
         result["reason"] = "invalid_amount"
         return result
-    if not await _can_manage_group(actor_id, group_name):
-        result["reason"] = "no_permission"
+    ctx, reason = await _partial_context(actor_id, group_name, student_id, cycle_title)
+    if ctx is None:
+        result["reason"] = reason
         return result
-    cycles = await asyncio.to_thread(_fetch_full_cycle_history_sync, group_name, student_id)
-    cycle = next(
-        (c for c in cycles if str(c.get("cycle_title") or "").strip() == cycle_title.strip()),
-        None,
-    )
-    if cycle is None:
-        result["reason"] = "cycle_not_found"
-        return result
-    if cycle.get("is_paid"):
-        result["reason"] = "already_paid"
-        return result
-    sheets = get_sheets_manager()
-    student = await sheets.a_get_student_by_id(student_id)
-    if not student:
-        result["reason"] = "student_not_found"
-        return result
-    group = await sheets.a_get_group(group_name) or {}
-    due = _cycle_due_amount(cycle, _parse_group_fee(group) or None)
-    existing = await get_partial_payment(student_id, cycle_title)
-    already = int(existing["paid_amount"]) if existing else 0
+    due, already = ctx["due"], ctx["already"]
     remaining_before = max(0, due - already)
     result["due"] = due
 
@@ -1829,16 +1887,13 @@ async def execute_partial_payment(
         )
         return result
 
-    saved = await add_partial_payment(student_id, group_name, cycle_title, amount, due)
-    ok = await sheets.a_record_partial_payment(
-        student_id, group_name, cycle_title, saved["paid_amount"], saved["remaining_debt"]
+    saved = await _store_partial_atomic(
+        ctx["sheets"], student_id, group_name, cycle_title, already + amount, due, already
     )
-    if not ok:
-        logger.warning(
-            "Partial payment saved in SQLite but the To'lov cell was not found: %s %s",
-            student_id,
-            cycle_title,
-        )
+    if saved is None:
+        result["reason"] = "save_failed"
+        return result
+    student = ctx["student"]
     student_name = str(student.get("F.I.O.") or student_id).strip()
     await log_audit_event(
         actor_id=actor_id,
@@ -1855,7 +1910,7 @@ async def execute_partial_payment(
         bot,
         student,
         group_name,
-        _format_cycle_display_title(cycle, "latn"),
+        _format_cycle_display_title(ctx["cycle"], "latn"),
         due,
         saved["paid_amount"],
         saved["remaining_debt"],
@@ -1870,31 +1925,126 @@ async def execute_partial_payment(
     return result
 
 
-@router.callback_query(PaymentStates.confirming, F.data.startswith("pay_partial:"))
-async def cb_payment_partial_start(callback: CallbackQuery, state: FSMContext) -> None:
-    if not callback.from_user or not callback.message:
-        return
-    user_id = callback.from_user.id
-    lang = await get_user_lang(user_id)
+async def execute_partial_payment_edit(
+    bot: Any,
+    actor_id: int,
+    actor_name: str,
+    group_name: str,
+    student_id: str,
+    cycle_title: str,
+    new_paid: int,
+) -> dict[str, Any]:
+    """
+    "✏️ Qisman to'lovni o'zgartirish" (buttons + AI): OVERWRITES paid_amount
+    with the corrected value; remaining_debt = monthly fee - new paid amount.
+    remaining_debt <= 0 -> the cycle is closed as fully paid (normal flow).
+    Returns {"ok", "reason", "full", "due", "old_paid", "paid_amount", "remaining_debt"}.
+    """
+    result: dict[str, Any] = {
+        "ok": False, "reason": "", "full": False, "due": 0, "old_paid": 0,
+        "paid_amount": 0, "remaining_debt": 0,
+    }
+    new_paid = int(new_paid or 0)
+    if new_paid <= 0:
+        result["reason"] = "invalid_amount"
+        return result
+    ctx, reason = await _partial_context(actor_id, group_name, student_id, cycle_title)
+    if ctx is None:
+        result["reason"] = reason
+        return result
+    due, old_paid = ctx["due"], ctx["already"]
+    result.update(due=due, old_paid=old_paid)
+    if old_paid <= 0:
+        result["reason"] = "no_partial_payment"
+        return result
+
+    if new_paid >= due:
+        full = await execute_payment_confirmation(
+            bot, actor_id, actor_name, group_name, student_id, cycle_title
+        )
+        result.update(
+            ok=bool(full.get("ok")),
+            reason=str(full.get("reason") or ""),
+            full=True,
+            paid_amount=due if full.get("ok") else old_paid,
+            remaining_debt=0 if full.get("ok") else max(0, due - old_paid),
+        )
+        return result
+
+    saved = await _store_partial_atomic(
+        ctx["sheets"], student_id, group_name, cycle_title, new_paid, due, old_paid
+    )
+    if saved is None:
+        result["reason"] = "save_failed"
+        return result
+    student = ctx["student"]
+    student_name = str(student.get("F.I.O.") or student_id).strip()
+    await log_audit_event(
+        actor_id=actor_id,
+        action=AUDIT_PAYMENT_PARTIAL,
+        target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
+        amount=new_paid - old_paid,
+        details=(
+            f"Qisman to'lov o'zgartirildi: {old_paid} -> {new_paid}; Talaba: {student_name}; "
+            f"Guruh: {group_name}; Sikl: {cycle_title}; Qolgan qarz: {saved['remaining_debt']}"
+        ),
+        actor_name=actor_name,
+    )
+    await _notify_partial_payment(
+        bot,
+        student,
+        group_name,
+        _format_cycle_display_title(ctx["cycle"], "latn"),
+        due,
+        saved["paid_amount"],
+        saved["remaining_debt"],
+        actor_id,
+    )
+    result.update(ok=True, paid_amount=saved["paid_amount"], remaining_debt=saved["remaining_debt"])
+    return result
+
+
+def _cancel_only_kb(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="pay_cancel")]]
+    )
+
+
+async def _partial_cycle_from_callback(
+    callback: CallbackQuery, state: FSMContext, lang: str
+) -> Optional[tuple[str, int, dict[str, Any], dict[str, Any]]]:
+    """pay_partial / pay_pedit:<student>:<idx> -> (student_id, idx, cycle, fsm data)."""
     try:
         _, student_id, cycle_idx_str = (callback.data or "").split(":", 2)
         cycle_idx = int(cycle_idx_str)
     except ValueError:
         await callback.answer(t("error_generic", lang), show_alert=True)
-        return
+        return None
     data = await state.get_data()
     cycles: list[dict[str, Any]] = data.get("cycles") or []
     group_name = str(data.get("group_name") or "")
     if not group_name or cycle_idx < 0 or cycle_idx >= len(cycles):
         await callback.answer(t("error_generic", lang), show_alert=True)
-        return
-    if not await _can_manage_group(user_id, group_name):
+        return None
+    if not await _can_manage_group(callback.from_user.id, group_name):
         await callback.answer(t("link_group_no_permission", lang), show_alert=True)
-        return
+        return None
     cycle = cycles[cycle_idx]
     if cycle.get("is_paid"):
         await callback.answer(t("error_generic", lang), show_alert=True)
+        return None
+    return student_id, cycle_idx, cycle, data
+
+
+@router.callback_query(PaymentStates.confirming, F.data.startswith("pay_partial:"))
+async def cb_payment_partial_start(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
         return
+    lang = await get_user_lang(callback.from_user.id)
+    picked = await _partial_cycle_from_callback(callback, state, lang)
+    if picked is None:
+        return
+    student_id, cycle_idx, cycle, data = picked
     due = _cycle_due_amount(cycle, data.get("monthly_fee"))
     existing = await get_partial_payment(student_id, cycle["cycle_title"])
     paid = int(existing["paid_amount"]) if existing else 0
@@ -1910,24 +2060,55 @@ async def cb_payment_partial_start(callback: CallbackQuery, state: FSMContext) -
             paid=_format_uzs(paid),
             remaining=_format_uzs(max(0, due - paid)),
         ),
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="pay_cancel")]]
-        ),
+        reply_markup=_cancel_only_kb(lang),
         parse_mode="HTML",
     )
     await callback.answer()
 
 
-@router.message(PaymentStates.entering_partial_amount, F.text)
-async def msg_payment_partial_amount(message: Message, state: FSMContext) -> None:
-    if not message.from_user:
+@router.callback_query(PaymentStates.confirming, F.data.startswith("pay_pedit:"))
+async def cb_payment_partial_edit_start(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
         return
-    user_id = message.from_user.id
-    lang = await get_user_lang(user_id)
-    amount = parse_money_amount(message.text)
-    if not amount:
-        await message.answer(t("payment_partial_invalid", lang), parse_mode="HTML")
+    lang = await get_user_lang(callback.from_user.id)
+    picked = await _partial_cycle_from_callback(callback, state, lang)
+    if picked is None:
         return
+    student_id, cycle_idx, cycle, data = picked
+    existing = await get_partial_payment(student_id, cycle["cycle_title"])
+    if not existing or int(existing["paid_amount"]) <= 0:
+        await callback.answer(t("payment_partial_edit_none", lang), show_alert=True)
+        return
+    due = _cycle_due_amount(cycle, data.get("monthly_fee"))
+    paid = int(existing["paid_amount"])
+    await state.set_state(PaymentStates.entering_partial_edit_amount)
+    await state.update_data(partial_student_id=student_id, partial_cycle_idx=cycle_idx)
+    await callback.message.answer(
+        t(
+            "payment_partial_edit_ask",
+            lang,
+            student_name=html.escape(str(data.get("student_name") or "")),
+            cycle_title=html.escape(_format_cycle_display_title(cycle, lang)),
+            due=_format_uzs(due),
+            paid=_format_uzs(paid),
+            remaining=_format_uzs(max(0, due - paid)),
+        ),
+        reply_markup=_cancel_only_kb(lang),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+async def _apply_partial_amount(
+    target: Message,
+    state: FSMContext,
+    user_id: int,
+    actor_name: str,
+    lang: str,
+    amount: int,
+    edit: bool = False,
+) -> None:
+    """Finishes "💳 Qisman to'lov" (edit=False) or "✏️ ... o'zgartirish" (edit=True)."""
     data = await state.get_data()
     cycles: list[dict[str, Any]] = data.get("cycles") or []
     cycle_idx = int(data.get("partial_cycle_idx") or 0)
@@ -1935,13 +2116,14 @@ async def msg_payment_partial_amount(message: Message, state: FSMContext) -> Non
     group_name = str(data.get("group_name") or "")
     if not cycles or cycle_idx >= len(cycles) or not student_id or not group_name:
         await state.clear()
-        await message.answer(t("error_generic", lang))
+        await target.answer(t("error_generic", lang))
         return
     cycle = cycles[cycle_idx]
-    res = await execute_partial_payment(
-        message.bot,
+    runner = execute_partial_payment_edit if edit else execute_partial_payment
+    res = await runner(
+        target.bot,
         user_id,
-        message.from_user.full_name or "",
+        actor_name,
         group_name,
         student_id,
         str(cycle["cycle_title"]),
@@ -1949,13 +2131,13 @@ async def msg_payment_partial_amount(message: Message, state: FSMContext) -> Non
     )
     if not res["ok"]:
         await state.set_state(PaymentStates.confirming)
-        await message.answer(t("error_generic", lang))
+        await target.answer(t("error_generic", lang))
         return
     display_title = _format_cycle_display_title(cycle, lang)
     student_name = str(data.get("student_name") or "")
     if res["full"]:
         cycle["is_paid"] = True
-        cycles[cycle_idx] = cycle
+        cycle.pop("partial_paid", None)
         text = t(
             "payment_partial_closed",
             lang,
@@ -1964,9 +2146,9 @@ async def msg_payment_partial_amount(message: Message, state: FSMContext) -> Non
             paid=_format_uzs(res["paid_amount"]),
         )
     else:
-        text = t(
-            "payment_partial_saved",
-            lang,
+        cycle["partial_paid"] = int(res["paid_amount"])
+        cycle["partial_remaining"] = int(res["remaining_debt"])
+        common = dict(
             student_name=html.escape(student_name),
             group=html.escape(group_name),
             cycle_title=html.escape(display_title),
@@ -1974,9 +2156,14 @@ async def msg_payment_partial_amount(message: Message, state: FSMContext) -> Non
             paid=_format_uzs(res["paid_amount"]),
             remaining=_format_uzs(res["remaining_debt"]),
         )
+        if edit:
+            text = t("payment_partial_edited", lang, old_paid=_format_uzs(res["old_paid"]), **common)
+        else:
+            text = t("payment_partial_saved", lang, **common)
+    cycles[cycle_idx] = cycle
     await state.set_state(PaymentStates.confirming)
     await state.update_data(cycles=cycles)
-    await message.answer(
+    await target.answer(
         text,
         reply_markup=payment_confirm_kb(
             student_id,
@@ -1986,8 +2173,64 @@ async def msg_payment_partial_amount(message: Message, state: FSMContext) -> Non
             include_confirm=True,
             back_cb="pay_back:cycle",
             is_paid=bool(cycle.get("is_paid")),
+            has_partial=bool(cycle.get("partial_paid")),
         ),
         parse_mode="HTML",
+    )
+
+
+async def _payment_amount_message(message: Message, state: FSMContext, edit: bool) -> None:
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    lang = await get_user_lang(user_id)
+    actor_name = message.from_user.full_name or ""
+    current = await state.get_state()
+
+    async def _apply(amount: int) -> None:
+        await _apply_partial_amount(message, state, user_id, actor_name, lang, amount, edit=edit)
+
+    outcome = await money_input.handle_amount_input(
+        message,
+        user_id,
+        lang,
+        message.text,
+        "pay_partial_edit" if edit else "pay_partial",
+        _apply,
+        context={"actor_name": actor_name},
+        state=current,
+    )
+    if outcome == "invalid":
+        await message.answer(t("payment_partial_invalid", lang), parse_mode="HTML")
+
+
+@router.message(PaymentStates.entering_partial_amount, F.text)
+async def msg_payment_partial_amount(message: Message, state: FSMContext) -> None:
+    await _payment_amount_message(message, state, edit=False)
+
+
+@router.message(PaymentStates.entering_partial_edit_amount, F.text)
+async def msg_payment_partial_edit_amount(message: Message, state: FSMContext) -> None:
+    await _payment_amount_message(message, state, edit=True)
+
+
+@money_input.register_money_resolver("pay_partial")
+async def _resolve_pay_partial(target, state, user, lang, amount, context) -> None:
+    await _apply_partial_amount(
+        target, state, user.id, str(context.get("actor_name") or user.full_name or ""), lang, amount
+    )
+
+
+@money_input.register_money_resolver("pay_partial_edit")
+async def _resolve_pay_partial_edit(target, state, user, lang, amount, context) -> None:
+    await _apply_partial_amount(
+        target,
+        state,
+        user.id,
+        str(context.get("actor_name") or user.full_name or ""),
+        lang,
+        amount,
+        edit=True,
     )
 
 
@@ -2771,7 +3014,7 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
             amount_part = (
                 f"💰 <b>{months} ой — {_format_uzs(total_debt)} сўм</b>"
                 if lang == "cyrl"
-                else f"💰 <b>{months} oy — {_format_uzs(total_debt)} so‘m</b>"
+                else f"💰 <b>{months} oy — {_format_uzs(total_debt)} so'm</b>"
             )
         else:
             amount_part = _lt(
@@ -3014,7 +3257,7 @@ def _format_parent_debt_reminder_text(
             f"{idx}. <b>{html.escape(it['student_name'])}</b> — "
             f"<i>{html.escape(it['debts_raw'])}</i> "
             f"({it['months']} {'ой' if target_lang == 'cyrl' else 'oy'} = "
-            f"<b>{_format_uzs(it['total'])} {'сўм' if target_lang == 'cyrl' else 'so‘m'}</b>)"
+            f"<b>{_format_uzs(it['total'])} {_money_currency(target_lang)}</b>)"
             for idx, it in enumerate(items, start=1)
         )
         return _lt(
@@ -3040,7 +3283,7 @@ def _format_parent_debt_reminder_text(
             f"   • <b>{html.escape(it['student_name'])}</b> — "
             f"<i>{html.escape(it['debts_raw'])}</i> "
             f"({it['months']} {'ой' if target_lang == 'cyrl' else 'oy'} = "
-            f"<b>{_format_uzs(it['total'])} {'сўм' if target_lang == 'cyrl' else 'so‘m'}</b>)"
+            f"<b>{_format_uzs(it['total'])} {_money_currency(target_lang)}</b>)"
             for it in items
         )
         if target_lang == "cyrl":
@@ -3053,9 +3296,9 @@ def _format_parent_debt_reminder_text(
         else:
             block = (
                 f"📚 <b>{html.escape(group_name)}</b> "
-                f"(Oylik to‘lov: <b>{_format_uzs(fee)} so‘m</b>)\n"
+                f"(Oylik to‘lov: <b>{_format_uzs(fee)} so'm</b>)\n"
                 f"{child_lines}\n"
-                f"   💰 Guruh jami: <b>{_format_uzs(group_sum)} so‘m</b>"
+                f"   💰 Guruh jami: <b>{_format_uzs(group_sum)} so'm</b>"
             )
         group_blocks.append(block)
 
@@ -3289,7 +3532,7 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
                 notified_students_lines.append(
                     f"• <b>{html.escape(x['student_name'])}</b> ({html.escape(x['group_name'])}) — "
                     f"<i>{html.escape(x['debts_raw'])}</i> | "
-                    f"<b>{_format_uzs(x['total'])} {'сўм' if lang == 'cyrl' else 'so‘m'}</b>\n"
+                    f"<b>{_format_uzs(x['total'])} {_money_currency(lang)}</b>\n"
                     f"  {stats_str}\n"
                     f"  📞 {tel_link} | 💬 {tg_link}"
                 )
@@ -3376,12 +3619,12 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
                     child_detail_lines.append(
                         f"  ↳ <b>{html.escape(it['student_name'])}</b> ({html.escape(it['group_name'])}) — "
                         f"<i>{html.escape(it['debts_raw'])}</i> | "
-                        f"<b>{_format_uzs(it['total'])} {'сўм' if lang == 'cyrl' else 'so‘m'}</b>\n"
+                        f"<b>{_format_uzs(it['total'])} {_money_currency(lang)}</b>\n"
                         f"     {stats_str}"
                     )
             notified_parents_lines.append(
                 f"• <b>{html.escape(p_name)}</b> "
-                f"(<b>{_format_uzs(grand_p)} {'сўм' if lang == 'cyrl' else 'so‘m'}</b>)\n"
+                f"(<b>{_format_uzs(grand_p)} {_money_currency(lang)}</b>)\n"
                 + "\n".join(child_detail_lines)
                 + f"\n  📞 {tel_link} | 💬 {tg_link}"
             )

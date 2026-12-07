@@ -161,6 +161,7 @@ class PaymentStates(StatesGroup):
     selecting_cycle = State()
     confirming = State()
     entering_partial_amount = State()
+    entering_partial_edit_amount = State()
 
 
 class ProfileEditStates(StatesGroup):
