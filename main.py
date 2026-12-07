@@ -27,9 +27,12 @@ from app.middlewares import (
     MainAdminRoleSwitchMenuMiddleware,
     CallbackDataShortenerRequestMiddleware,
     CallbackTokenResolverMiddleware,
+    InFlightLockMiddleware,
+    LoadingFeedbackMiddleware,
+    LoadingTouchTrackerRequestMiddleware,
     StateGuardMiddleware,
 )
-from app.scheduler import setup_scheduler
+from app.scheduler import setup_scheduler, startup_year_rollover_check
 from app.sheets import get_sheets_manager
 from app.utils import send_annual_archive_document, to_tashkent
 
@@ -67,17 +70,28 @@ async def main() -> None:
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
     bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
     bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
+    # Notes when a slow-button handler edited its own "⏳ Yuklanmoqda..." message.
+    bot.session.middleware(LoadingTouchTrackerRequestMiddleware())
     # Innermost: logging, flood retries, HTML fallback, long-text split.
     bot.session.middleware(OutboundMessageSafetyRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
 
     state_guard = StateGuardMiddleware()
+    in_flight = InFlightLockMiddleware()
+    # Anti-double-click layer 1: an identical message sent again while the
+    # first one is still being processed is ignored (all roles).
+    dp.message.outer_middleware(in_flight)
     dp.message.outer_middleware(state_guard)
     # Token resolver must run BEFORE the state guard so it sees real payloads.
     # Buttons never spin: answered within 0.3 s even while Sheets is busy.
     dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
     dp.callback_query.outer_middleware(CallbackTokenResolverMiddleware())
+    # Layer 1: one running button action per user, extra taps -> "⏳".
+    dp.callback_query.outer_middleware(in_flight)
     dp.callback_query.outer_middleware(state_guard)
+    # Layer 2: slow buttons answer "⏳ Ma'lumotlar yuklanmoqda..." at once and
+    # swap their keyboard for "⏳ Yuklanmoqda..." (restored if left untouched).
+    dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
 
     dp.include_router(start_router)
     dp.include_router(menus_router)
@@ -107,6 +121,9 @@ async def main() -> None:
     scheduler = setup_scheduler(bot)
     scheduler.start()
     logger.info("Bot and APScheduler started.")
+    # Idempotent Jan 1 safety net: finishes a missed / half-done year rollover
+    # in the background (no confirmation; the admin button is only a backup).
+    rollover_check = asyncio.create_task(startup_year_rollover_check(bot))
 
     try:
         await dp.start_polling(
@@ -116,6 +133,8 @@ async def main() -> None:
     finally:
         logger.info("Shutting down scheduler and bot session...")
         scheduler.shutdown(wait=False)
+        if not rollover_check.done():
+            rollover_check.cancel()
         await bot.session.close()
 
 

@@ -2,6 +2,7 @@ import hashlib
 import logging
 import re
 from collections import OrderedDict
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Optional
 
 from aiogram import BaseMiddleware
@@ -444,12 +445,251 @@ class CallbackAnswerGuardRequestMiddleware(BaseRequestMiddleware):
         text = (method.text or "").strip()
         entry = _CALLBACK_REGISTRY.get(query_id)
         chat_id = entry[1] if entry else None
-        if text and text not in {"⏳", "✅"} and chat_id:
+        if text and text not in _SILENT_LATE_ANSWER_TEXTS and chat_id:
             try:
                 await bot.send_message(chat_id, text, parse_mode=None)
             except Exception:
                 _mw_logger.debug("could not deliver late callback text", exc_info=True)
         return True
+
+
+# ----------------------------------------------------------------------
+# Anti-double-click (3 layers, every role)
+#   1. InFlightLockMiddleware: per-user in-flight lock — while one button
+#      action of a user is running, further taps are answered with
+#      "⏳ Ma'lumotlar yuklanmoqda..." and dropped; an identical text/voice
+#      message sent again while the first is still processed is dropped.
+#   2. LoadingFeedbackMiddleware: slow buttons (Sheets reads/writes, payments,
+#      attendance save, AI confirm...) are answered INSTANTLY with
+#      "⏳ Ma'lumotlar yuklanmoqda..." and their inline keyboard is swapped
+#      for a single "⏳ Yuklanmoqda..." button, so it cannot be spam-clicked.
+#   3. LoadingTouchTrackerRequestMiddleware: if the handler never edited or
+#      deleted that message (e.g. it only showed an alert), the original
+#      keyboard is restored afterwards — nobody is left with a dead button.
+# ----------------------------------------------------------------------
+
+LOADING_ANSWER_TEXT = "⏳ Ma'lumotlar yuklanmoqda..."
+LOADING_BUTTON_TEXT = "⏳ Yuklanmoqda..."
+LOADING_NOOP_CALLBACK = "loading:noop"
+# Late (second) answers with these texts are dropped silently instead of
+# being re-sent as a chat message by CallbackAnswerGuardRequestMiddleware.
+_SILENT_LATE_ANSWER_TEXTS = {"⏳", "✅", LOADING_ANSWER_TEXT, LOADING_BUTTON_TEXT}
+IN_FLIGHT_STALE_SECONDS = 120.0
+
+# Buttons whose handler reads/writes Google Sheets or does other slow work.
+SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
+    "ai_mk_confirm:",
+    "att_grp:",
+    "att_date:",
+    "att_sess:",
+    "att_now:",
+    "att_finish",
+    "att_extra:",
+    "att_cancel_today:",
+    "pay_grp:",
+    "pay_stu:",
+    "pay_cyc:",
+    "pay_confirm:",
+    "pay_partial:",
+    "pay_revert:",
+    "pay_pending_cancel:",
+    "ann:send",
+    "debt_remind_all",
+    "debt_view:",
+    "groups_info:view:",
+    "groups_info:mode:",
+    "grp_add:confirm",
+    "grp_del_ok:",
+    "grp_edit:sched_confirm",
+    "full_grp:confirm_all",
+    "stu_del_confirm:",
+    "stu_mng_grp:",
+    "res_grp:",
+    "res_restore:",
+    "transfer_keep:",
+    "topic_save:",
+    "topic_bc:",
+    "publish_topics:",
+    "legacy:save",
+    "legacy:paid:",
+    "legacy:del:",
+    "tch_mgr:list",
+    "tch_mgr:del_ok:",
+    "adm_mgr:del_ok:",
+    "join_approve:",
+    "pjoin_ok:",
+    "approve_role_change:",
+    "yr_roll:go:",
+)
+
+
+def is_slow_callback(data: Optional[str]) -> bool:
+    return bool(data) and str(data).startswith(SLOW_CALLBACK_PREFIXES)
+
+
+def loading_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=LOADING_BUTTON_TEXT, callback_data=LOADING_NOOP_CALLBACK)]
+        ]
+    )
+
+
+# user_id -> monotonic start of the running button action
+_IN_FLIGHT_CALLBACKS: dict[int, float] = {}
+# (user_id, message content key) -> monotonic start
+_IN_FLIGHT_MESSAGES: dict[tuple[int, str], float] = {}
+
+
+def _message_key(message: Message) -> Optional[str]:
+    if message.voice is not None:
+        return f"voice:{message.voice.file_unique_id}"
+    if message.text:
+        return f"text:{message.text.strip()}"
+    return None
+
+
+def try_acquire_callback_lock(user_id: int) -> bool:
+    import time as _t
+
+    now = _t.monotonic()
+    started = _IN_FLIGHT_CALLBACKS.get(user_id)
+    if started is not None and now - started < IN_FLIGHT_STALE_SECONDS:
+        return False
+    _IN_FLIGHT_CALLBACKS[user_id] = now
+    return True
+
+
+def release_callback_lock(user_id: int) -> None:
+    _IN_FLIGHT_CALLBACKS.pop(user_id, None)
+
+
+def try_acquire_message_lock(user_id: int, key: str) -> bool:
+    import time as _t
+
+    now = _t.monotonic()
+    started = _IN_FLIGHT_MESSAGES.get((user_id, key))
+    if started is not None and now - started < IN_FLIGHT_STALE_SECONDS:
+        return False
+    _IN_FLIGHT_MESSAGES[(user_id, key)] = now
+    return True
+
+
+def release_message_lock(user_id: int, key: str) -> None:
+    _IN_FLIGHT_MESSAGES.pop((user_id, key), None)
+
+
+class InFlightLockMiddleware(BaseMiddleware):
+    """Layer 1: one running action per user; duplicates are ignored."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if isinstance(event, CallbackQuery) and event.from_user:
+            user_id = event.from_user.id
+            if event.data == LOADING_NOOP_CALLBACK:
+                try:
+                    await event.answer(LOADING_ANSWER_TEXT)
+                except Exception:
+                    _mw_logger.debug("loading noop answer failed", exc_info=True)
+                return None
+            if not try_acquire_callback_lock(user_id):
+                _mw_logger.info("[IN_FLIGHT] duplicate tap ignored user=%s data=%r", user_id, event.data)
+                try:
+                    await event.answer(LOADING_ANSWER_TEXT)
+                except Exception:
+                    _mw_logger.debug("in-flight answer failed", exc_info=True)
+                return None
+            try:
+                return await handler(event, data)
+            finally:
+                release_callback_lock(user_id)
+        if isinstance(event, Message) and event.from_user:
+            key = _message_key(event)
+            if key is None:
+                return await handler(event, data)
+            user_id = event.from_user.id
+            if not try_acquire_message_lock(user_id, key):
+                _mw_logger.info("[IN_FLIGHT] duplicate message ignored user=%s", user_id)
+                return None
+            try:
+                return await handler(event, data)
+            finally:
+                release_message_lock(user_id, key)
+        return await handler(event, data)
+
+
+_LOADING_TARGET: "ContextVar[Optional[dict[str, Any]]]" = ContextVar(
+    "mishkat_loading_target", default=None
+)
+_TOUCH_METHODS = (
+    "EditMessageText",
+    "EditMessageReplyMarkup",
+    "EditMessageCaption",
+    "EditMessageMedia",
+    "DeleteMessage",
+)
+
+
+class LoadingFeedbackMiddleware(BaseMiddleware):
+    """Layer 2: instant "⏳" answer + keyboard swap on slow buttons."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if not isinstance(event, CallbackQuery) or not is_slow_callback(event.data):
+            return await handler(event, data)
+        try:
+            await event.answer(LOADING_ANSWER_TEXT)
+        except Exception:
+            _mw_logger.debug("loading answer failed", exc_info=True)
+        message = event.message
+        original = getattr(message, "reply_markup", None) if message is not None else None
+        if message is None or not isinstance(message, Message) or original is None:
+            return await handler(event, data)
+        try:
+            await message.edit_reply_markup(reply_markup=loading_markup())
+        except Exception:
+            _mw_logger.debug("loading keyboard swap failed", exc_info=True)
+            return await handler(event, data)
+        target = {"chat_id": message.chat.id, "message_id": message.message_id, "touched": False}
+        token = _LOADING_TARGET.set(target)
+        try:
+            return await handler(event, data)
+        finally:
+            _LOADING_TARGET.reset(token)
+            if not target["touched"]:
+                try:
+                    await message.edit_reply_markup(reply_markup=original)
+                except Exception:
+                    _mw_logger.debug("could not restore original keyboard", exc_info=True)
+
+
+class LoadingTouchTrackerRequestMiddleware(BaseRequestMiddleware):
+    """Layer 3: notes when the handler edited/deleted the loading message."""
+
+    async def __call__(
+        self,
+        make_request: NextRequestMiddlewareType,
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        target = _LOADING_TARGET.get()
+        if target is not None and type(method).__name__ in _TOUCH_METHODS:
+            try:
+                same_chat = str(getattr(method, "chat_id", "")) == str(target["chat_id"])
+                same_msg = int(getattr(method, "message_id", 0) or 0) == int(target["message_id"])
+            except (TypeError, ValueError):
+                same_chat = same_msg = False
+            if same_chat and same_msg:
+                target["touched"] = True
+        return await make_request(bot, method)
 
 
 # ----------------------------------------------------------------------

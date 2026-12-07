@@ -4625,6 +4625,92 @@ class SheetsManager:
     # Year-end rollover ({Group}_{Y} -> {Group}_{Y+1}, hide previous year)
     # ------------------------------------------------------------------
 
+    def year_rollover_needed(self, year: Optional[int] = None) -> bool:
+        """
+        Cheap startup check (one tab-list read): True when the Jan 1 rollover
+        into `year` did not (fully) happen — a '*_{year-1}' tab is still
+        visible, or a group that had a '{Group}_{year-1}' tab has no
+        '{Group}_{year}' tab yet.
+        """
+        target_year = int(year or now_tashkent().year)
+        old_year = target_year - 1
+        with self._lock:
+            ss = self._get_spreadsheet()
+            tabs = list(self._execute_with_retry(ss.worksheets))
+            old_suffix = f"_{old_year}"
+            if any(
+                w.title.endswith(old_suffix) and not getattr(w, "isSheetHidden", False)
+                for w in tabs
+            ):
+                return True
+            for grp in self.get_all_groups():
+                name = str(grp.get("Guruh_Nomi") or "").strip()
+                if not name or name.casefold() == RESERVE_GROUP_NAME.casefold():
+                    continue
+                years = {match_group_sheet_title_loose(w.title, name) for w in tabs}
+                if old_year in years and target_year not in years:
+                    return True
+            return False
+
+    def _clone_annual_tab(self, ss: Any, source_ws: Any, new_title: str) -> bool:
+        """
+        New-year copy of an annual tab with formatting, column widths, header
+        and every formula intact: duplicateSheet, then blank only the plain
+        data cells below the header (formula cells are kept). The copy is
+        always visible. False = duplication unsupported/failed (caller falls
+        back to a header-only tab).
+        """
+        duplicate = getattr(ss, "duplicate_sheet", None)
+        if duplicate is None:
+            return False
+        try:
+            new_ws = self._execute_with_retry(
+                duplicate, source_ws.id, new_sheet_name=new_title
+            )
+        except Exception:
+            _sheets_logger.exception("duplicateSheet failed for %s", source_ws.title)
+            return False
+        try:
+            try:
+                grid = self._execute_with_retry(
+                    new_ws.get_all_values, value_render_option="FORMULA"
+                )
+            except TypeError:
+                grid = self._execute_with_retry(new_ws.get_all_values)
+            body = grid[1:]
+            width = max((len(r) for r in body), default=0)
+            if body and width:
+                cleaned = [
+                    [
+                        cell if isinstance(cell, str) and cell.startswith("=") else ""
+                        for cell in (list(row) + [""] * (width - len(row)))
+                    ]
+                    for row in body
+                ]
+                end_a1 = f"{_col_letter(width - 1)}{len(body) + 1}"
+                self._execute_with_retry(
+                    new_ws.update,
+                    f"A2:{end_a1}",
+                    cleaned,
+                    value_input_option="USER_ENTERED",
+                )
+            self._execute_with_retry(
+                ss.batch_update,
+                {
+                    "requests": [
+                        {
+                            "updateSheetProperties": {
+                                "properties": {"sheetId": new_ws.id, "hidden": False},
+                                "fields": "hidden",
+                            }
+                        }
+                    ]
+                },
+            )
+        except Exception:
+            _sheets_logger.exception("Clearing cloned annual tab %s failed", new_title)
+        return True
+
     def rollover_year(
         self, new_year: Optional[int] = None, hide_previous: bool = True
     ) -> dict[str, Any]:
@@ -4707,13 +4793,14 @@ class SheetsManager:
                 if new_title in existing_titles:
                     continue
                 try:
-                    header_row = self._execute_with_retry(ws.row_values, 1)
-                    self._get_or_create_worksheet(
-                        new_title,
-                        headers=[str(h) for h in header_row] or None,
-                        rows=int(getattr(ws, "row_count", 200) or 200),
-                        cols=max(int(getattr(ws, "col_count", 26) or 26), 1),
-                    )
+                    if not self._clone_annual_tab(ss, ws, new_title):
+                        header_row = self._execute_with_retry(ws.row_values, 1)
+                        self._get_or_create_worksheet(
+                            new_title,
+                            headers=[str(h) for h in header_row] or None,
+                            rows=int(getattr(ws, "row_count", 200) or 200),
+                            cols=max(int(getattr(ws, "col_count", 26) or 26), 1),
+                        )
                     self._created_titles.discard(new_title)
                     existing_titles.add(new_title)
                     result["annual_created"].append(new_title)

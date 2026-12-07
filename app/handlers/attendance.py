@@ -1575,8 +1575,12 @@ async def submit_attendance(
     session: Optional[int] = None,
     cycle_title_hint: str = "",
     on_saved: Optional[Callable[[str], Awaitable[Any]]] = None,
+    notify_admins: bool = True,
 ) -> dict[str, Any]:
     """
+    `notify_admins=False` (system auto-mark after the teacher escalation)
+    skips the admin report entirely.
+
     The complete "✅ Yakunlash" attendance flow, shared by the inline marking
     screen and the AI assistant: saves ✅/❌ into {Group}_{Year} (+1 lesson
     counter for a newly marked lesson / session), sends the official student
@@ -2040,7 +2044,7 @@ async def submit_attendance(
         }
         report_id = await _save_attendance_report(report_payload)
 
-        for admin_id in await _get_all_admin_ids():
+        for admin_id in (await _get_all_admin_ids() if notify_admins else []):
             admin_lang = await get_user_lang(admin_id)
             report_text = _format_admin_report_text(
                 report_payload, is_detailed=False, lang=admin_lang
@@ -2600,7 +2604,7 @@ async def cb_attendance_now_from_alert(
     callback: CallbackQuery, state: FSMContext
 ) -> None:
     """
-    '📋 Hoziroq yo‘qlama qilish' on the 2-hour missed-attendance alert:
+    '📋 Yo‘qlamani o‘tkazish' on the teacher attendance escalation DMs:
     att_now:<session>:<YYYY-MM-DD>:<group name> -> opens that exact lesson's
     marking screen (in a new message, the alert itself stays).
     """

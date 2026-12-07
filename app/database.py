@@ -254,18 +254,22 @@ async def init_db() -> None:
             );
             """
         )
-        # One-time "attendance not marked 2 hours after the lesson" admin alerts.
+        # Teacher attendance escalation (1.5h / 2.5h / 3h after the lesson END):
+        # one row per lesson + session + stage, so every stage runs only once.
         await db.execute(
             """
-            CREATE TABLE IF NOT EXISTS attendance_missing_alerts (
+            CREATE TABLE IF NOT EXISTS attendance_escalations (
                 group_name TEXT NOT NULL,
                 lesson_date TEXT NOT NULL,
                 session INTEGER NOT NULL DEFAULT 0,
+                stage INTEGER NOT NULL,
                 sent_at TEXT NOT NULL,
-                PRIMARY KEY (group_name, lesson_date, session)
+                PRIMARY KEY (group_name, lesson_date, session, stage)
             );
             """
         )
+        # Legacy admin-alert table (no longer written; admins get no delay alerts).
+        await db.execute("DROP TABLE IF EXISTS attendance_missing_alerts;")
         # Mishkat AI assistant: pending write drafts (✅ Tasdiqlash / ❌ Bekor
         # qilish). Nothing is changed in Sheets/SQLite until the creator confirms.
         # Idempotent notifications + parent invite requests (see their modules).
@@ -2581,44 +2585,52 @@ async def is_lesson_cancelled(
             return await cursor.fetchone() is not None
 
 
-async def claim_attendance_missing_alert(
-    group_name: str, lesson_date: str, session: int = 0
+async def claim_attendance_escalation(
+    group_name: str, lesson_date: str, session: int, stage: int
 ) -> bool:
-    """Atomically reserves the one-time 2-hour admin alert. True = send it now."""
+    """Atomically reserves one escalation stage of a lesson. True = run it now."""
     key = _lesson_key(group_name)
     if not key:
         return False
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
-            "INSERT OR IGNORE INTO attendance_missing_alerts "
-            "(group_name, lesson_date, session, sent_at) VALUES (?, ?, ?, ?);",
-            (key, str(lesson_date).strip(), int(session or 0), now_tashkent().isoformat()),
+            "INSERT OR IGNORE INTO attendance_escalations "
+            "(group_name, lesson_date, session, stage, sent_at) VALUES (?, ?, ?, ?, ?);",
+            (
+                key,
+                str(lesson_date).strip(),
+                int(session or 0),
+                int(stage),
+                now_tashkent().isoformat(),
+            ),
         )
         await db.commit()
         return cursor.rowcount > 0
 
 
-async def is_attendance_missing_alert_sent(
+async def get_attendance_escalation_stage(
     group_name: str, lesson_date: str, session: int = 0
-) -> bool:
+) -> int:
+    """Highest escalation stage already done for this lesson (0 = none)."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT 1 FROM attendance_missing_alerts WHERE group_name = ? "
-            "AND lesson_date = ? AND session = ? LIMIT 1;",
-            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0)),
-        ) as cursor:
-            return await cursor.fetchone() is not None
-
-
-async def release_attendance_missing_alert(
-    group_name: str, lesson_date: str, session: int = 0
-) -> None:
-    """Undo a claim when no admin could be reached (so a later run retries)."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "DELETE FROM attendance_missing_alerts WHERE group_name = ? "
+            "SELECT MAX(stage) FROM attendance_escalations WHERE group_name = ? "
             "AND lesson_date = ? AND session = ?;",
             (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0)),
+        ) as cursor:
+            row = await cursor.fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+async def release_attendance_escalation(
+    group_name: str, lesson_date: str, session: int, stage: int
+) -> None:
+    """Undo a claim when the stage could not be delivered (a later run retries)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM attendance_escalations WHERE group_name = ? "
+            "AND lesson_date = ? AND session = ? AND stage = ?;",
+            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0), int(stage)),
         )
         await db.commit()
 

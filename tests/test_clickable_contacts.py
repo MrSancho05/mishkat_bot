@@ -164,17 +164,13 @@ def test_attendance_admin_report_phones_are_links():
     assert _format_clickable_tg("@ali_v") == '<a href="https://t.me/ali_v">@ali_v</a>'
 
 
-def test_scheduler_teacher_alert_contact_clickable():
+def test_scheduler_escalation_teacher_chat_id_resolution():
     from app import scheduler
 
     class S:
         def get_teacher_by_id(self, _i):
-            return {"F.I.O.": "Aziza", "Telefon": "90 000 11 22", "TG_Username": ""}
+            return {"F.I.O.": "Aziza", "Chat_ID": "777"}
 
-        def get_teacher_by_chat_id(self, _c):
-            return None
-
-    name, contact = run(scheduler._resolve_group_teacher(
-        S(), {"Ustoz_ID": "T1", "Ustoz_Chat_ID": "900"}))
-    assert name == '<a href="tg://user?id=900">Aziza</a>'
-    assert 'tel:+998900001122' in contact and 'tg://user?id=900' in contact
+    assert run(scheduler._group_teacher_chat_id(S(), {"Ustoz_ID": "T1", "Ustoz_Chat_ID": "900"})) == 900
+    assert run(scheduler._group_teacher_chat_id(S(), {"Ustoz_ID": "T1", "Ustoz_Chat_ID": ""})) == 777
+    assert run(scheduler._group_teacher_chat_id(S(), {"Ustoz_ID": "", "Ustoz_Chat_ID": ""})) is None

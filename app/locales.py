@@ -837,29 +837,33 @@ TEXTS: dict[str, dict[str, str]] = {
             "👨‍🏫 Ustoz: {teacher_name}\n"
             "Hurmat bilan, Mishkat Nodavlat Ta'lim Muassasasi!"
         ),
-        # Admin alert: attendance not marked 2 hours after the lesson
+        # Teacher attendance escalation (counted from the lesson END)
         "attendance_alert_session_line": "\n🔁 Dars: <b>{n}-dars</b>",
-        "btn_attendance_now": "📋 Hoziroq yo‘qlama qilish",
+        "btn_attendance_now": "📋 Yo‘qlamani o‘tkazish",
         "attendance_no_teacher": "ustoz biriktirilmagan",
-        "attendance_missing_admin_alert": (
-            "⚠️ <b>Yo‘qlama qilinmadi!</b>\n\n"
-            "Dars boshlanganiga <b>2 soatdan</b> oshdi, lekin yo‘qlama hali "
-            "belgilanmagan.\n\n"
-            "📚 Guruh: <b>{guruh_nomi}</b>\n"
-            "👨‍🏫 Ustoz: <b>{ustoz_ismi}</b>\n"
-            "📞 Aloqa: {ustoz_aloqa}\n"
+        "att_escalation_stage1": (
+            "⚠️ <b>Bugungi yo‘qlama topshirilmadi</b>\n\n"
+            "Hurmatli ustoz, <b>{guruh_nomi}</b> guruhining bugungi darsi uchun "
+            "yo‘qlama hali kiritilmagan.\n\n"
             "📅 Sana: <b>{sana}</b>\n"
-            "⏰ Dars vaqti: <b>{dars_vaqti}</b>{session_line}"
+            "⏰ Dars vaqti: <b>{dars_vaqti}</b>{session_line}\n\n"
+            "Iltimos, quyidagi tugma orqali yo‘qlamani o‘tkazing."
         ),
-        "attendance_missing_admin_alert_agreed": (
-            "⚠️ <b>Yo‘qlama qilinmadi!</b>\n\n"
-            "Individual guruhning bugungi dars kuni (vaqt kelishilgan tartibda) "
-            "uchun soat 21:00 gacha yo‘qlama belgilanmadi.\n\n"
+        "att_escalation_stage2": (
+            "⏰ <b>Yo‘qlama hali ham kiritilmadi</b>\n\n"
             "📚 Guruh: <b>{guruh_nomi}</b>\n"
-            "👨‍🏫 Ustoz: <b>{ustoz_ismi}</b>\n"
-            "📞 Aloqa: {ustoz_aloqa}\n"
             "📅 Sana: <b>{sana}</b>\n"
-            "⏰ Dars vaqti: <b>{dars_vaqti}</b>{session_line}"
+            "⏰ Dars vaqti: <b>{dars_vaqti}</b>{session_line}\n\n"
+            "❗️ Agar 30 daqiqa ichida yo‘qlama qilmasangiz, barcha talabalar "
+            "tizim tomonidan «Keldi» deb belgilanadi."
+        ),
+        "att_escalation_auto_marked": (
+            "🤖 <b>Yo‘qlama avtomatik belgilandi</b>\n\n"
+            "📚 Guruh: <b>{guruh_nomi}</b>\n"
+            "📅 Sana: <b>{sana}</b>{session_line}\n\n"
+            "Yo‘qlama o‘z vaqtida kiritilmagani uchun barcha talabalar tizim "
+            "tomonidan «Keldi» deb belgilandi. Xato bo‘lsa, yo‘qlamani qayta "
+            "o‘tkazib to‘g‘rilashingiz mumkin."
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
@@ -2376,29 +2380,33 @@ TEXTS: dict[str, dict[str, str]] = {
             "👨‍🏫 Устоз: {teacher_name}\n"
             "Ҳурмат билан, Мишкат Нодавлат Таълим Муассасаси!"
         ),
-        # Admin alert: attendance not marked 2 hours after the lesson
+        # Teacher attendance escalation (counted from the lesson END)
         "attendance_alert_session_line": "\n🔁 Дарс: <b>{n}-дарс</b>",
-        "btn_attendance_now": "📋 Ҳозироқ йўқлама қилиш",
+        "btn_attendance_now": "📋 Йўқламани ўтказиш",
         "attendance_no_teacher": "устоз бириктирилмаган",
-        "attendance_missing_admin_alert": (
-            "⚠️ <b>Йўқлама қилинмади!</b>\n\n"
-            "Дарс бошланганига <b>2 соатдан</b> ошди, лекин йўқлама ҳали "
-            "белгиланмаган.\n\n"
-            "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
-            "👨‍🏫 Устоз: <b>{ustoz_ismi}</b>\n"
-            "📞 Алоқа: {ustoz_aloqa}\n"
+        "att_escalation_stage1": (
+            "⚠️ <b>Бугунги йўқлама топширилмади</b>\n\n"
+            "Ҳурматли устоз, <b>{guruh_nomi}</b> гуруҳининг бугунги дарси учун "
+            "йўқлама ҳали киритилмаган.\n\n"
             "📅 Сана: <b>{sana}</b>\n"
-            "⏰ Дарс вақти: <b>{dars_vaqti}</b>{session_line}"
+            "⏰ Дарс вақти: <b>{dars_vaqti}</b>{session_line}\n\n"
+            "Илтимос, қуйидаги тугма орқали йўқламани ўтказинг."
         ),
-        "attendance_missing_admin_alert_agreed": (
-            "⚠️ <b>Йўқлама қилинмади!</b>\n\n"
-            "Индивидуал гуруҳнинг бугунги дарс куни (вақт келишилган тартибда) "
-            "учун соат 21:00 гача йўқлама белгиланмади.\n\n"
+        "att_escalation_stage2": (
+            "⏰ <b>Йўқлама ҳали ҳам киритилмади</b>\n\n"
             "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
-            "👨‍🏫 Устоз: <b>{ustoz_ismi}</b>\n"
-            "📞 Алоқа: {ustoz_aloqa}\n"
             "📅 Сана: <b>{sana}</b>\n"
-            "⏰ Дарс вақти: <b>{dars_vaqti}</b>{session_line}"
+            "⏰ Дарс вақти: <b>{dars_vaqti}</b>{session_line}\n\n"
+            "❗️ Агар 30 дақиқа ичида йўқлама қилмасангиз, барча талабалар "
+            "тизим томонидан «Келди» деб белгиланади."
+        ),
+        "att_escalation_auto_marked": (
+            "🤖 <b>Йўқлама автоматик белгиланди</b>\n\n"
+            "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
+            "📅 Сана: <b>{sana}</b>{session_line}\n\n"
+            "Йўқлама ўз вақтида киритилмагани учун барча талабалар тизим "
+            "томонидан «Келди» деб белгиланди. Хато бўлса, йўқламани қайта "
+            "ўтказиб тўғрилашингиз мумкин."
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",

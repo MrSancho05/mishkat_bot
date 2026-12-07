@@ -121,6 +121,12 @@ STUDENT_SHEET_NAME: str = "Baza_Talabalar"
 GROUP_SHEET_NAME: str = "Guruhlar"
 
 PENDING_ACTION_DELAY_SECONDS: int = 300
+
+# Length of one lesson (session) in minutes. The teacher attendance escalation
+# counts 1.5h / 2.5h / 3h from the lesson END = start time + this duration.
+LESSON_DURATION_MINUTES: int = max(
+    1, _parse_optional_int(os.getenv("LESSON_DURATION_MINUTES", "")) or 90
+)
 # ----------------------------------------------------------------------
 # Public centre info for the Guest menu ("📍 Manzil va aloqa").
 # Set these in .env; empty values are hidden from the message.

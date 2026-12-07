@@ -87,10 +87,20 @@ def test_draft_claim_lifecycle():
     asyncio.run(run())
 
 
-def test_role_gate_blocks_students(monkeypatch):
+def test_role_gate_students_get_read_only_tools(monkeypatch):
     async def fake_user(uid):
         return {"active_role": "student", "role": "student"}
 
     monkeypatch.setattr(ai, "get_user", fake_user, raising=False)
     role = asyncio.run(ai.resolve_ai_role(424242))
-    assert role not in ai.AI_ROLES
+    assert role == "student" and role in ai.AI_ROLES
+    student_tools = {name for name, spec in ai.TOOLS.items() if "student" in spec[0]}
+    assert student_tools == {"open_menu_section", "switch_language"}
+
+
+def test_role_gate_blocks_guests(monkeypatch):
+    async def fake_user(uid):
+        return {"active_role": "guest", "role": "guest"}
+
+    monkeypatch.setattr(ai, "get_user", fake_user, raising=False)
+    assert asyncio.run(ai.resolve_ai_role(424242)) is None

@@ -3,9 +3,12 @@ Mishkat AI assistant handlers.
 
 This router is included LAST in main.py, so it only receives private text /
 voice messages that no command, menu button or other handler matched, and only
-when the user has NO active FSM state. Students, parents and guests (and staff
-whose active role is switched to student / parent) are ignored silently, so no
-Gemini quota is ever spent on them and their behaviour is unchanged.
+when the user has NO active FSM state. All four roles are served: admins and
+teachers get the full data / draft tools (teachers: own groups only, no
+announcements), students and parents can open their own menu sections
+(schedule, payments, group, profile, role/language switch) by voice or text —
+those run the very same handlers as the reply-keyboard buttons. Guests are
+ignored silently (zero API calls).
 """
 
 import html
@@ -19,7 +22,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app import ai_assistant as ai
 from app.config import AI_ENABLED
-from app.database import claim_ai_draft, get_user_lang
+from app.database import claim_ai_draft, get_user_lang, has_dual_student_parent_role
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +67,7 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         return
     role = await ai.resolve_ai_role(user_id)
     if role not in ai.AI_ROLES:
-        # Students / parents / guests: unchanged behaviour, zero API calls.
+        # Guests / unregistered users: unchanged behaviour, zero API calls.
         logger.info("[AI] skip user=%s kind=%s reason=role_not_allowed", user_id, kind)
         return
 
@@ -180,10 +183,17 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         # Instant Latin <-> Cyrillic switch: re-send the role menu in the new script.
         from app.handlers.start import build_main_menu
 
+        dual = role in {"student", "parent"} and await has_dual_student_parent_role(user_id)
         await message.answer(
             ai.tr("lang_switched", reply.menu_lang),
-            reply_markup=build_main_menu(role, reply.menu_lang),
+            reply_markup=build_main_menu(role, reply.menu_lang, has_dual_role=dual),
         )
+    for section in reply.menu_sections:
+        try:
+            await open_menu_section(message, state, role, section)
+        except Exception:
+            logger.exception("[AI] menu section %s failed for user=%s", section, user_id)
+            await message.answer(ai.tr("api_error", lang))
     for card in reply.info_cards:
         await message.answer(card, disable_web_page_preview=True)
     for contact in reply.contacts:
@@ -203,6 +213,46 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
             reply_markup=_draft_kb(draft["draft_id"], reply.lang),
             disable_web_page_preview=True,
         )
+
+
+async def open_menu_section(message: Message, state: FSMContext, role: str, section: str) -> None:
+    """
+    Voice/text -> the exact reply-keyboard button handler of that section, so
+    the AI shows the user byte-for-byte the same screen as the button.
+    """
+    if section == "my_group":
+        from app.handlers.groups_info import handle_student_my_group
+
+        await handle_student_my_group(message)
+    elif section == "schedule":
+        from app.handlers.schedule import entry_schedule_view, parent_schedule_view
+
+        if role == "parent":
+            await parent_schedule_view(message)
+        else:
+            await entry_schedule_view(message)
+    elif section == "payments":
+        from app.handlers.payments import cmd_student_parent_payments
+
+        await cmd_student_parent_payments(message)
+    elif section == "profile":
+        from app.handlers.start import handle_profile_menu
+
+        await handle_profile_menu(message, state)
+    elif section == "switch_role":
+        from app.handlers.start import handle_switch_active_role
+
+        await handle_switch_active_role(message, state)
+    elif section == "my_lessons":
+        from app.handlers.menus import cmd_teacher_lessons
+
+        await cmd_teacher_lessons(message)
+    elif section == "my_groups":
+        from app.handlers.groups_info import handle_teacher_groups_menu
+
+        await handle_teacher_groups_menu(message, state)
+    else:
+        logger.warning("[AI] unknown menu section %r", section)
 
 
 @router.callback_query(F.data.startswith("ai_mk_confirm:") | F.data.startswith("ai_mk_cancel:"))

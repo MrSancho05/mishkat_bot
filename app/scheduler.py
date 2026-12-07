@@ -21,9 +21,6 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app import config
 from app.utils import (
-    format_clickable_person,
-    format_clickable_phone,
-    format_clickable_telegram,
     dual_role_header,
     get_lesson_sessions_for_weekday,
     is_agreed_lesson_time,
@@ -34,12 +31,12 @@ from app.utils import (
 from app.config import ADMIN_IDS, DB_PATH, TZ
 from app.database import (
     claim_agreed_time_reminder,
-    claim_attendance_missing_alert,
+    claim_attendance_escalation,
     get_all_dynamic_admins,
     is_lesson_cancelled,
     release_agreed_time_reminder,
-    release_attendance_missing_alert,
-    is_attendance_missing_alert_sent,
+    release_attendance_escalation,
+    get_attendance_escalation_stage,
     get_group_tg_chat_id,
     set_group_tg_chat_id,
     claim_group_initial_notice,
@@ -62,10 +59,8 @@ from app.database import (
     upsert_group_counter,
 )
 from app.debt_view import (
-    build_debt_notice,
     compute_children_debts,
     format_cycle_title,
-    send_expandable_notice,
 )
 from app.locales import (
     MONTHS_UZ,
@@ -2301,11 +2296,274 @@ def schedule_group_initial_notice(bot: Optional[Bot], group_name: str) -> None:
 
 
 # ----------------------------------------------------------------------
-# Admin alert: attendance still not marked 2 hours after the lesson started
+# Teacher attendance escalation (3 stages, counted from the lesson END).
+# Admins are NEVER notified about a late / missing attendance.
+#   Stage 1 (+1.5h): teacher DM + "📋 Yo‘qlamani o‘tkazish" button
+#   Stage 2 (+2.5h): teacher DM "30 daqiqa ichida ... «Keldi»" + button
+#   Stage 3 (+3.0h): everyone is auto-marked ✅ Keldi (Sheets + SQLite) and the
+#                    standard summary goes to the group chat, students, parents.
+# "Kelishilgan vaqtda" groups have no fixed end time and are skipped.
 # ----------------------------------------------------------------------
 
-ATTENDANCE_ALERT_DELAY = timedelta(hours=2)
-AGREED_TIME_ALERT_AT = time(21, 0)
+ESCALATION_STAGE_OFFSETS: dict[int, timedelta] = {
+    1: timedelta(hours=1, minutes=30),
+    2: timedelta(hours=2, minutes=30),
+    3: timedelta(hours=3),
+}
+# A stage that became due longer ago than this (bot was offline, or the
+# feature was just deployed) is skipped instead of firing late.
+ESCALATION_GRACE = timedelta(hours=6)
+AUTO_MARK_ACTOR_NAME = "Mishkat tizimi"
+
+
+def lesson_end_datetime(lesson_day: date, hhmm: str) -> Optional[datetime]:
+    """Start time + LESSON_DURATION_MINUTES of one session (Asia/Tashkent)."""
+    start_time = _parse_lesson_time(hhmm)
+    if start_time is None:
+        return None
+    start_dt = datetime.combine(lesson_day, start_time, tzinfo=TZ)
+    return start_dt + timedelta(minutes=config.LESSON_DURATION_MINUTES)
+
+
+def due_escalation_stage(now: datetime, lesson_end: datetime) -> int:
+    """Highest stage whose time has come (0 = none, or too late to act)."""
+    stage = 0
+    for number, offset in sorted(ESCALATION_STAGE_OFFSETS.items()):
+        if now >= lesson_end + offset:
+            stage = number
+    if stage and now - (lesson_end + ESCALATION_STAGE_OFFSETS[stage]) > ESCALATION_GRACE:
+        return 0
+    return stage
+
+
+def escalation_lessons_for_day(
+    group: dict[str, Any], lesson_day: date
+) -> list[tuple[int, str, datetime]]:
+    """(session key, start label, end datetime) of every fixed-time session."""
+    if lesson_day.weekday() not in parse_weekdays(group.get("Dars_Kunlari", "")):
+        return []
+    start_date = _parse_group_start_date(group)
+    if start_date is not None and lesson_day < start_date:
+        return []
+    dars_vaqti = str(group.get("Dars_Vaqti") or "")
+    if is_agreed_lesson_time(dars_vaqti):
+        return []
+    sessions = get_lesson_sessions_for_weekday(dars_vaqti, lesson_day)
+    is_double = len(sessions) > 1
+    lessons: list[tuple[int, str, datetime]] = []
+    for idx, hhmm in enumerate(sessions, start=1):
+        end_dt = lesson_end_datetime(lesson_day, hhmm)
+        if end_dt is not None:
+            lessons.append((idx if is_double else 0, hhmm, end_dt))
+    return lessons
+
+
+async def _group_teacher_chat_id(
+    sheets: SheetsManager, group: dict[str, Any]
+) -> Optional[int]:
+    teacher_cid = _parse_int_chat_id(group.get("Ustoz_Chat_ID"))
+    if teacher_cid:
+        return teacher_cid
+    teacher_id = str(group.get("Ustoz_ID") or "").strip()
+    if not teacher_id:
+        return None
+    try:
+        teacher = await asyncio.to_thread(sheets.get_teacher_by_id, teacher_id)
+    except Exception:
+        logger.exception("[ATT_ESCALATION] Teacher lookup failed for %r", teacher_id)
+        return None
+    return _parse_int_chat_id((teacher or {}).get("Telegram_Chat_ID") or (teacher or {}).get("Chat_ID"))
+
+
+def attendance_now_keyboard(
+    group_name: str, lesson_day: date, session_key: int, lang: str
+) -> InlineKeyboardMarkup:
+    """Deep link straight into that lesson's attendance marking screen."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("btn_attendance_now", lang),
+                    callback_data=f"att_now:{session_key}:{lesson_day.isoformat()}:{group_name}",
+                )
+            ]
+        ]
+    )
+
+
+async def _send_teacher_escalation(
+    bot: Bot,
+    teacher_cid: Optional[int],
+    group_name: str,
+    lesson_day: date,
+    session_key: int,
+    label: str,
+    stage: int,
+) -> bool:
+    if not teacher_cid:
+        logger.info("[ATT_ESCALATION] %r has no teacher chat; stage %s skipped", group_name, stage)
+        return True
+    lang = await get_user_lang(teacher_cid)
+    session_line = t("attendance_alert_session_line", lang, n=session_key) if session_key else ""
+    text = t(
+        "att_escalation_stage1" if stage == 1 else "att_escalation_stage2",
+        lang,
+        guruh_nomi=html.escape(group_name),
+        sana=format_uz_date_long(lesson_day, lang),
+        dars_vaqti=html.escape(label),
+        session_line=session_line,
+    )
+    return await _safe_send_message(
+        bot,
+        teacher_cid,
+        text,
+        reply_markup=attendance_now_keyboard(group_name, lesson_day, session_key, lang),
+    )
+
+
+async def auto_mark_all_present(
+    bot: Bot,
+    sheets: SheetsManager,
+    group_name: str,
+    lesson_day: date,
+    session: Optional[int],
+    teacher_cid: Optional[int],
+) -> dict[str, Any]:
+    """
+    Stage 3: every active student of the group = ✅ Keldi, through the normal
+    attendance pipeline (Sheets + SQLite counter + group chat summary + student
+    and parent notices) but WITHOUT any admin report.
+    """
+    from app.handlers.attendance import submit_attendance
+
+    students = await asyncio.to_thread(sheets.get_all_students, group_name, True)
+    marks = {
+        str(s.get("Talaba_ID") or "").strip(): "✅"
+        for s in students
+        if str(s.get("Talaba_ID") or "").strip()
+    }
+    if not marks:
+        return {"ok": False, "reason": "no_active_students"}
+    lang = await get_user_lang(teacher_cid) if teacher_cid else "latn"
+    result = await submit_attendance(
+        bot,
+        int(teacher_cid or 0),
+        AUTO_MARK_ACTOR_NAME,
+        lang,
+        group_name,
+        lesson_day,
+        marks,
+        session=session,
+        notify_admins=False,
+    )
+    if result.get("ok", True) and teacher_cid:
+        session_line = t("attendance_alert_session_line", lang, n=session) if session else ""
+        await _safe_send_message(
+            bot,
+            teacher_cid,
+            t(
+                "att_escalation_auto_marked",
+                lang,
+                guruh_nomi=html.escape(group_name),
+                sana=format_uz_date_long(lesson_day, lang),
+                session_line=session_line,
+            ),
+        )
+    return result
+
+
+async def process_attendance_escalations(bot: Bot) -> None:
+    """
+    Every few minutes (Asia/Tashkent): for today's and yesterday's fixed-time
+    lessons (a late lesson's stages may fall after midnight) runs the highest
+    due escalation stage once per lesson/session (SQLite claims), as long as
+    the lesson is neither marked nor cancelled.
+    """
+    now = now_tashkent()
+    today = now.date()
+    sheets = get_sheets_manager()
+    try:
+        groups = await asyncio.to_thread(sheets.get_all_groups)
+    except Exception:
+        logger.exception("[ATT_ESCALATION] Failed loading groups")
+        return
+    today_dmy = today.strftime("%d.%m.%Y")
+
+    for group in groups:
+        group_name = str(group.get("Guruh_Nomi") or "").strip()
+        if not group_name:
+            continue
+        pending: list[tuple[date, int, str, int]] = []
+        for lesson_day in (today - timedelta(days=1), today):
+            for session_key, label, end_dt in escalation_lessons_for_day(group, lesson_day):
+                stage = due_escalation_stage(now, end_dt)
+                if not stage:
+                    continue
+                day_iso = lesson_day.isoformat()
+                if await get_attendance_escalation_stage(group_name, day_iso, session_key) >= stage:
+                    continue
+                if await is_lesson_cancelled(group_name, day_iso, session_key or 1):
+                    continue
+                pending.append((lesson_day, session_key, label, stage))
+        if not pending:
+            continue
+
+        try:
+            categorized = await asyncio.to_thread(
+                sheets.get_group_lesson_dates_categorized, group_name, today_dmy, "latn"
+            )
+        except Exception:
+            logger.exception("[ATT_ESCALATION] Could not read cycle of %r", group_name)
+            continue
+        teacher_cid = await _group_teacher_chat_id(sheets, group)
+
+        for lesson_day, session_key, label, stage in pending:
+            day_iso = lesson_day.isoformat()
+            if lesson_day == today:
+                entries = list(categorized.get("today_lessons") or [])
+            else:
+                entries = [
+                    e for e in categorized.get("past_lessons") or [] if e.get("full_date") == day_iso
+                ]
+            entry = next(
+                (
+                    e
+                    for e in entries
+                    if session_key == 0 or int(e.get("session") or 1) == session_key
+                ),
+                None,
+            )
+            if entry is None or entry.get("is_marked") or entry.get("is_cancelled"):
+                # Not a column of the active cycle, already marked or cancelled.
+                continue
+            if not await claim_attendance_escalation(group_name, day_iso, session_key, stage):
+                continue
+            try:
+                if stage < 3:
+                    ok = await _send_teacher_escalation(
+                        bot, teacher_cid, group_name, lesson_day, session_key, label, stage
+                    )
+                else:
+                    session_value = int(entry.get("session") or 0) or None
+                    result = await auto_mark_all_present(
+                        bot, sheets, group_name, lesson_day, session_value, teacher_cid
+                    )
+                    ok = bool(result.get("ok", True)) or result.get("reason") == "no_active_students"
+            except Exception:
+                logger.exception(
+                    "[ATT_ESCALATION] Stage %s failed for %r %s", stage, group_name, day_iso
+                )
+                ok = False
+            if ok:
+                logger.info(
+                    "[ATT_ESCALATION] %r %s session %s -> stage %s done",
+                    group_name,
+                    day_iso,
+                    session_key,
+                    stage,
+                )
+            else:
+                await release_attendance_escalation(group_name, day_iso, session_key, stage)
 
 
 async def _all_admin_chat_ids() -> list[int]:
@@ -2317,180 +2575,8 @@ async def _all_admin_chat_ids() -> list[int]:
             if cid and cid not in ids:
                 ids.append(cid)
     except Exception:
-        logger.exception("[ATTENDANCE_ALERT] Could not load dynamic admins")
+        logger.exception("[ROLLOVER] Could not load dynamic admins")
     return ids
-
-
-async def _resolve_group_teacher(
-    sheets: SheetsManager, group: dict[str, Any]
-) -> tuple[str, str]:
-    """(teacher name, 'phone | @username / tg link') for alert texts."""
-    teacher: Optional[dict[str, Any]] = None
-    teacher_id = str(group.get("Ustoz_ID") or "").strip()
-    teacher_cid = _parse_int_chat_id(group.get("Ustoz_Chat_ID"))
-    try:
-        if teacher_id:
-            teacher = await asyncio.to_thread(sheets.get_teacher_by_id, teacher_id)
-        if not teacher and teacher_cid:
-            teacher = await asyncio.to_thread(sheets.get_teacher_by_chat_id, teacher_cid)
-    except Exception:
-        teacher = None
-    name = str((teacher or {}).get("F.I.O.") or "").strip()
-    phone = str((teacher or {}).get("Telefon") or "").strip()
-    username = str((teacher or {}).get("TG_Username") or "").strip().lstrip("@")
-    contact_parts: list[str] = []
-    if phone and phone != "Ma'lumot kiritilmagan":
-        contact_parts.append(format_clickable_phone(phone, fallback=html.escape(phone)))
-    if (username and username != "Ma'lumot kiritilmagan") or teacher_cid:
-        contact_parts.append(
-            format_clickable_telegram(username, teacher_cid, fallback="Telegram")
-        )
-    return (
-        format_clickable_person(name, teacher_cid) if name else "—",
-        " | ".join(contact_parts) or "—",
-    )
-
-
-async def process_missing_attendance_alerts(bot: Bot) -> None:
-    """
-    Every few minutes (Asia/Tashkent): for each group with a lesson today whose
-    start time (each session of a double-lesson day) passed >= 2 hours ago — or,
-    for "Kelishilgan vaqtda" groups, from 21:00 — alert ALL admins once
-    (deduplicated per group/date/session in SQLite) when attendance is neither
-    marked in the cycle sheet nor cancelled ("🚫 Bugungi dars bo‘lmaydi").
-    """
-    now = now_tashkent()
-    today = now.date()
-    sheets = get_sheets_manager()
-    try:
-        groups = await asyncio.to_thread(sheets.get_all_groups)
-    except Exception:
-        logger.exception("[ATTENDANCE_ALERT] Failed loading groups")
-        return
-    today_dmy = today.strftime("%d.%m.%Y")
-    admin_ids: Optional[list[int]] = None
-
-    for group in groups:
-        group_name = str(group.get("Guruh_Nomi") or "").strip()
-        lesson_days = parse_weekdays(group.get("Dars_Kunlari", ""))
-        if not group_name or today.weekday() not in lesson_days:
-            continue
-        start_date = _parse_group_start_date(group)
-        if start_date is not None and today < start_date:
-            continue
-
-        dars_vaqti = str(group.get("Dars_Vaqti") or "")
-        due: list[tuple[int, str]] = []  # (session key, time label)
-        if is_agreed_lesson_time(dars_vaqti):
-            if now.time() >= AGREED_TIME_ALERT_AT:
-                due.append((0, t("agreed_time_label", "latn")))
-        else:
-            sessions = get_lesson_sessions_for_weekday(dars_vaqti, today)
-            is_double = len(sessions) > 1
-            for idx, hhmm in enumerate(sessions, start=1):
-                start_time = _parse_lesson_time(hhmm)
-                if start_time is None:
-                    continue
-                lesson_dt = datetime.combine(today, start_time, tzinfo=TZ)
-                if now >= lesson_dt + ATTENDANCE_ALERT_DELAY:
-                    due.append((idx if is_double else 0, hhmm))
-        if not due:
-            continue
-
-        pending: list[tuple[int, str]] = []
-        for session_key, label in due:
-            if await is_attendance_missing_alert_sent(
-                group_name, today.isoformat(), session_key
-            ):
-                continue
-            if await is_lesson_cancelled(group_name, today.isoformat(), session_key or 1):
-                continue
-            pending.append((session_key, label))
-        if not pending:
-            continue
-
-        try:
-            categorized = await asyncio.to_thread(
-                sheets.get_group_lesson_dates_categorized,
-                group_name,
-                today_dmy,
-                "latn",
-            )
-        except Exception:
-            logger.exception("[ATTENDANCE_ALERT] Could not read cycle of %r", group_name)
-            continue
-        today_entries = categorized.get("today_lessons") or []
-        if not today_entries:
-            # Today's date is not a column of the active cycle (shifted / no cycle).
-            continue
-
-        for session_key, label in pending:
-            entry = next(
-                (
-                    e
-                    for e in today_entries
-                    if session_key == 0 or int(e.get("session") or 1) == session_key
-                ),
-                None,
-            )
-            if entry is None or entry.get("is_marked") or entry.get("is_cancelled"):
-                continue
-            if not await claim_attendance_missing_alert(
-                group_name, today.isoformat(), session_key
-            ):
-                continue
-            if admin_ids is None:
-                admin_ids = await _all_admin_chat_ids()
-            teacher_name, teacher_contact = await _resolve_group_teacher(sheets, group)
-            delivered = 0
-            for admin_cid in admin_ids:
-                a_lang = await get_user_lang(admin_cid)
-                session_line = (
-                    t("attendance_alert_session_line", a_lang, n=session_key)
-                    if session_key
-                    else ""
-                )
-                text = t(
-                    "attendance_missing_admin_alert_agreed"
-                    if is_agreed_lesson_time(dars_vaqti)
-                    else "attendance_missing_admin_alert",
-                    a_lang,
-                    guruh_nomi=html.escape(group_name),
-                    ustoz_ismi=teacher_name,
-                    ustoz_aloqa=teacher_contact,
-                    sana=format_uz_date_long(today, a_lang),
-                    dars_vaqti=html.escape(label),
-                    session_line=session_line,
-                )
-                # Deep link straight into that group's attendance screen
-                # (long group names are tokenized by the callback middleware).
-                attend_kb = InlineKeyboardMarkup(
-                    inline_keyboard=[
-                        [
-                            InlineKeyboardButton(
-                                text=t("btn_attendance_now", a_lang),
-                                callback_data=(
-                                    f"att_now:{session_key}:{today.isoformat()}:{group_name}"
-                                ),
-                            )
-                        ]
-                    ]
-                )
-                if await _safe_send_message(bot, admin_cid, text, reply_markup=attend_kb):
-                    delivered += 1
-                await asyncio.sleep(0.05)
-            if delivered:
-                logger.info(
-                    "[ATTENDANCE_ALERT] %r %s session %s -> %d admin(s)",
-                    group_name,
-                    today.isoformat(),
-                    session_key,
-                    delivered,
-                )
-            else:
-                await release_attendance_missing_alert(
-                    group_name, today.isoformat(), session_key
-                )
 
 
 def format_rollover_report(result: dict[str, Any]) -> str:
@@ -2530,11 +2616,38 @@ async def run_year_rollover(
 
 
 async def year_end_rollover_job(bot: Bot) -> None:
-    """Jan 1, 00:05 Asia/Tashkent: create {Group}_{Y} tabs, hide {Y-1}."""
+    """
+    Jan 1, 00:05 Asia/Tashkent: create {Group}_{Y} tabs, hide {Y-1} —
+    fully automatic, no confirmation (the admin button is only a backup).
+    """
     try:
         await run_year_rollover(bot, now_tashkent().year, notify=True)
     except Exception:
         logger.exception("[ROLLOVER] Year-end rollover job failed")
+
+
+async def startup_year_rollover_check(bot: Optional[Bot]) -> bool:
+    """
+    Idempotent safety net at every bot start: if the bot was offline at
+    Jan 1 00:05 (or the job failed half-way), finish the rollover now.
+    True = a rollover was run.
+    """
+    year = now_tashkent().year
+    try:
+        needed = await asyncio.to_thread(get_sheets_manager().year_rollover_needed, year)
+    except Exception:
+        logger.exception("[ROLLOVER] Startup rollover check failed")
+        return False
+    if not needed:
+        logger.info("[ROLLOVER] Startup check: %s sheets are ready", year)
+        return False
+    logger.info("[ROLLOVER] Startup check: rollover into %s is missing -> running it", year)
+    try:
+        await run_year_rollover(bot, year, notify=True)
+    except Exception:
+        logger.exception("[ROLLOVER] Startup rollover failed")
+        return False
+    return True
 
 
 def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
@@ -2564,11 +2677,11 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         coalesce=True,
     )
     scheduler.add_job(
-        process_missing_attendance_alerts,
+        process_attendance_escalations,
         trigger=IntervalTrigger(minutes=5, timezone=TZ),
         next_run_time=now_tz + timedelta(seconds=60),
         args=[bot],
-        id="process_missing_attendance_alerts",
+        id="process_attendance_escalations",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

@@ -64,7 +64,10 @@ from app.utils import (
 
 logger = logging.getLogger(__name__)
 
-AI_ROLES = {"admin", "teacher"}
+AI_ROLES = {"admin", "teacher", "student", "parent"}
+# Staff roles get the full data/draft tool set; students and parents get the
+# read-only "open my menu section" tools that mirror their own buttons.
+STAFF_AI_ROLES = {"admin", "teacher"}
 RATE_LIMIT_SECONDS = 3.0
 MAX_CONCURRENT_REQUESTS = 2
 MAX_OUTPUT_TOKENS = 450
@@ -280,7 +283,9 @@ async def resolve_ai_role(user_id: int) -> Optional[str]:
     """
     db_user = await get_user(user_id)
     active = str((db_user or {}).get("active_role") or (db_user or {}).get("role") or "")
-    if active in {"student", "parent", "guest"}:
+    if active in {"student", "parent"}:
+        return active
+    if active == "guest":
         return None
     is_admin_user = user_id in ADMIN_IDS
     if not is_admin_user:
@@ -294,6 +299,12 @@ async def resolve_ai_role(user_id: int) -> Optional[str]:
         return "teacher"
     if await get_teacher_by_telegram_id(user_id):
         return "teacher"
+    # Teachers registered only in Google Sheets (Ustozlar / Guruhlar.Ustoz_Chat_ID).
+    try:
+        if await asyncio.to_thread(get_sheets_manager().is_teacher, user_id):
+            return "teacher"
+    except Exception:
+        logger.exception("[AI] Sheets teacher lookup failed for %s", user_id)
     return None
 
 
@@ -404,6 +415,9 @@ class ToolContext:
         self.info_cards: list[str] = []
         # Set when the user switched their bot language (handler re-sends menu).
         self.menu_lang: Optional[str] = None
+        # Button sections ("📅 Dars jadvali", "💳 To‘lovlarim"...) the handler
+        # opens with the SAME code as the reply-keyboard buttons.
+        self.menu_sections: list[str] = []
         self._groups: Optional[list[dict[str, Any]]] = None
         self._students: Optional[list[dict[str, Any]]] = None
 
@@ -2175,10 +2189,36 @@ async def tool_switch_language(ctx: ToolContext, script: str = "") -> dict[str, 
     return {"language_switched": lang}
 
 
+# role -> sections the user can open by voice/text (same handlers as buttons)
+MENU_SECTIONS: dict[str, tuple[str, ...]] = {
+    "student": ("my_group", "schedule", "payments", "profile", "switch_role"),
+    "parent": ("schedule", "payments", "profile", "switch_role"),
+    "teacher": ("schedule", "my_lessons", "my_groups", "profile"),
+    "admin": ("my_groups", "profile"),
+}
+
+
+async def tool_open_menu_section(ctx: ToolContext, section: str = "") -> dict[str, Any]:
+    """
+    Opens one of the user's own menu sections exactly like the button does
+    (e.g. a student's "💳 To‘lovlarim", a parent's children schedule).
+    """
+    value = str(section or "").strip().lower()
+    allowed = MENU_SECTIONS.get(ctx.role, ())
+    if value not in allowed:
+        return {"error": "section_not_available_for_role", "allowed": list(allowed)}
+    if value == "switch_role" and not await database.has_dual_student_parent_role(ctx.user_id):
+        return {"error": "user_has_only_one_role"}
+    if value not in ctx.menu_sections:
+        ctx.menu_sections.append(value)
+    return {"opened": value, "note": "The bot shows this section to the user right now."}
+
+
 ToolFn = Callable[..., Awaitable[dict[str, Any]]]
 
 _BOTH = {"admin", "teacher"}
 _ADMIN = {"admin"}
+_ALL = {"admin", "teacher", "student", "parent"}
 _OBJ = "object"
 
 
@@ -2210,7 +2250,17 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "send_homework": (_BOTH, "DRAFT broadcasting HOMEWORK ('📚 Uyga vazifa:') to the group chat, students and parents. Separate from the lesson topic.", _schema({"group": _S, "text": _S, "date": _S}, ["group", "text"]), tool_send_homework),
     "publish_group_announcement": (_ADMIN, "DRAFT announcement to group(s) (admin only; may use ['all']). mode 'general' = just broadcast; mode 'holiday' = the lesson on `date` is skipped (Bayram, not counted, no debt) and a makeup lesson is appended to the cycle end.", _schema({"groups": _LIST, "text": _S, "mode": {"type": "string", "enum": ["general", "holiday"]}, "date": _S}, ["groups", "text"]), tool_publish_group_announcement),
     "send_individual_debt_notice": (_BOTH, "DRAFT private debt reminder ONLY to the named debtor student(s) and their parents (or all debtors of one group). Never posts to the group chat.", _schema({"students": _LIST, "group": _S, "all_debtors_in_group": _B}, []), tool_send_individual_debt_notice),
-    "switch_language": (_BOTH, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
+    "open_menu_section": (
+        _ALL,
+        "Open the user's OWN menu section exactly like its button. section: "
+        "my_group (student: my group, teacher, schedule), schedule (dars jadvali; parent = "
+        "children's schedule), payments (student/parent: to'lovlarim / qarzlar), profile, "
+        "switch_role (student <-> parent, only for users with both roles), my_lessons "
+        "(teacher: Oylik / Darslarim counter), my_groups (teacher/admin: guruhlar menu).",
+        _schema({"section": {"type": "string", "enum": ["my_group", "schedule", "payments", "profile", "switch_role", "my_lessons", "my_groups"]}}, ["section"]),
+        tool_open_menu_section,
+    ),
+    "switch_language": (_ALL, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
     "call_person": (_BOTH, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
     "get_student_info": (_BOTH, "User wants GENERAL / FULL info about a student: sends an info card (group, status, debt, clickable +998 numbers, Telegram links of student, father, mother).", _schema({"student": _S}, ["student"]), tool_get_student_info),
     "student_invite_link": (_BOTH, "Student self-join invite link (?start=join_...) of a group.", _schema({"group": _S}, ["group"]), tool_student_invite_link),
@@ -2302,12 +2352,26 @@ def _get_client() -> Any:
 
 def _system_prompt(ctx: ToolContext) -> str:
     now = now_tashkent()
-    scope = (
-        "ADMIN: full read access to the whole center; write actions only as drafts."
-        if ctx.role == "admin"
-        else "TEACHER: only the teacher's OWN assigned groups. Never reveal or change other "
-        "teachers' groups, leads, Zaxira moves, schedules or fees."
-    )
+    if ctx.role == "admin":
+        scope = "ADMIN: full read access to the whole center; write actions only as drafts."
+    elif ctx.role == "teacher":
+        scope = (
+            "TEACHER: only the teacher's OWN assigned groups. Never reveal or change other "
+            "teachers' groups, leads, Zaxira moves, schedules or fees. The teacher CAN do "
+            "attendance (prepare_attendance) for their own groups by voice or text. "
+            "Group announcements are NOT available to teachers."
+        )
+    elif ctx.role == "student":
+        scope = (
+            "STUDENT: may only see their OWN data through open_menu_section "
+            "(my_group, schedule, payments, profile, switch_role) and switch_language. "
+            "Never show other students' data."
+        )
+    else:
+        scope = (
+            "PARENT: may only see their OWN children's data through open_menu_section "
+            "(schedule, payments, profile, switch_role) and switch_language."
+        )
     return (
         "You are the internal work assistant of Mishkat Nodavlat Ta'lim Muassasasi "
         "(an education center in Uzbekistan) inside its Telegram bot.\n"
@@ -2342,6 +2406,10 @@ def _system_prompt(ctx: ToolContext) -> str:
         "8. Compound commands: call several tools in one turn, one per action, in the "
         "order spoken (e.g. attendance, then legacy debt, then topic). Each prepare_* "
         "makes its own card.\n"
+        "11. 'jadval / dars qachon' -> open_menu_section schedule; 'to'lov / qarzim' "
+        "(student, parent) -> open_menu_section payments; 'guruhim' -> my_group; "
+        "'profil' -> profile; 'oylik / darslarim' (teacher) -> my_lessons. After "
+        "open_menu_section reply with ONE short line; the bot shows the section itself.\n"
         "7. You can do everything the user's role can do with the bot's buttons: read "
         "data with the list/details tools and prepare changes with prepare_* tools. "
         "If a needed detail is missing (e.g. which group), ask one short question."
@@ -2453,8 +2521,10 @@ class AiReply:
         contacts: Optional[list[dict[str, str]]] = None,
         info_cards: Optional[list[str]] = None,
         menu_lang: Optional[str] = None,
+        menu_sections: Optional[list[str]] = None,
     ) -> None:
         self.menu_lang = menu_lang
+        self.menu_sections = menu_sections or []
         self.text = text
         self.drafts = drafts or []
         self.lang = lang
@@ -2564,10 +2634,18 @@ async def ask(
         logger.exception("Gemini call failed for user %s", user_id)
         return AiReply(tr("api_error", lang), ctx.drafts, lang)
 
-    if not final_text and not ctx.drafts:
+    if not final_text and not ctx.drafts and not ctx.menu_sections:
         final_text = tr("empty_answer", lang)
     _remember(user_id, text or "[ovozli xabar]", final_text or "[qoralama yaratildi]")
-    return AiReply(final_text, ctx.drafts, ctx.lang, ctx.contacts, ctx.info_cards, ctx.menu_lang)
+    return AiReply(
+        final_text,
+        ctx.drafts,
+        ctx.lang,
+        ctx.contacts,
+        ctx.info_cards,
+        ctx.menu_lang,
+        ctx.menu_sections,
+    )
 
 
 # ----------------------------------------------------------------------
