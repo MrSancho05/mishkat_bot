@@ -3279,6 +3279,13 @@ async def _run_schedule_change(
         str(new["time"]),
     )
     await database.set_group_lesson_time(group_name, str(new["time"]))
+    # Same as the buttons: drop Sheets caches and re-sync today's escalation.
+    from app.scheduler import resync_escalations_after_schedule_change
+
+    try:
+        await resync_escalations_after_schedule_change(group_name, old_group)
+    except Exception:
+        logger.exception("Escalation resync failed for %s", group_name)
     change_items: list[tuple[str, str, str]] = []
     if rebuilt and str(new["count"]) != str(old["count"]):
         change_items.append(("Oylik_Dars_Soni", str(old["count"]), str(new["count"])))

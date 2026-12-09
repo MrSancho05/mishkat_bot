@@ -417,9 +417,16 @@ def parse_weekdays(days_str: str) -> list[int]:
     """
     'Du, Chor, Ju' / 'Ду, Чор, Жу' / 'Se/Pay/Sha' / 'Du-Chor-Ju' /
     'Сешанба Пайшанба Шанба' -> sorted weekday indexes (0 = Monday).
+    'Har kuni' / 'Ҳар куни' -> every day [0..6].
     """
     from app.utils import lesson_day_index
 
+    folded = " ".join(str(days_str or "").casefold().split())
+    if re.search(r"(?:^|\W)(?:har|ҳар|хар)\s*(?:kun|кун)", folded) or folded in {
+        "daily", "every day", "har kun", "ҳар кун",
+    }:
+        # "Har kuni" / "Ҳар куни": lessons every day of the week.
+        return list(range(7))
     result: list[int] = []
     for token in re.split(r"[,;/|\s\-–—+]+", str(days_str or "").strip()):
         cleaned = token.strip().lower().rstrip(".")
@@ -604,6 +611,37 @@ CANCELLED_MUTED_BG = {"red": 0.851, "green": 0.851, "blue": 0.851}
 
 _SESSION_SUFFIX_RE = re.compile(r"^(?P<body>.*?)\s*\(\s*(?P<session>[12])\s*\)\s*$")
 
+# Uzbek month names (Latin + Cyrillic, full and short) -> month number, so a
+# header typed as "9-dekabr" / "9 декабрь" / "09-dek" is a real lesson date.
+_UZ_MONTH_STEMS: tuple[tuple[str, int], ...] = (
+    ("yanv", 1), ("янв", 1), ("jan", 1),
+    ("fev", 2), ("фев", 2), ("feb", 2),
+    ("mar", 3), ("мар", 3),
+    ("apr", 4), ("апр", 4),
+    ("may", 5), ("май", 5), ("мая", 5),
+    ("iyun", 6), ("июн", 6), ("jun", 6),
+    ("iyul", 7), ("июл", 7), ("jul", 7),
+    ("avg", 8), ("авг", 8), ("aug", 8),
+    ("sen", 9), ("сен", 9), ("sep", 9),
+    ("okt", 10), ("окт", 10), ("oct", 10),
+    ("noy", 11), ("ноя", 11), ("nov", 11),
+    ("dek", 12), ("дек", 12), ("dec", 12),
+)
+_MONTH_NAME_DATE_RE = re.compile(
+    r"^(\d{1,2})\s*[-.\s/]?\s*([^\W\d_]+)\.?(?:\s*[-.,\s/]?\s*(\d{4}))?$", re.UNICODE
+)
+
+
+def uz_month_number(token: Any) -> Optional[int]:
+    """'dekabr' / 'Декабрь' / 'dek' / 'december' -> 12; None if not a month."""
+    word = str(token or "").strip().casefold().replace("ʼ", "'").rstrip(".")
+    if len(word) < 3:
+        return None
+    for stem, month in _UZ_MONTH_STEMS:
+        if word.startswith(stem):
+            return month
+    return None
+
 
 def normalize_date_header(raw: Any) -> tuple[Optional[str], Optional[int], Optional[int]]:
     """
@@ -615,7 +653,8 @@ def normalize_date_header(raw: Any) -> tuple[Optional[str], Optional[int], Optio
     back as the same lesson date:
       "02.12", "2.12", " 02.12 ", "02.12.2026", "2.12.26", "2026-12-02",
       "02/12/2026", "2,12", "10.1" (= 10.10, trailing zero dropped),
-      "02.12 (1)" / "02.12(2)" (double lessons).
+      "02.12 (1)" / "02.12(2)" (double lessons),
+      "9-dekabr", "9-декабрь", "09 dek 2026" (Uzbek month names).
     """
     text = str(raw or "").strip().lstrip("'").strip()
     if not text:
@@ -626,8 +665,14 @@ def normalize_date_header(raw: Any) -> tuple[Optional[str], Optional[int], Optio
         text, session = m.group("body").strip(), int(m.group("session"))
     year: Optional[int] = None
     iso = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    named = None if iso else _MONTH_NAME_DATE_RE.match(text)
+    named_month = uz_month_number(named.group(2)) if named else None
     if iso:
         year, month_s, day_s = int(iso.group(1)), iso.group(2), iso.group(3)
+    elif named and named_month:
+        # "9-dekabr" / "9-декабрь" / "09 dek 2026"
+        day_s, month_s = named.group(1), str(named_month)
+        year = int(named.group(3)) if named.group(3) else None
     else:
         parts = re.fullmatch(r"(\d{1,2})[.,/](\d{1,2})(?:[.,/](\d{2,4}))?", text)
         if not parts:

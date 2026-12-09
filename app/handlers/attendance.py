@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import aiosqlite
 from aiogram import F, Router
-from aiogram.filters import StateFilter
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -30,7 +30,12 @@ from app.utils import (
     today_tashkent,
 )
 from app.config import ADMIN_IDS, DB_PATH, TZ, is_main_admin
-from app.scheduler import normalize_chat_id_text, send_group_chat_message
+from app.scheduler import (
+    ESCALATION_STAGE_MINUTES,
+    escalation_status_rows,
+    normalize_chat_id_text,
+    send_group_chat_message,
+)
 from app.database import (
     get_all_dynamic_admins,
     get_lesson_topic,
@@ -76,6 +81,82 @@ from app.notify_dedupe import send_once
 logger = logging.getLogger(__name__)
 
 router = Router(name="attendance")
+
+_ESC_DAY_ABBR = {0: "Du", 1: "Se", 2: "Chor", 3: "Pay", 4: "Ju", 5: "Shan", 6: "Yak"}
+
+
+def format_escalation_status(rows: list[dict[str, Any]], now: datetime) -> list[str]:
+    """/test_escalation report, split into Telegram-sized (<= 3900 chars) parts."""
+    s1, s2, s3 = (ESCALATION_STAGE_MINUTES[k] for k in (1, 2, 3))
+    header = (
+        "🧪 <b>Yo‘qlama eskalatsiyasi — jonli holat</b>\n"
+        f"🕒 Hozir: <b>{now.strftime('%d.%m.%Y %H:%M')}</b> (Asia/Tashkent, UTC+5)\n"
+        f"Bosqichlar: 1 = +{s1} daq · 2 = +{s2} daq · 3 = +{s3} daq (dars tugashidan)\n"
+    )
+    if not rows:
+        return [header + "\nBugun belgilangan vaqtli darsi bor faol guruh yo‘q."]
+    blocks: list[str] = []
+    for row in rows:
+        days = ", ".join(_ESC_DAY_ABBR[d] for d in row["days"]) or "—"
+        session = f" ({row['session']}-dars)" if row["session"] else ""
+        if row["already_marked"]:
+            status = "✅ yo‘qlama qilingan"
+        elif row["cancelled"]:
+            status = "🚫 dars bekor qilingan"
+        elif row["stage_done"] >= 3:
+            status = "🤖 avtomatik belgilangan (3-bosqich)"
+        else:
+            status = f"⏳ kutilmoqda (keyingi: {row['stage_done'] + 1}-bosqich)"
+        blocks.append(
+            f"\n📚 <b>{html.escape(row['group'])}</b>{session}\n"
+            f"• Dars_Kunlari: <code>{html.escape(row['days_raw'] or '—')}</code> → {days}\n"
+            f"• Dars_Vaqti: <code>{html.escape(row['time_raw'] or '—')}</code> → {html.escape(row['label'])}\n"
+            f"• lesson_end_time: <b>{row['lesson_end'].strftime('%H:%M')}</b> · "
+            f"elapsed_minutes: <b>{row['elapsed_minutes']}</b> · due_stage: <b>{row['due_stage']}</b>\n"
+            f"• teacher_chat_id: <code>{row['teacher_chat_id'] or '❌ topilmadi'}</code>"
+            f" ({html.escape(row['teacher_name'] or '—')})\n"
+            f"• group_tg_chat_id: <code>{row['group_tg_chat_id'] or '❌ ulanmagan'}</code>\n"
+            f"• sikl ustuni: {'✅' if row['cycle_column'] else '⚠️ topilmadi (hafta kuni bo‘yicha)'}"
+            f" · already_marked: <b>{'ha' if row['already_marked'] else 'yo‘q'}</b>\n"
+            f"• SQLite escalation stage: <b>{row['stage_done']}</b>"
+            f"{' · marked_manually' if row['marked_manually'] else ''}\n"
+            f"• Holat: {status}"
+        )
+    parts: list[str] = []
+    current = header
+    for block in blocks:
+        if len(current) + len(block) > 3900:
+            parts.append(current)
+            current = block.lstrip("\n")
+        else:
+            current += block
+    parts.append(current)
+    return parts
+
+
+@router.message(Command("test_escalation"), StateFilter("*"))
+async def cmd_test_escalation(message: Message) -> None:
+    """Admin-only live diagnostics of the 3-stage attendance escalation."""
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await message.answer(
+            "❌ Сизда ушбу буйруқдан фойдаланиш ҳуқуқи йўқ."
+            if lang == "cyrl"
+            else "❌ Sizda ushbu buyruqdan foydalanish huquqi yo‘q.",
+        )
+        return
+    now = now_tashkent()
+    try:
+        rows = await escalation_status_rows(now)
+    except Exception:
+        logger.exception("[ATT_ESCALATION] /test_escalation failed")
+        await message.answer(t("error_generic", lang), parse_mode="HTML")
+        return
+    for part in format_escalation_status(rows, now):
+        await message.answer(part, parse_mode="HTML")
 
 
 class _FallbackAttendanceStates(StatesGroup):

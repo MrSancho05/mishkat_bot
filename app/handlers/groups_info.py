@@ -24,7 +24,11 @@ import app.config as _app_config
 from app.services import group_freeze, money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
-from app.scheduler import schedule_group_initial_notice, send_group_chat_message
+from app.scheduler import (
+    resync_escalations_after_schedule_change,
+    schedule_group_initial_notice,
+    send_group_chat_message,
+)
 from app.utils import (
     format_clickable_phone,
     format_clickable_person,
@@ -5218,6 +5222,11 @@ async def cb_edit_group_schedule_confirm(
         return
 
     await database.set_group_lesson_time(group_name, new_time)
+    # New lesson end -> today's pending attendance escalation re-counts from it.
+    try:
+        await resync_escalations_after_schedule_change(group_name, old_group)
+    except Exception:
+        logging.getLogger(__name__).exception("Escalation resync failed for %s", group_name)
     if not rebuilt:
         # Case A: only Dars_Vaqti changed -> concise time notice, no dates.
         change_items = [item for item in change_items if item[0] == "Dars_Vaqti"] or [
@@ -6190,6 +6199,13 @@ async def cb_full_group_confirm_all(
             await database.set_group_lesson_time(
                 new_group_name, str(full_new.get("Dars_Vaqti") or "")
             )
+        if "Dars_Vaqti" in full_new or "Dars_Kunlari" in full_new:
+            try:
+                await resync_escalations_after_schedule_change(new_group_name, orig)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Escalation resync failed for %s", new_group_name
+                )
         if str(full_new.get("Kunlik_Dars_Soni") or "").strip():
             await database.set_group_daily_lessons(
                 new_group_name, int(full_new["Kunlik_Dars_Soni"])

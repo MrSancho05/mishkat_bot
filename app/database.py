@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS attendance_escalations (
     stage3_completed INTEGER NOT NULL DEFAULT 0,
     marked_manually INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
+    lesson_end TEXT,
     PRIMARY KEY (group_id, lesson_date, session)
 );
 """
@@ -296,6 +297,12 @@ async def init_db() -> None:
         # manual attendance (marked_manually) stops the chain for good.
         await _migrate_attendance_escalations(db)
         await db.execute(_ATTENDANCE_ESCALATIONS_SQL)
+        # lesson_end (ISO, Asia/Tashkent) the stages were counted from: when
+        # Dars_Vaqti later moves the lesson end, the pending stages re-sync.
+        async with db.execute("PRAGMA table_info(attendance_escalations);") as cursor:
+            esc_columns = {row[1] for row in await cursor.fetchall()}
+        if "lesson_end" not in esc_columns:
+            await db.execute("ALTER TABLE attendance_escalations ADD COLUMN lesson_end TEXT;")
         # Group freeze state (❄️ Muzlatilgan / ✅ Faol). Mirrors Guruhlar.Holat
         # so a restart never loses it and the scheduler checks it without Sheets.
         await db.execute(
@@ -2669,11 +2676,13 @@ async def _ensure_escalation_row(db: aiosqlite.Connection, key: str, day: str, s
 
 
 async def claim_attendance_escalation(
-    group_name: str, lesson_date: str, session: int, stage: int
+    group_name: str, lesson_date: str, session: int, stage: int,
+    lesson_end: Optional[str] = None,
 ) -> bool:
     """
     Atomically reserves one escalation stage of a lesson. True = run it now.
     Never claims once the teacher marked the lesson manually or stage 3 ran.
+    `lesson_end` (ISO) records the lesson end the stage was counted from.
     """
     key = _lesson_key(group_name)
     column = ESCALATION_STAGE_COLUMNS.get(int(stage))
@@ -2683,13 +2692,57 @@ async def claim_attendance_escalation(
     async with aiosqlite.connect(DB_PATH) as db:
         await _ensure_escalation_row(db, key, day, session)
         cursor = await db.execute(
-            f"UPDATE attendance_escalations SET {column} = 1, updated_at = ? "
+            f"UPDATE attendance_escalations SET {column} = 1, updated_at = ?, "
+            "lesson_end = COALESCE(?, lesson_end) "
             f"WHERE group_id = ? AND lesson_date = ? AND session = ? AND {column} = 0 "
             "AND marked_manually = 0 AND stage3_completed = 0;",
-            (now_tashkent().isoformat(), key, day, int(session or 0)),
+            (now_tashkent().isoformat(), lesson_end, key, day, int(session or 0)),
         )
         await db.commit()
         return cursor.rowcount > 0
+
+
+async def get_attendance_escalation_lesson_end(
+    group_name: str, lesson_date: str, session: int = 0
+) -> Optional[str]:
+    """The lesson end (ISO) the already-sent stages were counted from, if any."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT lesson_end FROM attendance_escalations "
+            "WHERE group_id = ? AND lesson_date = ? AND session = ?;",
+            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0)),
+        ) as cursor:
+            row = await cursor.fetchone()
+    return str(row[0]) if row and row[0] else None
+
+
+async def reset_attendance_escalation(
+    group_name: str,
+    lesson_date: str,
+    session: Optional[int] = None,
+    lesson_end: Optional[str] = None,
+) -> int:
+    """
+    Dars_Vaqti / Dars_Kunlari changed: the pending (not yet finished) stages of
+    that lesson start over from the new lesson end. A lesson already marked
+    manually or auto-marked (stage 3) is never touched. Returns rows reset.
+    """
+    key = _lesson_key(group_name)
+    if not key:
+        return 0
+    sql = (
+        "UPDATE attendance_escalations SET stage1_sent = 0, stage2_sent = 0, "
+        "lesson_end = ?, updated_at = ? WHERE group_id = ? AND lesson_date = ? "
+        "AND marked_manually = 0 AND stage3_completed = 0"
+    )
+    params: list[Any] = [lesson_end, now_tashkent().isoformat(), key, str(lesson_date).strip()]
+    if session is not None:
+        sql += " AND session = ?"
+        params.append(int(session or 0))
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(sql + ";", tuple(params))
+        await db.commit()
+        return int(cursor.rowcount or 0)
 
 
 async def get_attendance_escalation(
