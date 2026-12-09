@@ -292,6 +292,25 @@ def _is_recorded_mark(mark: Any) -> bool:
     return _is_present_mark(mark) or _is_absent_mark(mark)
 
 
+# Every explicit attendance value a teacher / the bot may leave in a lesson
+# cell. A cell BACKGROUND is never a mark: paying a student paints the whole
+# cycle row green (all lesson cells), which must not make blank future
+# columns look "already marked".
+EXPLICIT_ATTENDANCE_MARKS = PRESENT_MARKS | ABSENT_MARKS | {"+", "-", "1", "0", "✔", "✔️", "✓", "×", "✖"}
+
+
+def _is_explicit_attendance_mark(mark: Any) -> bool:
+    return str(mark or "").strip().lstrip("'").strip().lower() in EXPLICIT_ATTENDANCE_MARKS
+
+
+def column_has_attendance(cycle: dict[str, Any], col_idx: int) -> bool:
+    """True only when a STUDENT row has an explicit mark in exactly this column."""
+    return any(
+        _is_explicit_attendance_mark(s_row["marks"].get(col_idx, ""))
+        for s_row in cycle.get("student_rows") or []
+    )
+
+
 def _normalize_read_value(val: Any) -> str:
     if val is None:
         return ""
@@ -5485,7 +5504,7 @@ class SheetsManager:
                 return []
 
             active_cycle = cycles[-1]
-            marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
+            _marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
                 target_ws, active_cycle
             )
 
@@ -5523,11 +5542,8 @@ class SheetsManager:
                 except (ValueError, KeyError):
                     pass
 
-                has_cell_marks = any(
-                    _is_recorded_mark(s_row["marks"].get(col_idx, ""))
-                    for s_row in active_cycle["student_rows"]
-                )
-                is_marked = has_cell_marks or (col_idx in marked_bg_cols)
+                # Exact column index, student rows only, explicit marks only.
+                is_marked = column_has_attendance(active_cycle, col_idx)
                 is_cancelled = col_idx in cancelled_bg_cols
 
                 results.append(
@@ -5723,7 +5739,7 @@ class SheetsManager:
                 }
 
             active_cycle = cycles[-1]
-            marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
+            _marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
                 target_ws, active_cycle
             )
 
@@ -5767,11 +5783,8 @@ class SheetsManager:
                 if parsed_date > today_date:
                     continue
 
-                has_cell_marks = any(
-                    _is_recorded_mark(s_row["marks"].get(col_idx, ""))
-                    for s_row in active_cycle["student_rows"]
-                )
-                is_marked = has_cell_marks or (col_idx in marked_bg_cols)
+                # Exact column index, student rows only, explicit marks only.
+                is_marked = column_has_attendance(active_cycle, col_idx)
                 is_cancelled = col_idx in cancelled_bg_cols
 
                 entry = {
@@ -7007,14 +7020,13 @@ class SheetsManager:
             # Old cycles may hold numeric headers ("2.12"): repair them once.
             self._heal_cycle_date_headers(ws, cycle)
 
-            has_existing_marks = any(
-                _is_recorded_mark(s_row["marks"].get(date_col_idx, ""))
-                for s_row in cycle["student_rows"]
-            )
-            marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
+            # Explicit marks in exactly this column (never the row background:
+            # a paid student's whole row is green).
+            has_existing_marks = column_has_attendance(cycle, date_col_idx)
+            _marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
                 ws, cycle
             )
-            was_unmarked = not (has_existing_marks or (date_col_idx in marked_bg_cols))
+            was_unmarked = not has_existing_marks
             # 1-based ordinal of this date inside ITS OWN monthly cycle (cancelled
             # lesson columns are not counted, so numbers match lessons actually held).
             lesson_number = 0

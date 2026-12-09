@@ -53,7 +53,8 @@ def _button_callbacks(markup):
     return [b.callback_data for row in markup.inline_keyboard for b in row]
 
 
-def _env(monkeypatch, group_name, dars_vaqti="Chor 13:30, Shan 13:30"):
+def _env(monkeypatch, group_name, dars_vaqti="Chor 13:30, Shan 13:30", headers=None,
+         marks=None):
     import app.handlers.attendance as attendance
     import app.sheets as sheets_mod
     from app import database, scheduler
@@ -73,14 +74,15 @@ def _env(monkeypatch, group_name, dars_vaqti="Chor 13:30, Shan 13:30"):
         "Oylik_Dars_Soni": "8",
         "Holat": "Faol",
     }
-    headers = ["2-dekabr", "5-dekabr", "9-dekabr", "12-декабрь",
-               "2026-12-16", "19.12.2026", "23.12", "26.12"]
+    headers = headers or ["2-dekabr", "5-dekabr", "9-dekabr", "12-декабрь",
+                          "2026-12-16", "19.12.2026", "23.12", "26.12"]
+    marks = marks or (["✅", "✅"], ["✅", "❌"])
     cycle = FakeWS(
         make_safe_sheet_title(group_name, "2026"),
         cycle_rows(
             "DEKABR 2026 (Sikl #1)",
             headers,
-            [("S1", "Ali Valiyev", ["✅", "✅"]), ("S2", "Vali Aliyev", ["✅", "❌"])],
+            [("S1", "Ali Valiyev", list(marks[0])), ("S2", "Vali Aliyev", list(marks[1]))],
         ),
     )
     teacher_row = {h: "" for h in TEACHER_HEADERS}
@@ -454,3 +456,109 @@ def test_test_escalation_command_is_admin_only(monkeypatch, user_id, allowed):
     run(attendance.cmd_test_escalation(msg))
     assert len(answers) == 1
     assert ("Yo‘qlama eskalatsiyasi" in answers[0]) is allowed
+
+
+# ----------------------------------------------------------------------
+# False-positive "already_marked": blank "09.12" column of PAID students
+# ----------------------------------------------------------------------
+
+def _paint_paid_rows_green(env):
+    """Like Google Sheets after a payment: every lesson cell of the student rows
+    (blank ones included) has the GREEN_BG background."""
+    from app.sheets import GREEN_BG
+
+    rows = env.cycle.get_all_values()
+    width = len(rows[1])
+
+    def metadata(params=None):
+        row_data = [{"values": [{} for _ in range(width)]}]  # header row: no fill
+        for _row in rows[2:4]:
+            row_data.append({"values": [
+                {"effectiveFormat": {"backgroundColor": dict(GREEN_BG)}} if 2 <= c < width - 1
+                else {}
+                for c in range(width)
+            ]})
+        return {"sheets": [{"data": [{"rowData": row_data}]}]}
+
+    env.sm._fake_ss.fetch_sheet_metadata = metadata
+
+
+def test_blank_0912_column_is_not_already_marked_and_stage3_fills_only_it(monkeypatch):
+    from app import database, scheduler
+
+    headers = ["02.12", "05.12", "09.12", "12.12"]
+    env = _env(monkeypatch, "Esc DDMM", headers=headers,
+               marks=(["✅", "✅", ""], ["✅", "✅", ""]))
+    _paint_paid_rows_green(env)
+    col_0512, col_0912 = 3, 4  # 0-based: Talaba_ID, F.I.O., 02.12, 05.12, 09.12
+    assert env.cycle.rows[1][col_0912] == "09.12"
+    assert _column_marks(env.cycle, col_0512) == ["✅", "✅"]
+    assert _column_marks(env.cycle, col_0912) == ["", ""]
+
+    # An older lesson (05.12) marked manually in SQLite must not count for today.
+    run(database.mark_attendance_marked_manually("Esc DDMM", "2026-12-05", 0))
+
+    # Sheets: the 09.12 column is today's lesson and is NOT marked.
+    data = env.sm.get_group_lesson_dates_categorized("Esc DDMM", "09.12.2026", "latn")
+    today = data["today_lessons"]
+    assert [e["full_date"] for e in today] == ["2026-12-09"]
+    assert today[0]["col_idx"] == col_0912 and today[0]["is_marked"] is False
+    past = {e["full_date"]: e["is_marked"] for e in data["past_lessons"]}
+    assert past == {"2026-12-05": True, "2026-12-02": True}
+
+    # /test_escalation: sikl ustuni ✅, already_marked yo'q.
+    now = datetime(2026, 12, 9, 15, 30, tzinfo=TZ)
+    row = next(r for r in run(scheduler.escalation_status_rows(now)) if r["group"] == "Esc DDMM")
+    assert row["cycle_column"] is True and row["already_marked"] is False
+    assert row["marked_manually"] is False and row["stage_done"] == 0
+    from app.handlers.attendance import format_escalation_status
+
+    text = "\n".join(format_escalation_status([row], now))
+    assert "already_marked: <b>yo‘q</b>" in text and "sikl ustuni: ✅" in text
+
+    # The pipeline escalates and stage 3 writes ✅ ONLY into 09.12.
+    env.at(16, 30)
+    env.at(17, 0)
+    assert len(env.bot.to(TEACHER_CID)) == 2
+    env.at(17, 30)
+    assert _column_marks(env.cycle, col_0912) == ["✅", "✅"]
+    assert _column_marks(env.cycle, col_0512) == ["✅", "✅"]
+    assert _column_marks(env.cycle, 2) == ["✅", "✅"]
+    assert _column_marks(env.cycle, 5) == ["", ""]  # 12.12 untouched
+    assert env.cycle.rows[1][2:6] == headers
+    # A first-time save of 09.12 counts as a NEW lesson (+1 counter), not a resubmit.
+    counter = run(database.get_group_counter("Esc DDMM"))
+    assert int((counter or {}).get("lesson_count") or 0) == 3
+    assert len(env.bot.to(ADMIN)) == 1 and "Avtomatik" in env.bot.to(ADMIN)[0].text
+
+
+@pytest.mark.parametrize("header", ["09.12", "09.12.2026", "9-dekabr", "9-декабрь", "2026-12-09"])
+def test_today_column_index_is_exact_for_every_header_format(header):
+    from app.sheets import make_safe_sheet_title
+
+    name = "Esc Hdr " + header
+    cycle = FakeWS(
+        make_safe_sheet_title(name, "2026"),
+        cycle_rows("DEKABR 2026 (Sikl #1)", ["05.12", header, "12.12"],
+                   [("S1", "Ali", ["✅", "", ""]), ("S2", "Vali", ["❌", "", ""])]),
+    )
+    sm = make_manager([cycle], {"Guruh_Nomi": name})
+    data = sm.get_group_lesson_dates_categorized(name, "09.12.2026", "latn")
+    assert [(e["col_idx"], e["is_marked"]) for e in data["today_lessons"]] == [(3, False)]
+    for mark in ("✅", "❌", "Keldi", "Kelmadi", "+", "-", "1", "0"):
+        cycle.rows[2][3] = mark
+        data = sm.get_group_lesson_dates_categorized(name, "09.12.2026", "latn")
+        assert data["today_lessons"][0]["is_marked"] is True, mark
+    cycle.rows[2][3] = ""
+
+
+def test_sqlite_marked_check_is_strict_to_the_lesson_date():
+    from app import database
+
+    run(database.init_db())
+    run(database.mark_attendance_marked_manually("Esc Strict", "2026-12-05", 0))
+    assert run(database.get_attendance_escalation("Esc Strict", "2026-12-05", 0))[
+        "marked_manually"] == 1
+    assert run(database.get_attendance_escalation("Esc Strict", "2026-12-09", 0)) == {
+        "stage1_sent": 0, "stage2_sent": 0, "stage3_completed": 0, "marked_manually": 0}
+    assert run(database.claim_attendance_escalation("Esc Strict", "2026-12-09", 0, 1))
