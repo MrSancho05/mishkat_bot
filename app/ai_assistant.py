@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
+from app.locales import format_uz_date_list
 from app.config import (
     ADMIN_IDS,
     AI_ENABLED,
@@ -1010,7 +1011,28 @@ async def tool_prepare_schedule_update(
         return payload
     if not payload.pop("changed"):
         return {"error": "nothing_changes"}
+    payload["plan"] = await _schedule_plan(grp["Guruh_Nomi"], payload["new"])
     return await _make_draft(ctx, "schedule", payload)
+
+
+async def _schedule_plan(group_name: str, new: dict[str, Any]) -> dict[str, Any]:
+    """Preview for the card: time-only (dates kept) or completed vs. new remaining dates."""
+    try:
+        plan = await asyncio.to_thread(
+            get_sheets_manager().preview_schedule_change,
+            group_name,
+            int(new["count"]),
+            list(new["days_idx"]),
+            str(new["time"]),
+        )
+    except Exception:
+        logger.exception("[AI] schedule preview failed for %r", group_name)
+        return {}
+    return {
+        "rebuild": bool(plan.get("rebuild")),
+        "preserved": list(plan.get("preserved") or []) if plan.get("rebuild") else [],
+        "upcoming": list(plan.get("upcoming") or []),
+    }
 
 
 async def tool_prepare_payment_confirmation(
@@ -1744,7 +1766,11 @@ async def tool_prepare_group_update(
         if sched.get("error"):
             return sched
         if sched.pop("changed"):
-            changes["schedule"] = {"old": sched["old"], "new": sched["new"]}
+            changes["schedule"] = {
+                "old": sched["old"],
+                "new": sched["new"],
+                "plan": await _schedule_plan(grp["Guruh_Nomi"], sched["new"]),
+            }
     if monthly_fee not in (None, ""):
         fee, early = await _ai_money(
             ctx,
@@ -2912,6 +2938,25 @@ def _schedule_change_lines(old: dict[str, Any], new: dict[str, Any], lang: str) 
     return lines
 
 
+def _schedule_plan_lines(plan: dict[str, Any], lang: str) -> list[str]:
+    """Case A: dates kept note. Case B: completed (kept) vs. new remaining dates."""
+    if not plan:
+        return []
+    cy = lang == "cyrl"
+    if not plan.get("rebuild"):
+        return ["", "ℹ️ Жорий сикл саналари ўзгаришсиз қолдирилди." if cy
+                else "ℹ️ Joriy sikl sanalari o‘zgarishsiz qoldirildi."]
+    preserved = list(plan.get("preserved") or [])
+    upcoming = list(plan.get("upcoming") or [])
+    kept = html.escape(format_uz_date_list(preserved, lang)) if preserved else "—"
+    fresh = html.escape(format_uz_date_list(upcoming, lang)) if upcoming else "—"
+    if cy:
+        return ["", f"✅ Ўтилган дарслар ({len(preserved)} та) — ўзгармайди: <code>{kept}</code>",
+                f"🗓 Қолган дарслар ({len(upcoming)} та) — янги саналар: <code>{fresh}</code>"]
+    return ["", f"✅ O‘tilgan darslar ({len(preserved)} ta) — o‘zgarmaydi: <code>{kept}</code>",
+            f"🗓 Qolgan darslar ({len(upcoming)} ta) — yangi sanalar: <code>{fresh}</code>"]
+
+
 def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
     esc = html.escape
     cy = lang == "cyrl"
@@ -2924,6 +2969,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
     )
     if action == "schedule":
         lines += [group_line, *_schedule_change_lines(payload["old"], payload["new"], lang)]
+        lines += _schedule_plan_lines(payload.get("plan") or {}, lang)
     elif action in {"payment", "payment_revert"}:
         lines += [student_line, group_line, f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>"]
         if int(payload.get("amount") or 0) > 0:
@@ -3053,6 +3099,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             lines += _schedule_change_lines(
                 changes["schedule"]["old"], changes["schedule"]["new"], lang
             )
+            lines += _schedule_plan_lines(changes["schedule"].get("plan") or {}, lang)
     elif action == "group_freeze":
         freeze = bool(payload.get("freeze", True))
         lines += [
@@ -3215,10 +3262,15 @@ async def _run_schedule_change(
     """Existing "⏰/📆/🔢" schedule flow: rebuild cycle sheet + Audit_Log + broadcast."""
     from app.handlers.groups_info import _broadcast_group_update
 
+    from app.handlers.groups_info import remaining_schedule_dates
+
     sheets = get_sheets_manager()
+    old_group = await asyncio.to_thread(sheets.get_group, group_name) or {}
+    completed = int(old_group.get("Otilgan_Dars_Hisoblagich") or 0)
     # Same rule as the buttons: only a lesson day / count change regenerates
-    # the taqvim; a time-only change keeps the existing dates.
-    final_dates, _rebuilt = await asyncio.to_thread(
+    # the taqvim (and then only the remaining dates); a time-only change keeps
+    # every existing date and updates Dars_Vaqti alone.
+    final_dates, rebuilt = await asyncio.to_thread(
         sheets.apply_schedule_change,
         group_name,
         int(new["count"]),
@@ -3227,9 +3279,9 @@ async def _run_schedule_change(
     )
     await database.set_group_lesson_time(group_name, str(new["time"]))
     change_items: list[tuple[str, str, str]] = []
-    if str(new["count"]) != str(old["count"]):
+    if rebuilt and str(new["count"]) != str(old["count"]):
         change_items.append(("Oylik_Dars_Soni", str(old["count"]), str(new["count"])))
-    if parse_weekdays(old["days"]) != list(new["days_idx"]):
+    if rebuilt and parse_weekdays(old["days"]) != list(new["days_idx"]):
         change_items.append(("Dars_Kunlari", old["days"], new["days"]))
     if str(new["time"]).strip() != str(old["time"]).strip():
         change_items.append(("Dars_Vaqti", old["time"], new["time"]))
@@ -3245,7 +3297,7 @@ async def _run_schedule_change(
         sheets,
         group_name,
         change_items=change_items or [("Dars_Vaqti", old["time"], new["time"])],
-        dates_list=final_dates,
+        dates_list=remaining_schedule_dates(final_dates, completed) if rebuilt else None,
         triggered_by_user_id=actor_id,
     )
 

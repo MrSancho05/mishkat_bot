@@ -439,6 +439,62 @@ def _parse_lesson_count(value: Any, default: int = 12) -> int:
         return default
 
 
+def plan_remaining_cycle_slots(
+    preserved_cols: list[dict[str, Any]],
+    lesson_days: list[int],
+    count: int,
+    daily_lessons: int,
+    anchor_date: date,
+    sheet_year: int,
+) -> tuple[list[str], list[tuple[date, int]]]:
+    """
+    Lesson-day change in the middle of a cycle: the already completed date
+    columns stay exactly as they are (headers returned unchanged), and only
+    ``count - len(preserved)`` remaining slots are generated with the new
+    weekdays, starting at ``anchor_date`` (today, or tomorrow once today's
+    lesson time has passed) or right after the last preserved lesson if that
+    one lies in the future. Returns (preserved headers, upcoming slots).
+    """
+    preserved_strs = [
+        dc.get("canonical") or dc.get("label") or dc["date_str"] for dc in preserved_cols
+    ]
+    prev_date: Optional[date] = None
+    prev_session = 1
+    running_year = sheet_year
+    for dc in preserved_cols:
+        try:
+            d_val, m_val = map(int, str(dc["date_str"]).split(".")[:2])
+            if prev_date and m_val < prev_date.month:
+                running_year += 1
+            prev_date = date(running_year, m_val, d_val)
+            prev_session = int(dc.get("session") or 1)
+        except ValueError:
+            pass
+
+    remaining_count = max(0, int(count) - len(preserved_cols))
+    upcoming: list[tuple[date, int]] = []
+    if remaining_count > 0:
+        if (
+            prev_date
+            and prev_date >= anchor_date
+            and daily_lessons >= 2
+            and prev_session < 2
+            and prev_date.weekday() in lesson_days
+        ):
+            # Finish the second session of the last preserved day first.
+            upcoming.append((prev_date, 2))
+        if prev_date and prev_date >= anchor_date:
+            upcoming_start = prev_date + timedelta(days=1)
+        else:
+            upcoming_start = anchor_date
+        still_needed = remaining_count - len(upcoming)
+        if still_needed > 0:
+            upcoming.extend(
+                generate_cycle_slots(upcoming_start, lesson_days, still_needed, daily_lessons)
+            )
+    return preserved_strs, upcoming
+
+
 def calendar_rebuild_needed(
     old_group: Optional[dict[str, Any]],
     new_days: Any = None,
@@ -5948,6 +6004,74 @@ class SheetsManager:
                 ]
         return []
 
+    def preview_schedule_change(
+        self,
+        group_name: str,
+        new_lesson_count: int,
+        new_days: str | list[int],
+        new_time: str,
+        new_daily: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """
+        What a schedule edit WILL do, without writing anything:
+        * rebuild=False (days / count / daily unchanged, e.g. only Dars_Vaqti):
+          ``current`` = the untouched active cycle dates.
+        * rebuild=True: ``preserved`` = dates of the completed lessons (kept
+          exactly), ``upcoming`` = only the remaining lessons recalculated from
+          today with the new days. Same planner as rebuild_active_cycle_sheet.
+        """
+        with self._lock:
+            group = self.get_group(group_name)
+            if not group:
+                raise ValueError(f"Group '{group_name}' not found in Guruhlar")
+            daily_changed = new_daily is not None and get_group_daily_lessons(
+                {"Kunlik_Dars_Soni": new_daily}
+            ) != get_group_daily_lessons(group)
+            rebuild = daily_changed or calendar_rebuild_needed(group, new_days, new_lesson_count)
+            current = self.active_cycle_date_strs(group_name)
+            if not rebuild:
+                return {"rebuild": False, "current": current, "preserved": current,
+                        "upcoming": [], "completed": len(current)}
+
+            lesson_days = (
+                parse_weekdays(new_days)
+                if isinstance(new_days, str)
+                else sorted({int(d) for d in new_days})
+            )
+            count = int(new_lesson_count)
+            daily = get_group_daily_lessons(
+                {"Kunlik_Dars_Soni": new_daily} if new_daily is not None else group
+            )
+            now_dt = now_tashkent()
+            anchor_date = _get_anchor_date_for_schedule(now_dt, str(new_time))
+            completed = int(group.get("Otilgan_Dars_Hisoblagich") or 0)
+
+            ss = self._get_spreadsheet()
+            active_cycle: Optional[dict[str, Any]] = None
+            sheet_year = now_dt.year
+            for y in (now_dt.year, now_dt.year - 1):
+                try:
+                    ws = self._open_group_year_ws(ss, group_name, y)
+                except gspread.WorksheetNotFound:
+                    continue
+                parsed = self.parse_cycles_from_sheet(ws)
+                if parsed:
+                    active_cycle = parsed[-1]
+                    sheet_year = y
+                    break
+
+            if active_cycle is None or completed <= 0:
+                slots = generate_cycle_slots(anchor_date, lesson_days, count, daily)
+                return {"rebuild": True, "current": current, "preserved": [],
+                        "upcoming": slot_headers(slots, daily), "completed": 0}
+            preserved_cols = active_cycle["date_columns"][:completed]
+            preserved, upcoming_slots = plan_remaining_cycle_slots(
+                preserved_cols, lesson_days, count, daily, anchor_date, sheet_year
+            )
+            return {"rebuild": True, "current": current, "preserved": preserved,
+                    "upcoming": slot_headers(upcoming_slots, daily),
+                    "completed": len(preserved)}
+
     def apply_schedule_change(
         self,
         group_name: str,
@@ -6234,50 +6358,13 @@ class SheetsManager:
                 self._execute_with_retry(ss.batch_update, {"requests": requests})
                 return date_strs
 
-            # Mid-cycle change: completed_lessons > 0
+            # Mid-cycle change: completed_lessons > 0. The completed lessons keep
+            # their exact dates (and attendance); ONLY the remaining ones are
+            # recalculated from today (Asia/Tashkent) with the new lesson days.
             preserved_cols = active_cycle["date_columns"][:completed_lessons]
-            # Keep the exact header (incl. a "(1)"/"(2)" double-lesson suffix).
-            preserved_date_strs = [
-                dc.get("canonical") or dc.get("label") or dc["date_str"]
-                for dc in preserved_cols
-            ]
-
-            prev_date: Optional[date] = None
-            prev_session = 1
-            running_year = sheet_year
-            for dc in preserved_cols:
-                try:
-                    d_val, m_val = map(int, dc["date_str"].split(".")[:2])
-                    if prev_date and m_val < prev_date.month:
-                        running_year += 1
-                    prev_date = date(running_year, m_val, d_val)
-                    prev_session = int(dc.get("session") or 1)
-                except ValueError:
-                    pass
-
-            remaining_count = max(0, count - len(preserved_cols))
-            upcoming_slots: list[tuple[date, int]] = []
-            if remaining_count > 0:
-                if (
-                    prev_date
-                    and prev_date >= anchor_date
-                    and daily_lessons >= 2
-                    and prev_session < 2
-                    and prev_date.weekday() in lesson_days
-                ):
-                    # Finish the second session of the last preserved day first.
-                    upcoming_slots.append((prev_date, 2))
-                if prev_date and prev_date >= anchor_date:
-                    upcoming_start = prev_date + timedelta(days=1)
-                else:
-                    upcoming_start = anchor_date
-                still_needed = remaining_count - len(upcoming_slots)
-                if still_needed > 0:
-                    upcoming_slots.extend(
-                        generate_cycle_slots(
-                            upcoming_start, lesson_days, still_needed, daily_lessons
-                        )
-                    )
+            preserved_date_strs, upcoming_slots = plan_remaining_cycle_slots(
+                preserved_cols, lesson_days, count, daily_lessons, anchor_date, sheet_year
+            )
             upcoming_date_strs = slot_headers(upcoming_slots, daily_lessons)
             final_date_strs = preserved_date_strs + upcoming_date_strs
 

@@ -4,7 +4,7 @@ import html
 import inspect
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any, Optional
 
 import aiosqlite
@@ -100,7 +100,6 @@ from app.sheets import (
     get_group_daily_lessons,
     is_group_row_frozen,
     generate_cycle_slots,
-    slot_headers,
     COLOR_HEADER_GRAY,
     STUDENT_HEADERS,
     SheetsManager,
@@ -339,6 +338,32 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "edit_schedule_preserved_note": (
             "ℹ️ <i>O‘tilgan {completed} ta dars va ularning davomati saqlab qolinadi.</i>\n\n"
+        ),
+        "edit_schedule_time_only_preview": (
+            "⏰ <b>Dars vaqti o‘zgarishini tasdiqlaysizmi?</b>\n\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "📆 Dars kunlari: <b>{days}</b>\n"
+            "⏰ Yangi dars vaqti: <b>{time}</b>\n\n"
+            "ℹ️ Joriy sikl sanalari o‘zgarishsiz qoldirildi.\n\n"
+            "<i>Tasdiqlasangiz, faqat dars vaqti yangilanadi va ustoz, talabalar, "
+            "ota-onalar hamda guruh chatiga qisqa xabar yuboriladi.</i>"
+        ),
+        "edit_schedule_days_preview": (
+            "📅 <b>Dars kunlari o‘zgarishini tasdiqlaysizmi?</b>\n\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🔢 Oylik darslar soni: <b>{count} ta</b>\n"
+            "📆 Yangi dars kunlari: <b>{days}</b>\n"
+            "⏰ Dars vaqti: <b>{time}</b>\n\n"
+            "✅ <b>O‘tilgan darslar ({completed} ta) — sanalari o‘zgarmaydi:</b>\n"
+            "<code>{preserved_list}</code>\n\n"
+            "🗓 <b>Qolgan darslar ({remaining} ta) — yangi sanalar:</b>\n"
+            "<code>{upcoming_list}</code>\n\n"
+            "<i>Tasdiqlasangiz, faqat qolgan dars sanalari Google Sheets'da yangilanadi "
+            "(o‘tilgan darslar va davomat saqlanadi) va barcha ishtirokchilarga xabar yuboriladi.</i>"
+        ),
+        "edit_time_saved_notice": (
+            "✅ <b>{group}</b> guruhining dars vaqti yangilandi. Joriy sikl sanalari "
+            "o‘zgarishsiz qoldi. (Xabar yuborildi: <b>{sent_count} ta</b>)"
         ),
         "edit_schedule_saved_broadcast": (
             "✅ <b>{group}</b> guruhi jadvali yangilandi va barcha ishtirokchilarga "
@@ -598,6 +623,32 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "edit_schedule_preserved_note": (
             "ℹ️ <i>Ўтилган {completed} та дарс ва уларнинг давомати сақлаб қолинади.</i>\n\n"
+        ),
+        "edit_schedule_time_only_preview": (
+            "⏰ <b>Дарс вақти ўзгаришини тасдиқлайсизми?</b>\n\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "📆 Дарс кунлари: <b>{days}</b>\n"
+            "⏰ Янги дарс вақти: <b>{time}</b>\n\n"
+            "ℹ️ Жорий сикл саналари ўзгаришсиз қолдирилди.\n\n"
+            "<i>Тасдиқласангиз, фақат дарс вақти янгиланади ва устоз, талабалар, "
+            "ота-оналар ҳамда гуруҳ чатига қисқа хабар юборилади.</i>"
+        ),
+        "edit_schedule_days_preview": (
+            "📅 <b>Дарс кунлари ўзгаришини тасдиқлайсизми?</b>\n\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🔢 Ойлик дарслар сони: <b>{count} та</b>\n"
+            "📆 Янги дарс кунлари: <b>{days}</b>\n"
+            "⏰ Дарс вақти: <b>{time}</b>\n\n"
+            "✅ <b>Ўтилган дарслар ({completed} та) — саналари ўзгармайди:</b>\n"
+            "<code>{preserved_list}</code>\n\n"
+            "🗓 <b>Қолган дарслар ({remaining} та) — янги саналар:</b>\n"
+            "<code>{upcoming_list}</code>\n\n"
+            "<i>Тасдиқласангиз, фақат қолган дарс саналари Google Sheets'да янгиланади "
+            "(ўтилган дарслар ва давомат сақланади) ва барча иштирокчиларга хабар юборилади.</i>"
+        ),
+        "edit_time_saved_notice": (
+            "✅ <b>{group}</b> гуруҳининг дарс вақти янгиланди. Жорий сикл саналари "
+            "ўзгаришсиз қолди. (Хабар юборилди: <b>{sent_count} та</b>)"
         ),
         "edit_schedule_saved_broadcast": (
             "✅ <b>{group}</b> гуруҳи жадвали янгиланди ва барча иштирокчиларга "
@@ -1909,62 +1960,41 @@ def _schedule_confirm_kb(group_name: str, lang: str) -> InlineKeyboardMarkup:
     )
 
 
-async def _build_schedule_preview_dates(
-    sheets: SheetsManager,
-    group_name: str,
-    group: dict[str, Any],
-    new_count: int,
-    new_days_indices: list[int],
-    daily: Optional[int] = None,
-) -> tuple[list[str], int]:
-    today = today_tashkent()
-    daily_lessons = 2 if int(daily or get_group_daily_lessons(group)) >= 2 else 1
-    completed_lessons = int(group.get("Otilgan_Dars_Hisoblagich") or 0)
-    existing_info = await asyncio.to_thread(
-        sheets.get_cycle_dates_with_status, group_name
-    )
+def remaining_schedule_dates(final_dates: list[str], completed: int) -> list[str]:
+    """The newly scheduled (remaining) dates after a lesson-day change."""
+    completed = max(0, int(completed or 0))
+    return list(final_dates[completed:]) if completed < len(final_dates) else list(final_dates)
 
-    if completed_lessons <= 0:
-        start_date = today
-        if existing_info:
-            full_iso = existing_info[0].get("full_date", "")
-            if full_iso:
-                try:
-                    start_date = date.fromisoformat(full_iso)
-                except ValueError:
-                    start_date = today
-        slots = generate_cycle_slots(
-            start_date, new_days_indices, new_count, daily_lessons
+
+def schedule_preview_text(
+    plan: dict[str, Any], group_name: str, count: int, days_display: str, new_time: str, lang: str
+) -> str:
+    """
+    Case A (days unchanged): time-only card, NO "Yangilangan sikl sanalari".
+    Case B (days changed): completed dates (kept) vs. remaining new dates.
+    """
+    time_text = html.escape(format_lesson_time_display(new_time, lang) or "—")
+    if not plan.get("rebuild"):
+        return _lt(
+            "edit_schedule_time_only_preview",
+            lang,
+            group=html.escape(group_name),
+            days=days_display,
+            time=time_text,
         )
-        return slot_headers(slots, daily_lessons), 0
-
-    preserved_info = existing_info[:completed_lessons]
-    preserved_strs = [
-        str(item.get("label") or item["date_str"]) for item in preserved_info
-    ]
-
-    last_preserved_date: Optional[date] = None
-    if preserved_info:
-        full_iso = preserved_info[-1].get("full_date", "")
-        if full_iso:
-            try:
-                last_preserved_date = date.fromisoformat(full_iso)
-            except ValueError:
-                last_preserved_date = None
-
-    if last_preserved_date and last_preserved_date >= today:
-        upcoming_start = last_preserved_date + timedelta(days=1)
-    else:
-        upcoming_start = today
-
-    remaining = max(0, new_count - len(preserved_strs))
-    upcoming_slots = (
-        generate_cycle_slots(upcoming_start, new_days_indices, remaining, daily_lessons)
-        if remaining > 0
-        else []
-    )
-    return preserved_strs + slot_headers(upcoming_slots, daily_lessons), len(
-        preserved_strs
+    preserved = list(plan.get("preserved") or [])
+    upcoming = list(plan.get("upcoming") or [])
+    return _lt(
+        "edit_schedule_days_preview",
+        lang,
+        group=html.escape(group_name),
+        count=count,
+        days=days_display,
+        time=time_text,
+        completed=len(preserved),
+        preserved_list=html.escape(format_uz_date_list(preserved, lang)) if preserved else "—",
+        remaining=len(upcoming),
+        upcoming_list=html.escape(format_uz_date_list(upcoming, lang)) if upcoming else "—",
     )
 
 
@@ -1987,21 +2017,17 @@ async def _prompt_schedule_edit_confirmation(
         )
         return
 
-    preview_dates, preserved_count = await _build_schedule_preview_dates(
-        sheets,
+    pending_daily = (await state.get_data()).get("pending_sched_daily")
+    plan = await asyncio.to_thread(
+        sheets.preview_schedule_change,
         group_name,
-        group,
         new_count,
-        new_days_indices,
-        (await state.get_data()).get("pending_sched_daily"),
+        list(new_days_indices),
+        new_time,
+        pending_daily,
     )
     days_latn = _format_days_from_indices(new_days_indices, "latn")
     days_display = _format_days_from_indices(new_days_indices, lang)
-    preserved_note = (
-        _lt("edit_schedule_preserved_note", lang, completed=preserved_count)
-        if preserved_count > 0
-        else ""
-    )
 
     await state.update_data(
         edit_group_name=group["Guruh_Nomi"].strip(),
@@ -2012,17 +2038,8 @@ async def _prompt_schedule_edit_confirmation(
     )
     await state.set_state(CONFIRM_SCHEDULE_STATE)
 
-    text = _lt(
-        "edit_schedule_confirm_preview",
-        lang,
-        group=html.escape(group["Guruh_Nomi"].strip()),
-        count=new_count,
-        days=days_display,
-        time=html.escape(format_lesson_time_display(new_time, lang) or "—"),
-        dates_list=(
-            format_uz_date_list(preview_dates, lang) if preview_dates else "—"
-        ),
-        preserved_note=preserved_note,
+    text = schedule_preview_text(
+        plan, group["Guruh_Nomi"].strip(), new_count, days_display, new_time, lang
     )
     kb = _schedule_confirm_kb(group["Guruh_Nomi"].strip(), lang)
     await (target_msg.edit_text if edit else target_msg.answer)(
@@ -5158,6 +5175,7 @@ async def cb_edit_group_schedule_confirm(
     change_items: list[tuple[str, str, str]] = []
     if str(new_count) != old_count.strip():
         change_items.append(("Oylik_Dars_Soni", old_count, str(new_count)))
+    # Normalized weekday sets (Latin / Cyrillic, any spelling) are compared.
     if parse_weekdays(old_days) != sorted(days_indices):
         change_items.append(("Dars_Kunlari", old_days, days_str))
     if new_time.strip() != old_time.strip():
@@ -5181,7 +5199,8 @@ async def cb_edit_group_schedule_confirm(
             await database.set_group_daily_lessons(group_name, new_daily)
         # Taqvim is rebuilt only when days / lesson count / daily lessons change;
         # a lesson-time-only edit keeps every existing date and cycle progress.
-        final_dates, _rebuilt = await asyncio.to_thread(
+        preserved_n = int(old_group.get("Otilgan_Dars_Hisoblagich") or 0) if old_group else 0
+        final_dates, rebuilt = await asyncio.to_thread(
             sheets.apply_schedule_change,
             group_name,
             new_count,
@@ -5199,17 +5218,22 @@ async def cb_edit_group_schedule_confirm(
         return
 
     await database.set_group_lesson_time(group_name, new_time)
+    if not rebuilt:
+        # Case A: only Dars_Vaqti changed -> concise time notice, no dates.
+        change_items = [item for item in change_items if item[0] == "Dars_Vaqti"] or [
+            ("Dars_Vaqti", old_time, new_time)
+        ]
     sent_count = await _broadcast_group_update(
         callback.bot,
         sheets,
         group_name,
         change_items=change_items,
-        dates_list=final_dates,
+        dates_list=remaining_schedule_dates(final_dates, preserved_n) if rebuilt else None,
         triggered_by_user_id=user_id,
     )
 
     notice = _lt(
-        "edit_schedule_saved_broadcast",
+        "edit_schedule_saved_broadcast" if rebuilt else "edit_time_saved_notice",
         lang,
         group=html.escape(group_name),
         sent_count=sent_count,
