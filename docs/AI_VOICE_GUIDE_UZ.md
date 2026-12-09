@@ -1,6 +1,6 @@
 # Mishkat AI yordamchisi — foydalanish yo‘riqnomasi
 
-**Mishkat Nodavlat Ta'lim Muassasasi** Telegram botidagi AI yordamchi orqali
+**Mishkat NTM** Telegram botidagi AI yordamchi orqali
 ishlarni **matn** yoki **ovozli xabar** bilan bajarish mumkin. Bot sizning
 gapingizni tushunadi, kerakli ma’lumotni Google Sheets / bazadan o‘qiydi va
 har qanday o‘zgarishni **avval qoralama karta** ko‘rinishida ko‘rsatadi.
@@ -183,5 +183,4 @@ AI yordamchi ota-onalar uchun ham **o‘chirilgan**. Bot menyusi:
 - **Karta eskirdi?** — 10 daqiqadan keyin buyruqni qaytadan yuboring.
 - **Xatoni qaytarish** — yo‘qlamani tozalash, to‘lovni bekor qilish, mavzuni o‘chirish, avvalgi qarzni tahrirlash/o‘chirish buyruqlaridan foydalaning.
 
-Hurmat bilan,
-Mishkat Nodavlat Ta'lim Muassasasi!
+Mishkat NTM Ma'muriyati

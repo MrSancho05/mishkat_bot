@@ -144,8 +144,8 @@ CANCEL_TEXTS = {t("btn_cancel", "latn"), t("btn_cancel", "cyrl")}
 BACK_TEXTS = {t("btn_back", "latn"), t("btn_back", "cyrl")}
 
 OFFICIAL_SIGNATURE: dict[str, str] = {
-    "latn": "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
-    "cyrl": "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+    "latn": "Mishkat NTM Ma'muriyati",
+    "cyrl": "Мишкат НТМ Маъмурияти",
 }
 
 LOCAL_TEXTS: dict[str, dict[str, str]] = {

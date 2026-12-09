@@ -131,7 +131,10 @@ LESSON_DURATION_MINUTES: int = max(
 # Public centre info for the Guest menu ("📍 Manzil va aloqa").
 # Set these in .env; empty values are hidden from the message.
 # ----------------------------------------------------------------------
-CENTER_NAME: str = os.getenv("CENTER_NAME", "Mishkat Nodavlat Ta'lim Muassasasi").strip()
+# Monthly fee (so'm) given to every group that has none configured: the startup
+# backfill (silent, no Telegram messages) and every newly created group.
+DEFAULT_GROUP_FEE: int = 425000
+CENTER_NAME: str = os.getenv("CENTER_NAME", "Mishkat NTM").strip()
 CENTER_ADDRESS: str = os.getenv("CENTER_ADDRESS", "").strip()
 CENTER_LANDMARK: str = os.getenv("CENTER_LANDMARK", "").strip()
 CENTER_PHONE: str = os.getenv("CENTER_PHONE", "").strip()

@@ -392,7 +392,7 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "teacher_manage_delete_purged": (
             "\n🧹 Ustozning bot hisobi va guruh biriktirmalari to‘liq tozalandi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "teacher_manage_delete_notify_teacher": (
             "ℹ️ Sizning ustozlik hisobingiz administrator tomonidan tizimdan o‘chirildi."
@@ -423,54 +423,54 @@ TEXTS: dict[str, dict[str, str]] = {
             "Assalomu alaykum, <b>{student_name}</b>!\n"
             "Siz avvalgi «<b>{old_group}</b>» guruhingizda qolgan holda qo‘shimcha ravishda "
             "«<b>{new_group}</b>» guruhiga ham qabul qilindingiz.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_move_student": (
             "🔄 <b>Guruhingiz o‘zgartirildi!</b>\n\n"
             "Assalomu alaykum, <b>{student_name}</b>!\n"
             "Siz «<b>{old_group}</b>» guruhidan «<b>{new_group}</b>» guruhiga o‘tkazildingiz.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_dual_father": (
             "📚 <b>Qo‘shimcha guruh xabarnomasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n"
             "Farzandingiz <b>{student_name}</b> avvalgi «<b>{old_group}</b>» guruhida o‘qishini "
             "davom ettirgan holda qo‘shimcha ravishda «<b>{new_group}</b>» guruhiga ham qo‘shildi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_dual_mother": (
             "📚 <b>Qo‘shimcha guruh xabarnomasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n"
             "Farzandingiz <b>{student_name}</b> avvalgi «<b>{old_group}</b>» guruhida o‘qishini "
             "davom ettirgan holda qo‘shimcha ravishda «<b>{new_group}</b>» guruhiga ham qo‘shildi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_move_father": (
             "🔄 <b>Guruh o‘zgarishi xabarnomasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n"
             "Farzandingiz <b>{student_name}</b> «<b>{old_group}</b>» guruhidan "
             "«<b>{new_group}</b>» guruhiga o‘tkazildi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_move_mother": (
             "🔄 <b>Guruh o‘zgarishi xabarnomasi</b>\n\n"
             "Assalomu alaykum, hurmatli <b>{parent_name}</b>!\n"
             "Farzandingiz <b>{student_name}</b> «<b>{old_group}</b>» guruhidan "
             "«<b>{new_group}</b>» guruhiga o‘tkazildi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_new_teacher": (
             "👨‍🏫 <b>Guruhingizga talaba qo‘shildi!</b>\n\n"
             "📚 Guruh: <b>{new_group}</b>\n"
             "👤 Talaba: <b>{student_name}</b> (<code>{student_id}</code>)\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "stu_transfer_notify_old_teacher_moved": (
             "ℹ️ <b>Talaba boshqa guruhga o‘tkazildi</b>\n\n"
             "👤 Talaba: <b>{student_name}</b>\n"
             "📤 Avvalgi guruh: <b>{old_group}</b>\n"
             "📥 Yangi guruh: <b>{new_group}</b>\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
 
         # Admin Management & Invite (?start=adm_<CODE>)
@@ -604,7 +604,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_admin_courses": "📚 Kurslarni boshqarish",
         "guest_welcome": (
             "Assalomu alaykum, <b>{name}</b>! 🌟\n\n"
-            "<b>Mishkat Nodavlat Ta'lim Muassasasi</b>ning rasmiy botiga xush kelibsiz!\n\n"
+            "<b>Mishkat NTM</b>ning rasmiy botiga xush kelibsiz!\n\n"
             "Bu yerda siz:\n"
             "📚 kurslarimiz va narxlari bilan tanishishingiz,\n"
             "✍️ o‘zingizga ma'qul kursga ariza qoldirishingiz,\n"
@@ -664,7 +664,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "ℹ️ Ushbu guruh allaqachon o‘quv markazi tizimiga ulangan va eslatmalar faol!\n\n"
             "Bu buyruq faqat markaz ma’muriyati (admin) tomonidan guruhni birinchi marta "
             "ulash uchun ishlatiladi — sizdan hech qanday qo‘shimcha harakat talab etilmaydi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "link_group_admin_only": (
             "⚠️ Bu buyruq faqat o‘quv markazi admini uchun mo‘ljallangan. "
@@ -801,7 +801,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "👨‍🏫 Ertaga <b>{guruh_nomi}</b> individual guruhi bilan dars kuningiz "
             "({hafta_kuni}). Vaqt kelishilgan tartibda belgilangan — talaba bilan "
             "dars vaqtini kelishib olishingizni eslatamiz.\n\n"
-            "Hurmat bilan, Mishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         # Attendance: double lessons + "🚫 Bugungi dars bo‘lmaydi"
         "attendance_select_session": (
@@ -835,7 +835,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "📅 Sana: <b>{date}</b>{session_line}\n"
             "➡️ Dars o‘quv oyi oxiriga ko‘chirildi: <b>{new_date}</b>\n\n"
             "👨‍🏫 Ustoz: {teacher_name}\n"
-            "Hurmat bilan, Mishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         # Teacher attendance escalation (counted from the lesson END)
         "attendance_alert_session_line": "\n🔁 Dars: <b>{n}-dars</b>",
@@ -1170,7 +1170,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "📅 Sana: <b>{date}</b>\n"
             "📖 Mavzu: <b>{topic_title}</b>\n\n"
             "📝 <b>Darsda o‘tiladigan mavzular / vazifa:</b>\n{lesson_details}\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "topic_cancelled": "❌ Dars mavzusi va rejasini kiritish bekor qilindi.",
 
@@ -1271,20 +1271,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "attendance_btn_other_day": "🗓 Boshqa kun",
         "attendance_past_date_notice": "⚠️ O'tib ketgan ({sana}) gi dars yo'qlamasi qilindi\n\n",
         "attendance_topic_line": "📖 Mavzu: \"{mavzu}\"\n",
-        "attendance_signature": "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
+        "attendance_signature": "Mishkat NTM Ma'muriyati",
         "attendance_student_present": (
             "🟢 Hurmatli <b>{talaba_ismi}</b>,\n\n"
             "Siz <b>{guruh_nomi}</b> guruhida <b>{sana_uz} ({hafta_kuni})</b> kungi o'tkazilgan <b>{dars_raqami}-dars</b>ga qatnashdingiz.\n"
             "{mavzu_qatori}Biz sizning bilim olishdagi qat'iyatingiz va ishtiyoqingizni yuqori baholaymiz."
             "{talaba_qarz_eslatmasi}\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_student_absent": (
             "🔴 Hurmatli <b>{talaba_ismi}</b>,\n\n"
             "Siz <b>{guruh_nomi}</b> guruhida <b>{sana_uz} ({hafta_kuni})</b> kungi o'tkazilgan <b>{dars_raqami}-dars</b>da qatnashmadingiz.\n"
             "{mavzu_qatori}Yangi mavzularni o'tkazib yubormaslik uchun dars materiallari va uyga vazifalarni ko'rib chiqishingizni tavsiya qilamiz. Keyingi darsda sizni albatta kutamiz!"
             "{talaba_qarz_eslatmasi}\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_student_debt_note": (
             "\n\n💳 Eslatma: Joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lov hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
@@ -1294,14 +1294,14 @@ TEXTS: dict[str, dict[str, str]] = {
             "Farzandingiz <b>{talaba_ismi}</b> <b>{guruh_nomi}</b> guruhida <b>{sana_uz} ({hafta_kuni})</b> kungi o'tkazilgan <b>{dars_raqami}-dars</b>ga qatnashdi.\n"
             "{mavzu_qatori}Biz farzandingizning bilim olishdagi qat'iyati va intilishini yuqori baholaymiz!"
             "{ota_ona_qarz_eslatmasi}\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_parent_absent": (
             "🔴 Assalomu alaykum, hurmatli {ota_ona_ismi}!\n\n"
             "Farzandingiz <b>{talaba_ismi}</b> <b>{guruh_nomi}</b> guruhida <b>{sana_uz} ({hafta_kuni})</b> kungi o'tkazilgan <b>{dars_raqami}-dars</b>da qatnashmadi.\n"
             "{mavzu_qatori}Yangi mavzularni o'tkazib yubormaslik uchun dars materiallari va uyga vazifalarni ko'rib chiqishini tavsiya qilamiz. Keyingi darsda albatta kutib qolamiz!"
             "{ota_ona_qarz_eslatmasi}\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_parent_debt_note": (
             "\n\n💳 Eslatma: Farzandingizning joriy o'quv oyi uchun <b>{qarz_summasi} so'm</b> to'lovi hali amalga oshirilmagan. To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n"
@@ -1448,7 +1448,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Assalomu alaykum, <b>{student_name}</b>!\n"
             "Siz <b>{date}</b> kungi <b>{group}</b> guruhi darsida qatnasha olmadingiz (Kelmadi ❌).\n"
             "Iltimos, keyingi darsgacha o‘tilgan mavzuni ko‘rib chiqib, tayyorlanib keling.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_notify_absent_parent": (
             "🔴 <b>Davomat xabarnomasi</b>\n\n"
@@ -1456,7 +1456,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Sizga shuni ma'lum qilamizki, farzandingiz <b>{student_name}</b> "
             "<b>{date}</b> kungi <b>{group}</b> guruhi darsida qatnashmadi (Kelmadi ❌).\n"
             "Iltimos, darslarga muntazam qatnashishini nazorat qilib borishingizni so‘raymiz.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_notify_updated_present": (
             "🔄 <b>Davomat holati yangilandi</b>\n\n"
@@ -1471,7 +1471,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "<b>{date}</b> kungi <b>{group}</b> guruhi darsidagi holatingiz "
             "<b>Kelmadi ❌</b> deb yangilandi.\n"
             "Iltimos, o‘tilgan mavzuni mustaqil o‘zlashtirib, keyingi darsga tayyorlanib keling.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_notify_updated_absent_parent": (
             "🔄 <b>Davomat holati yangilandi</b>\n\n"
@@ -1479,7 +1479,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Sizga ma'lum qilamizki, farzandingiz <b>{student_name}</b>ning "
             "<b>{date}</b> kungi <b>{group}</b> guruhi darsidagi davomati "
             "<b>Kelmadi ❌</b> deb yangilandi.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "attendance_topic_addon": (
             "\n\n📚 Mavzu: <b>{topic_title}</b>\n"
@@ -2002,7 +2002,7 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "teacher_manage_delete_purged": (
             "\n🧹 Устознинг бот ҳисоби ва гуруҳ бириктирмалари тўлиқ тозаланди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "teacher_manage_delete_notify_teacher": (
             "ℹ️ Сизнинг устозлик ҳисобингиз администратор томонидан тизимдан ўчирилди."
@@ -2033,54 +2033,54 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ассалому алайкум, <b>{student_name}</b>!\n"
             "Сиз аввалги «<b>{old_group}</b>» гуруҳингизда қолган ҳолда қўшимча равишда "
             "«<b>{new_group}</b>» гуруҳига ҳам қабул қилиндингиз.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_move_student": (
             "🔄 <b>Гуруҳингиз ўзгартирилди!</b>\n\n"
             "Ассалому алайкум, <b>{student_name}</b>!\n"
             "Сиз «<b>{old_group}</b>» гуруҳидан «<b>{new_group}</b>» гуруҳига ўтказилдингиз.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_dual_father": (
             "📚 <b>Қўшимча гуруҳ хабарномаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n"
             "Фарзандингиз <b>{student_name}</b> аввалги «<b>{old_group}</b>» гуруҳида ўқишини "
             "давом эттирган ҳолда қўшимча равишда «<b>{new_group}</b>» гуруҳига ҳам қўшилди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_dual_mother": (
             "📚 <b>Қўшимча гуруҳ хабарномаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n"
             "Фарзандингиз <b>{student_name}</b> аввалги «<b>{old_group}</b>» гуруҳида ўқишини "
             "давом эттирган ҳолда қўшимча равишда «<b>{new_group}</b>» гуруҳига ҳам қўшилди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_move_father": (
             "🔄 <b>Гуруҳ ўзгариши хабарномаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n"
             "Фарзандингиз <b>{student_name}</b> «<b>{old_group}</b>» гуруҳидан "
             "«<b>{new_group}</b>» гуруҳига ўтказилди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_move_mother": (
             "🔄 <b>Гуруҳ ўзгариши хабарномаси</b>\n\n"
             "Ассалому алайкум, ҳурматли <b>{parent_name}</b>!\n"
             "Фарзандингиз <b>{student_name}</b> «<b>{old_group}</b>» гуруҳидан "
             "«<b>{new_group}</b>» гуруҳига ўтказилди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_new_teacher": (
             "👨‍🏫 <b>Гуруҳингизга талаба қўшилди!</b>\n\n"
             "📚 Гуруҳ: <b>{new_group}</b>\n"
             "👤 Талаба: <b>{student_name}</b> (<code>{student_id}</code>)\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "stu_transfer_notify_old_teacher_moved": (
             "ℹ️ <b>Талаба бошқа гуруҳга ўтказилди</b>\n\n"
             "👤 Талаба: <b>{student_name}</b>\n"
             "📤 Аввалги гуруҳ: <b>{old_group}</b>\n"
             "📥 Янги гуруҳ: <b>{new_group}</b>\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
 
         # Admin Management & Invite (?start=adm_<CODE>)
@@ -2214,7 +2214,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_admin_courses": "📚 Курсларни бошқариш",
         "guest_welcome": (
             "Ассалому алайкум, <b>{name}</b>! 🌟\n\n"
-            "<b>Мишкат Нодавлат Таълим Муассасаси</b>нинг расмий ботига хуш келибсиз!\n\n"
+            "<b>Мишкат НТМ</b>нинг расмий ботига хуш келибсиз!\n\n"
             "Бу ерда сиз:\n"
             "📚 курсларимиз ва нархлари билан танишишингиз,\n"
             "✍️ ўзингизга маъқул курсга ариза қолдиришингиз,\n"
@@ -2274,7 +2274,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "ℹ️ Ушбу гуруҳ аллақачон ўқув маркази тизимига уланган ва эслатмалар фаол!\n\n"
             "Бу буйруқ фақат марказ маъмурияти (админ) томонидан гуруҳни биринчи марта "
             "улаш учун ишлатилади — сиздан ҳеч қандай қўшимча ҳаракат талаб этилмайди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "link_group_admin_only": (
             "⚠️ Бу буйруқ фақат ўқув маркази админи учун мўлжалланган. "
@@ -2411,7 +2411,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "👨‍🏫 Эртага <b>{guruh_nomi}</b> индивидуал гуруҳи билан дарс кунингиз "
             "({hafta_kuni}). Вақт келишилган тартибда белгиланган — талаба билан "
             "дарс вақтини келишиб олишингизни эслатамиз.\n\n"
-            "Ҳурмат билан, Мишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         # Attendance: double lessons + "🚫 Бугунги дарс бўлмайди"
         "attendance_select_session": (
@@ -2445,7 +2445,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "📅 Сана: <b>{date}</b>{session_line}\n"
             "➡️ Дарс ўқув ойи охирига кўчирилди: <b>{new_date}</b>\n\n"
             "👨‍🏫 Устоз: {teacher_name}\n"
-            "Ҳурмат билан, Мишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         # Teacher attendance escalation (counted from the lesson END)
         "attendance_alert_session_line": "\n🔁 Дарс: <b>{n}-дарс</b>",
@@ -2780,7 +2780,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "📅 Сана: <b>{date}</b>\n"
             "📖 Мавзу: <b>{topic_title}</b>\n\n"
             "📝 <b>Дарсда ўтиладиган мавзулар / вазифа:</b>\n{lesson_details}\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "topic_cancelled": "❌ Дарс мавзуси ва режасини киритиш бекор қилинди.",
 
@@ -2881,20 +2881,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "attendance_btn_other_day": "🗓 Бошқа кун",
         "attendance_past_date_notice": "⚠️ Ўтиб кетган ({sana}) ги дарс йўқламаси қилинди\n\n",
         "attendance_topic_line": "📖 Мавзу: \"{mavzu}\"\n",
-        "attendance_signature": "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+        "attendance_signature": "Мишкат НТМ Маъмурияти",
         "attendance_student_present": (
             "🟢 Ҳурматли <b>{talaba_ismi}</b>,\n\n"
             "Сиз <b>{guruh_nomi}</b> гуруҳида <b>{sana_uz} ({hafta_kuni})</b> кунги ўтказилган <b>{dars_raqami}-дарс</b>га қатнашдингиз.\n"
             "{mavzu_qatori}Биз сизнинг билим олишдаги қатъиятингиз ва иштиёқингизни юқори баҳолаймиз."
             "{talaba_qarz_eslatmasi}\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_student_absent": (
             "🔴 Ҳурматли <b>{talaba_ismi}</b>,\n\n"
             "Сиз <b>{guruh_nomi}</b> гуруҳида <b>{sana_uz} ({hafta_kuni})</b> кунги ўтказилган <b>{dars_raqami}-дарс</b>да қатнашмадингиз.\n"
             "{mavzu_qatori}Янги мавзуларни ўтказиб юбормаслик учун дарс материаллари ва уйга вазифаларни кўриб чиқишингизни тавсия қиламиз. Кейинги дарсда сизни албатта кутамиз!"
             "{talaba_qarz_eslatmasi}\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_student_debt_note": (
             "\n\n💳 Эслатма: Жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлов ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
@@ -2904,14 +2904,14 @@ TEXTS: dict[str, dict[str, str]] = {
             "Фарзандингиз <b>{talaba_ismi}</b> <b>{guruh_nomi}</b> гуруҳида <b>{sana_uz} ({hafta_kuni})</b> кунги ўтказилган <b>{dars_raqami}-дарс</b>га қатнашди.\n"
             "{mavzu_qatori}Биз фарзандингизнинг билим олишдаги қатъияти ва интилишини юқори баҳолаймиз!"
             "{ota_ona_qarz_eslatmasi}\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_parent_absent": (
             "🔴 Ассалому алайкум, ҳурматли {ota_ona_ismi}!\n\n"
             "Фарзандингиз <b>{talaba_ismi}</b> <b>{guruh_nomi}</b> гуруҳида <b>{sana_uz} ({hafta_kuni})</b> кунги ўтказилган <b>{dars_raqami}-дарс</b>да қатнашмади.\n"
             "{mavzu_qatori}Янги мавзуларни ўтказиб юбормаслик учун дарс материаллари ва уйга вазифаларни кўриб чиқишини тавсия қиламиз. Кейинги дарсда албатта кутиб қоламиз!"
             "{ota_ona_qarz_eslatmasi}\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_parent_debt_note": (
             "\n\n💳 Эслатма: Фарзандингизнинг жорий ўқув ойи учун <b>{qarz_summasi} сўм</b> тўлови ҳали амалга оширилмаган. Тўловларни ўз вақтида амалга оширишингиз сўралади.\n"
@@ -3058,7 +3058,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ассалому алайкум, <b>{student_name}</b>!\n"
             "Сиз <b>{date}</b> кунги <b>{group}</b> гуруҳи дарсида қатнаша олмадингиз (Келмади ❌).\n"
             "Илтимос, кейинги дарсгача ўтилган мавзуни кўриб чиқиб, тайёрланиб келинг.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_notify_absent_parent": (
             "🔴 <b>Давомат хабарномаси</b>\n\n"
@@ -3066,7 +3066,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Сизга шуни маълум қиламизки, фарзандингиз <b>{student_name}</b> "
             "<b>{date}</b> кунги <b>{group}</b> гуруҳи дарсида қатнашмади (Келмади ❌).\n"
             "Илтимос, дарсларга мунтазам қатнашишини назорат қилиб боришингизни сўраймиз.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_notify_updated_present": (
             "🔄 <b>Давомат ҳолати янгиланди</b>\n\n"
@@ -3081,7 +3081,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "<b>{date}</b> кунги <b>{group}</b> гуруҳи дарсидаги ҳолатингиз "
             "<b>Келмади ❌</b> деб янгиланди.\n"
             "Илтимос, ўтилган мавзуни мустақил ўзлаштириб, кейинги дарсга тайёрланиб келинг.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_notify_updated_absent_parent": (
             "🔄 <b>Давомат ҳолати янгиланди</b>\n\n"
@@ -3089,7 +3089,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Сизга маълум қиламизки, фарзандингиз <b>{student_name}</b>нинг "
             "<b>{date}</b> кунги <b>{group}</b> гуруҳи дарсидаги давомати "
             "<b>Келмади ❌</b> деб янгиланди.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "attendance_topic_addon": (
             "\n\n📚 Мавзу: <b>{topic_title}</b>\n"
@@ -3125,7 +3125,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "cycle_completed_remind_parent": (
             "🔔 <b>Ўқув ойи якунланди!</b>\n\n"
@@ -3135,7 +3135,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "cycle_completed_report_teacher": (
             "📊 <b>Ўқув ойи якунланди: {group}</b>\n"
@@ -3201,7 +3201,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "✅ Тўланган сумма: <b>{paid} сўм</b>\n"
             "❗️ Қолган қарз: <b>{remaining} сўм</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "btn_payment_revert": "↩️ Қайтариш",
         "payment_select_group": "💰 Тўловни тасдиқлаш учун гуруҳни танланг:",
@@ -3363,7 +3363,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "weekly_debt_parent_single_dm": (
             "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
@@ -3376,7 +3376,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "weekly_debt_parent_multi_dm": (
             "⚠️ <b>Ҳафталик тўлов эслатмаси</b>\n\n"
@@ -3390,7 +3390,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "group_initial_notice": (
             "💳 <b>Ойлик тўлов эслатмаси</b>\n\n"
@@ -3399,12 +3399,12 @@ TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_esc}</code>\n"
             "👤 Карта эгаси: <b>{owner_esc}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "group_weekly_reminder": (
             "Ҳурматли талабалар! {month} ойи учун тўловни ҳали амалга оширмаган талабалар сони: <b>{unpaid_count} нафар</b>.\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "weekly_debt_child_block": (
             "👶 <b>{student_name}</b>\n"
@@ -3553,7 +3553,7 @@ DEBT_REQUEST_LINE: dict[str, str] = {
 }
 DEBT_SIGNATURE: dict[str, str] = {
     "latn": "Mishkat NTM Ma'muriyati",
-    "cyrl": "Mishkat NTM Маъмурияти",
+    "cyrl": "Мишкат НТМ Маъмурияти",
 }
 
 

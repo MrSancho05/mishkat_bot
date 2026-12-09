@@ -34,8 +34,8 @@ from app.locales import (
 logger = logging.getLogger(__name__)
 
 CENTER_SIGNATURE: dict[str, str] = {
-    "latn": "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
-    "cyrl": "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+    "latn": "Mishkat NTM Ma'muriyati",
+    "cyrl": "Мишкат НТМ Маъмурияти",
 }
 
 _TEXTS: dict[str, dict[str, str]] = {
@@ -620,7 +620,7 @@ def default_monthly_fee() -> int:
         cleaned = re.sub(r"[^\d]", "", str(candidate or "").strip())
         if cleaned:
             return int(cleaned)
-    return 500000
+    return config.DEFAULT_GROUP_FEE
 
 
 async def get_group_monthly_fee(sheets: Any, group_name: str) -> int:

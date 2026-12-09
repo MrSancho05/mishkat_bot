@@ -3,7 +3,7 @@ Mishkat AI assistant (Google Gemini via the google-genai SDK).
 
 * Only for the ``admin`` and ``teacher`` roles (current active role). Students,
   parents and guests never reach Gemini, so no API quota is spent on them.
-* Strictly limited to Mishkat Nodavlat Ta'lim Muassasasi operations; anything
+* Strictly limited to Mishkat NTM operations; anything
   else is rejected in one sentence (often locally, without an API call).
 * Read tools query Google Sheets / SQLite through the existing helpers.
 * Write tools NEVER change data: they create a pending draft (10-minute TTL,
@@ -30,6 +30,7 @@ from app.locales import format_uz_date_list
 from app.config import (
     ADMIN_IDS,
     AI_ENABLED,
+    DEFAULT_GROUP_FEE,
     GEMINI_API_KEY,
     GEMINI_FALLBACK_MODEL,
     GEMINI_PRIMARY_MODEL,
@@ -1739,7 +1740,7 @@ async def tool_prepare_group_create(
         "selected_days": days,
         "days_text": _format_days_from_indices(days, "latn"),
         "lesson_time": time_value,
-        "monthly_fee": fee or 0,
+        "monthly_fee": fee or DEFAULT_GROUP_FEE,
         "daily_lessons": daily,
         "start_date": start_iso,
     }
@@ -2589,7 +2590,7 @@ def _system_prompt(ctx: ToolContext) -> str:
             "(schedule, payments, profile, switch_role) and switch_language."
         )
     return (
-        "You are the internal work assistant of Mishkat Nodavlat Ta'lim Muassasasi "
+        "You are the internal work assistant of Mishkat NTM "
         "(an education center in Uzbekistan) inside its Telegram bot.\n"
         f"Today: {now.strftime('%d.%m.%Y %A %H:%M')} (Asia/Tashkent). User: {ctx.actor_name}. "
         f"Role: {scope}\n"

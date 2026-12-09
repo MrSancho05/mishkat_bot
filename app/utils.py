@@ -695,7 +695,7 @@ footer{{text-align:center;color:#617080;font-size:12px;margin:18px 0}}
 <div class="page">
 <header>
 <h1>📚 {esc(group)} — {year}-yil yillik hisoboti</h1>
-<p>Mishkat Nodavlat Ta'lim Muassasasi · Tuzilgan sana: {generated}</p>
+<p>Mishkat NTM · Tuzilgan sana: {generated}</p>
 </header>
 <div class="grid">
 <div class="card"><small>Guruh</small><strong>{esc(group)}</strong></div>
@@ -712,7 +712,7 @@ footer{{text-align:center;color:#617080;font-size:12px;margin:18px 0}}
 <th>To‘langan sikllar</th><th>To‘lanmagan sikllar</th><th>To‘langan summa</th><th>Qarz summa</th></tr></thead>
 <tbody>{summary_body}</tbody></table></div>
 </section>
-<footer>Hurmat bilan,<br>Mishkat Nodavlat Ta'lim Muassasasi!</footer>
+<footer>Mishkat NTM Ma'muriyati</footer>
 </div>
 </body>
 </html>

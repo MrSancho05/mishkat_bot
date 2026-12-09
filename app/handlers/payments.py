@@ -206,7 +206,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "👤 Talaba: <b>{student_name}</b> ({group})\n"
             "🗓 O‘quv oyi: <b>{cycle_title}</b>"
         ),
-        "signature_center": "\n\nHurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
+        "signature_center": "\n\nMishkat NTM Ma'muriyati",
     },
     "cyrl": {
         "fee_summary_line": "💰 Гуруҳ ойлик тўлови: <b>{fee} сўм</b>",
@@ -267,7 +267,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "reminder_student": (
             "🔔 <b>Тўлов эслатмаси</b>\n\n"
@@ -278,7 +278,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "💳 Карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "reminder_parent_same_group": (
             "🔔 <b>Тўлов эслатмаси</b>\n\n"
@@ -288,7 +288,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "💳 Карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "reminder_parent_multi_group": (
             "🔔 <b>Умумий тўлов эслатмаси</b>\n\n"
@@ -298,7 +298,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "💳 Карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "reminder_sent_report_short": (
             "✅ <b>Қарздорлик эслатмаси юборилди!</b>\n\n"
@@ -318,7 +318,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "👤 Талаба: <b>{student_name}</b> ({group})\n"
             "🗓 Ўқув ойи: <b>{cycle_title}</b>"
         ),
-        "signature_center": "\n\nҲурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+        "signature_center": "\n\nМишкат НТМ Маъмурияти",
     },
 }
 
@@ -374,7 +374,7 @@ def _get_default_monthly_fee() -> int:
         cleaned = re.sub(r"[^\d]", "", env_val)
         if cleaned:
             return int(cleaned)
-    return 500000
+    return config.DEFAULT_GROUP_FEE
 
 
 def _parse_group_fee(group: Optional[dict[str, Any]]) -> int:

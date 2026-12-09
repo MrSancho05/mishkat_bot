@@ -179,7 +179,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "istasangiz, xohlagan vaqtingizda mashg'ulotlarga qayta qo'shilishingiz mumkin.\n"
             "📞 Darslarga qaytish yoki savollaringiz bo'yicha ma'muriyatimizga murojaat qiling: "
             "{aloqa_raqami}\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "reserve_notify_parent": (
             "⏸ Assalomu alaykum, hurmatli <b>{ota_ona_ismi}</b>!\n\n"
@@ -190,7 +190,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "ettirish istagi bo'lsa, istalgan vaqtda guruhga qayta tiklanishi mumkin.\n"
             "📞 Qo'shimcha ma'lumot olish yoki darslarga qaytish uchun ma'muriyatimiz bilan "
             "bog'laning: {aloqa_raqami}\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "btn_legacy_add": "➕ Qarz qo‘shish",
         "btn_legacy_list": "📜 Avvalgi qarzlar",
@@ -242,7 +242,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "✅ <b>To‘lov qabul qilindi!</b>\n\n"
             "👤 <b>{full_name}</b> bo‘yicha avvalgi qarz (<b>{label}</b>, {amount} so'm) "
             "to‘langan deb belgilandi. Rahmat!\n\n"
-            "<i>Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!</i>"
+            "<i>Mishkat NTM Ma'muriyati</i>"
         ),
         "confirm_delete": "⚠️ Haqiqatan ham <b>{full_name}</b> (<code>{student_id}</code>) ni bazadan va guruh jadvalidan o‘chirmoqchimisiz?",
         "deleted_ok": "🗑 Talaba (<code>{student_id}</code>) bazadan va guruh jadvalidan o‘chirildi.",
@@ -251,7 +251,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "• Baza_Talabalar va barcha guruh jadvallaridan olib tashlandi: <b>{cycle_rows} ta</b> jadval qatori.\n"
             "• Botdagi talaba hisobi: <b>{student_state}</b>.\n"
             "• Farzandi qolmagan ota-onalar botdan to‘liq tozalandi: <b>{parents_purged} ta</b>.\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "purge_state_deleted": "to‘liq o‘chirildi",
         "purge_state_updated": "talaba roli olib tashlandi (boshqa rol saqlandi)",
@@ -289,7 +289,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Dars kunlari: <b>{dars_kunlari}</b>\n"
             "👨‍🏫 Guruh ustozi: <b>{oqituvchi_ismi}</b>\n\n"
             "O'qishlaringizda ulkan muvaffaqiyatlar tilaymiz!\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "restore_notify_parent": (
             "▶️ Assalomu alaykum, hurmatli <b>{ota_ona_ismi}</b>!\n\n"
@@ -298,7 +298,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Dars kunlari: <b>{dars_kunlari}</b>\n"
             "👨‍🏫 Guruh ustozi: <b>{oqituvchi_ismi}</b>\n\n"
             "Farzandingizga o'qishlarida ulkan muvaffaqiyatlar tilaymiz!\n\n"
-            "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+            "Mishkat NTM Ma'muriyati"
         ),
         "restore_notify_teacher": (
             "♻️ <b>Guruhingizga talaba tiklandi</b>\n\n"
@@ -444,7 +444,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "истасангиз, хоҳлаган вақтингизда машғулотларга қайта қўшилишингиз мумкин.\n"
             "📞 Дарсларга қайтиш ёки саволларингиз бўйича маъмуриятимизга мурожаат қилинг: "
             "{aloqa_raqami}\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "reserve_notify_parent": (
             "⏸ Ассалому алайкум, ҳурматли <b>{ota_ona_ismi}</b>!\n\n"
@@ -455,7 +455,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "эттириш истаги бўлса, исталган вақтда гуруҳга қайта тикланиши мумкин.\n"
             "📞 Қўшимча маълумот олиш ёки дарсларга қайтиш учун маъмуриятимизга мурожаат "
             "қилинг: {aloqa_raqami}\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "btn_legacy_add": "➕ Қарз қўшиш",
         "btn_legacy_list": "📜 Аввалги қарзлар",
@@ -507,7 +507,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "✅ <b>Тўлов қабул қилинди!</b>\n\n"
             "👤 <b>{full_name}</b> бўйича аввалги қарз (<b>{label}</b>, {amount} сўм) "
             "тўланган деб белгиланди. Раҳмат!\n\n"
-            "<i>Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!</i>"
+            "<i>Мишкат НТМ Маъмурияти</i>"
         ),
         "confirm_delete": "⚠️ Ҳақиқатан ҳам <b>{full_name}</b> (<code>{student_id}</code>) ни базадан ва гуруҳ жадвалидан ўчирмоқчимисиз?",
         "deleted_ok": "🗑 Талаба (<code>{student_id}</code>) базадан ва гуруҳ жадвалидан ўчирилди.",
@@ -516,7 +516,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "• Baza_Talabalar ва барча гуруҳ жадвалларидан олиб ташланди: <b>{cycle_rows} та</b> жадвал қатори.\n"
             "• Ботдаги талаба ҳисоби: <b>{student_state}</b>.\n"
             "• Фарзанди қолмаган ота-оналар ботдан тўлиқ тозаланди: <b>{parents_purged} та</b>.\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "purge_state_deleted": "тўлиқ ўчирилди",
         "purge_state_updated": "талаба роли олиб ташланди (бошқа рол сақланди)",
@@ -554,7 +554,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Дарс кунлари: <b>{dars_kunlari}</b>\n"
             "👨‍🏫 Гуруҳ устози: <b>{oqituvchi_ismi}</b>\n\n"
             "Ўқишларингизда улкан муваффақиятлар тилаймиз!\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "restore_notify_parent": (
             "▶️ Ассалому алайкум, ҳурматли <b>{ota_ona_ismi}</b>!\n\n"
@@ -563,7 +563,7 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Дарс кунлари: <b>{dars_kunlari}</b>\n"
             "👨‍🏫 Гуруҳ устози: <b>{oqituvchi_ismi}</b>\n\n"
             "Фарзандингизга ўқишларида улкан муваффақиятлар тилаймиз!\n\n"
-            "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
+            "Мишкат НТМ Маъмурияти"
         ),
         "restore_notify_teacher": (
             "♻️ <b>Гуруҳингизга талаба тикланди</b>\n\n"

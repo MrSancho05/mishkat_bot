@@ -103,7 +103,7 @@ def _get_default_monthly_fee() -> int:
         cleaned = re.sub(r"[^\d]", "", env_val)
         if cleaned:
             return int(cleaned)
-    return 500000
+    return config.DEFAULT_GROUP_FEE
 
 
 def _parse_group_fee(group: Optional[dict[str, Any]]) -> int:
@@ -244,8 +244,8 @@ def _build_phone_parent_map(
 
 def _center_signature(lang: str) -> str:
     if lang == "cyrl":
-        return "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!"
-    return "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!"
+        return "Мишкат НТМ Маъмурияти"
+    return "Mishkat NTM Ma'muriyati"
 
 
 def reminder_month_name(cycle_title: str = "", lang: str = "latn", today: Optional[date] = None) -> str:

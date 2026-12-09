@@ -69,8 +69,8 @@ logger = logging.getLogger(__name__)
 router = Router(name="guest")
 
 SIGNATURE = {
-    "latn": "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
-    "cyrl": "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+    "latn": "Mishkat NTM Ma'muriyati",
+    "cyrl": "Мишкат НТМ Маъмурияти",
 }
 
 COURSES_TEXTS = {t("menu_guest_courses", "latn"), t("menu_guest_courses", "cyrl")}
@@ -83,7 +83,7 @@ BACK_TEXTS = {t("btn_back", "latn"), t("btn_back", "cyrl")}
 _G: dict[str, dict[str, str]] = {
     "latn": {
         "courses_header": (
-            "📚 <b>Mishkat Nodavlat Ta'lim Muassasasi kurslari</b>\n\n"
+            "📚 <b>Mishkat NTM kurslari</b>\n\n"
             "Batafsil ma'lumot olish uchun kursni tanlang 👇"
         ),
         "courses_empty": "ℹ️ Hozircha kurslar ro‘yxati shakllantirilmoqda. Tez orada!",
@@ -204,7 +204,7 @@ _G: dict[str, dict[str, str]] = {
     },
     "cyrl": {
         "courses_header": (
-            "📚 <b>Мишкат Нодавлат Таълим Муассасаси курслари</b>\n\n"
+            "📚 <b>Мишкат НТМ курслари</b>\n\n"
             "Батафсил маълумот олиш учун курсни танланг 👇"
         ),
         "courses_empty": "ℹ️ Ҳозирча курслар рўйхати шакллантирилмоқда. Тез орада!",

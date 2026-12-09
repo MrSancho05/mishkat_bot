@@ -154,7 +154,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
             "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
-            "Mishkat NTM Маъмурияти"
+            "Мишкат НТМ Маъмурияти"
         ),
         "cycle_end_next_line": (
             "\n🆕 Навбатдаги ўқув ойи: <b>{next_cycle_title}</b> "

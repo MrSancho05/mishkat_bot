@@ -25,6 +25,7 @@ from app.utils import (
 from app.config import (
     CREDENTIALS_PATH,
     DB_PATH,
+    DEFAULT_GROUP_FEE,
     GROUP_SHEET_NAME,
     SPREADSHEET_ID,
     STUDENT_SHEET_NAME,
@@ -437,6 +438,17 @@ def _parse_lesson_count(value: Any, default: int = 12) -> int:
         return int(str(value).strip() or default)
     except (TypeError, ValueError):
         return default
+
+
+def _fee_digits(value: Any) -> int:
+    """Positive fee from '425000' / '425,000 so'm'; 0 for empty / 0 / 'Belgilanmagan' / 'Киритилмаган'."""
+    digits = re.sub(r"[^\d]", "", str(value or ""))
+    return int(digits) if digits else 0
+
+
+def _fee_or_default(value: Any) -> int:
+    """A valid custom fee stays; a missing one becomes DEFAULT_GROUP_FEE (425 000)."""
+    return _fee_digits(value) or DEFAULT_GROUP_FEE
 
 
 def plan_remaining_cycle_slots(
@@ -4471,7 +4483,7 @@ class SheetsManager:
                 "Dars_Kunlari": _normalize_read_value(lesson_days),
                 "Dars_Vaqti": _normalize_read_value(lesson_time),
                 "Otilgan_Dars_Hisoblagich": "0",
-                "Oylik_Tolov_Summa": _normalize_read_value(monthly_price),
+                "Oylik_Tolov_Summa": str(_fee_or_default(monthly_price)),
                 "Kunlik_Dars_Soni": "2" if int(daily_lessons or 1) >= 2 else "1",
             }
             new_row = [row_map.get(h, "") for h in headers]
@@ -4716,6 +4728,28 @@ class SheetsManager:
                         )
 
             return True
+
+    def backfill_default_group_fees(self) -> list[str]:
+        """
+        Idempotent, SILENT startup migration: every Guruhlar row whose
+        Oylik_Tolov_Summa is empty / 0 / "Belgilanmagan" / "Киритилмаган" gets
+        DEFAULT_GROUP_FEE (425000). Groups with a valid fee (> 0) are never
+        touched, and nobody is notified. Returns the updated group names.
+        """
+        updated: list[str] = []
+        with self._lock:
+            for group in self.get_all_groups():
+                name = str(group.get("Guruh_Nomi") or "").strip()
+                if not name or _fee_digits(group.get("Oylik_Tolov_Summa")) > 0:
+                    continue
+                if self.update_group(name, {"Oylik_Tolov_Summa": str(DEFAULT_GROUP_FEE)}):
+                    updated.append(name)
+        if updated:
+            _sheets_logger.info(
+                "[FEE_BACKFILL] %d group(s) set to %s: %s",
+                len(updated), DEFAULT_GROUP_FEE, ", ".join(updated),
+            )
+        return updated
 
     def set_group_status(
         self, group_name: str, frozen: bool, frozen_at: str = ""
@@ -5111,7 +5145,7 @@ class SheetsManager:
                 import os as _os
 
                 env_fee = re.sub(r"[^\d]", "", _os.getenv("DEFAULT_MONTHLY_FEE", ""))
-                fee = int(env_fee) if env_fee else 0
+                fee = int(env_fee) if env_fee else DEFAULT_GROUP_FEE
 
             cycles: list[dict[str, Any]] = []
             for cyc in cycles_raw:

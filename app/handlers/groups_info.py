@@ -401,7 +401,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📝 <b>Kiritilgan o‘zgarishlar:</b>\n{changes}{dates_block}\n\n"
             "<i>{signature}</i>"
         ),
-        "signature_admin": "Hurmat bilan,\nMishkat Nodavlat Ta'lim Muassasasi!",
+        "signature_admin": "Mishkat NTM Ma'muriyati",
         "notif_not_found": "⚠️ Xabarnoma tafsilotlari topilmadi.",
         "delete_group_select": "🗑 O‘chirmoqchi bo‘lgan guruhingizni tanlang:",
         "delete_group_confirm": (
@@ -686,7 +686,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "📝 <b>Киритилган ўзгаришлар:</b>\n{changes}{dates_block}\n\n"
             "<i>{signature}</i>"
         ),
-        "signature_admin": "Ҳурмат билан,\nМишкат Нодавлат Таълим Муассасаси!",
+        "signature_admin": "Мишкат НТМ Маъмурияти",
         "notif_not_found": "⚠️ Хабарнома тафсилотлари топилмади.",
         "delete_group_select": "🗑 Ўчирмоқчи бўлган гуруҳингизни танланг:",
         "delete_group_confirm": (
@@ -706,7 +706,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n"
             "💳 <b>Муҳим эслатма:</b> Янги ўқув ойи учун тўлов 1-дарсдан олдин "
             "(1-дарсдан бошлаб) амалга оширилиши лозим.{fee_block}{card_block}\n\n"
-            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Мишкат НТМ Маъмурияти</i>"
         ),
         "upfront_cycle_student_notice": (
             "🆕 <b>Янги ўқув ойи очилди!</b>\n\n"
@@ -715,7 +715,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Янги ўқув ойи учун ойлик тўлов <b>1-дарсдан бошлаб (1-дарсдан олдин)</b> "
             "тўланиши лозим.{fee_block}{card_block}\n\n"
-            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Мишкат НТМ Маъмурияти</i>"
         ),
         "upfront_cycle_parent_notice": (
             "🆕 <b>Янги ўқув ойи бошланди!</b>\n\n"
@@ -725,7 +725,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🗓 Давр: <b>{cycle_title}</b> ({start_date} — {end_date})\n\n"
             "💳 Янги ўқув ойи учун тўлов <b>1-дарсдан бошлаб (1-дарсдан олдин)</b> "
             "амалга оширилиши лозим.{fee_block}{card_block}\n\n"
-            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Mishkat NTM Маъмурияти</i>"
+            "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n<i>Мишкат НТМ Маъмурияти</i>"
         ),
         "admins_panel_title": (
             "👑 <b>Админлар бошқаруви</b>\n\n"

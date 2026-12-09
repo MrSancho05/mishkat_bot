@@ -70,6 +70,12 @@ async def main() -> None:
         # scheduler) from starting; every job retries on its next tick.
         logger.exception("ensure_master_sheets failed at startup; continuing")
 
+    try:
+        # Silent, idempotent: groups without a fee get 425,000 (no messages sent).
+        await asyncio.to_thread(get_sheets_manager().backfill_default_group_fees)
+    except Exception:
+        logger.exception("Default group fee backfill failed; continuing")
+
     bot = Bot(
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),

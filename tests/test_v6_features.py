@@ -683,7 +683,7 @@ def test_backup_html_has_five_clickable_cards_and_search():
     assert 'id="q"' in page and "addEventListener('input'" in page  # instant search
     assert "data-search=" in page
     assert "http://" not in page and "https://" not in page  # fully offline, single file
-    assert "Mishkat Nodavlat Ta'lim Muassasasi!" in page
+    assert "Mishkat NTM Ma'muriyati" in page
     # Escaping: sheet content can never inject markup.
     assert "Ali <b>Valiyev</b>" not in page and "Ali &lt;b&gt;Valiyev&lt;/b&gt;" in page
 

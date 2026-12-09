@@ -32,8 +32,8 @@ from app.notify_dedupe import send_once
 logger = logging.getLogger(__name__)
 
 CENTER_SIGNATURE = {
-    "latn": "Hurmat bilan, Mishkat Nodavlat Ta'lim Muassasasi!",
-    "cyrl": "Ҳурмат билан, Мишкат Нодавлат Таълим Муассасаси!",
+    "latn": "Mishkat NTM Ma'muriyati",
+    "cyrl": "Мишкат НТМ Маъмурияти",
 }
 TEACHER_SIGNATURE = {
     "latn": "Guruh ustozi: {teacher_name}",

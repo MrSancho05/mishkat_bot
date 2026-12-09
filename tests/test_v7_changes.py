@@ -184,7 +184,7 @@ def test_child_debt_subtracts_partial_payment():
         )
         assert "Iltimos" not in text and "iltimos" not in text and "Hurmat bilan" not in text
     cy_short, _ = build_debt_notice([child], "cyrl", "parent", "", "")
-    assert cy_short.endswith("Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\nMishkat NTM Маъмурияти")
+    assert cy_short.endswith("Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\nМишкат НТМ Маъмурияти")
 
 
 def _patch_partial_env(monkeypatch, P, *, cycles, existing=None):
@@ -348,7 +348,7 @@ def test_debt_reminders_have_no_iltimos_or_hurmat_bilan(lang):
         low = text.lower()
         assert "iltimos" not in low and "илтимос" not in low, text
         assert "hurmat bilan" not in low and "ҳурмат билан" not in low, text
-    sig = "Mishkat NTM Ma'muriyati" if lang == "latn" else "Mishkat NTM Маъмурияти"
+    sig = "Mishkat NTM Ma'muriyati" if lang == "latn" else "Мишкат НТМ Маъмурияти"
     for key in DEBT_KEYS[:8]:
         assert TEXTS[lang][key].rstrip().endswith(sig), key
 

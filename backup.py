@@ -723,7 +723,7 @@ def build_html_report(sheets_data, now_human, report=None, payments=None):
     <summary>📂 To‘liq zaxira jadvallari (barcha varaqlar)</summary>
     {''.join(raw_sections)}
   </details>
-  <div class="footer">Hurmat bilan,<br>Mishkat Nodavlat Ta'lim Muassasasi!</div>
+  <div class="footer">Mishkat NTM Ma'muriyati</div>
 </div>
 <script>{_PAGE_JS}</script>
 </body>
