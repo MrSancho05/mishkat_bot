@@ -21,7 +21,7 @@ from aiogram.types import (
 )
 
 import app.config as _app_config
-from app.services import money_input
+from app.services import group_freeze, money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.scheduler import schedule_group_initial_notice, send_group_chat_message
@@ -59,6 +59,7 @@ from app.database import (
 )
 from app.keyboards import (
     balance_inline_markup,
+    frozen_badge_text,
     pair_buttons,
     build_expandable_notif_kb,
     full_group_edit_confirm_kb,
@@ -97,6 +98,7 @@ from app.locales import (
 )
 from app.sheets import (
     get_group_daily_lessons,
+    is_group_row_frozen,
     generate_cycle_slots,
     slot_headers,
     COLOR_HEADER_GRAY,
@@ -1024,6 +1026,11 @@ async def _cleanup_deleted_group_in_sqlite(group_name: str) -> None:
 
 async def _rename_group_in_sqlite(old_name: str, new_name: str) -> None:
     await _ensure_teacher_meta_table()
+    try:
+        # ❄️ freeze state follows the new name (Guruhlar.Holat moves with the row).
+        await database.rename_group_status_db(old_name, new_name)
+    except Exception:
+        logging.getLogger(__name__).exception("group_status rename failed: %s -> %s", old_name, new_name)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "UPDATE teacher_meta SET linked_group_name = ? WHERE LOWER(linked_group_name) = LOWER(?);",
@@ -1767,7 +1774,9 @@ def _groups_list_keyboard(
     group_buttons = [
         InlineKeyboardButton(
             text=(
-                f"📚 {g.get('Guruh_Nomi', '').strip()} ({_button_time_label(g.get('Dars_Vaqti', ''), lang)})"
+                f"❄️ {g.get('Guruh_Nomi', '').strip()} · {frozen_badge_text(lang)}"
+                if is_group_row_frozen(g)
+                else f"📚 {g.get('Guruh_Nomi', '').strip()} ({_button_time_label(g.get('Dars_Vaqti', ''), lang)})"
                 if g.get("Dars_Vaqti", "").strip()
                 else f"📚 {g.get('Guruh_Nomi', '').strip()}"
             ),
@@ -1788,7 +1797,7 @@ def _groups_list_keyboard(
 
 
 def _group_detail_kb(
-    group_name: str, mode: str, lang: str, is_admin: bool
+    group_name: str, mode: str, lang: str, is_admin: bool, frozen: bool = False
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if is_admin:
@@ -1802,6 +1811,15 @@ def _group_detail_kb(
                     text=t("btn_delete_group", lang),
                     callback_data=f"grp_del_ask:{group_name}",
                 ),
+            ]
+        )
+        # ❄️ Admin only: freeze / unfreeze the group.
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t("btn_group_unfreeze" if frozen else "btn_group_freeze", lang),
+                    callback_data=f"grp_frz:ask:{0 if frozen else 1}:{group_name}",
+                )
             ]
         )
     rows.append(
@@ -2937,6 +2955,8 @@ async def handle_student_my_group(message: Message) -> None:
         total=len(classmates),
         teacher_block=teacher_info["block"],
     )
+    if await group_freeze.is_group_frozen(group_name, group):
+        header += t("group_status_line", lang, status=frozen_badge_text(lang))
     if not classmates:
         await message.answer(
             f"{header}\n\n{t('contacts_empty', lang)}",
@@ -2954,6 +2974,83 @@ async def handle_student_my_group(message: Message) -> None:
         await message.answer(
             chunk, parse_mode="HTML", disable_web_page_preview=True
         )
+
+
+# ----------------------------------------------------------------------
+# ❄️ Guruhni muzlatish / Muzlatishdan chiqarish (ADMIN ONLY)
+# ----------------------------------------------------------------------
+
+
+def _freeze_confirm_kb(group_name: str, freeze: bool, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("btn_confirm_yes", lang),
+                    callback_data=f"grp_frz:do:{1 if freeze else 0}:{group_name}",
+                ),
+                InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="grp_frz:no"),
+            ]
+        ]
+    )
+
+
+@router.callback_query(F.data.startswith("grp_frz:"))
+async def cb_group_freeze(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(t("group_freeze_admin_only", lang), show_alert=True)
+        return
+    parts = (callback.data or "").split(":", 3)
+    if parts[:2] == ["grp_frz", "no"]:
+        if callback.message:
+            await callback.message.edit_text(t("attendance_cancelled", lang))
+        await callback.answer()
+        return
+    if len(parts) != 4 or parts[1] not in {"ask", "do"} or parts[2] not in {"0", "1"}:
+        await callback.answer()
+        return
+    action, freeze, group_name = parts[1], parts[2] == "1", parts[3]
+    if action == "ask":
+        if callback.message:
+            await callback.message.answer(
+                t(
+                    "group_freeze_confirm" if freeze else "group_unfreeze_confirm",
+                    lang,
+                    guruh_nomi=html.escape(group_name),
+                ),
+                reply_markup=_freeze_confirm_kb(group_name, freeze, lang),
+                parse_mode="HTML",
+            )
+        await callback.answer()
+        return
+    await callback.answer("⏳")
+    result = await group_freeze.set_group_frozen(
+        callback.bot, user_id, callback.from_user.full_name or "", group_name, freeze
+    )
+    text = freeze_result_text(result, freeze, lang, group_name)
+    if callback.message:
+        await callback.message.edit_text(text, parse_mode="HTML")
+
+
+def freeze_result_text(result: dict[str, Any], freeze: bool, lang: str, group_name: str) -> str:
+    """User-facing text of a set_group_frozen() result (buttons + AI)."""
+    name = html.escape(str(result.get("group_name") or group_name))
+    reason = result.get("reason")
+    if result.get("ok"):
+        if freeze:
+            return t("group_freeze_done", lang, guruh_nomi=name, sana=result.get("frozen_at") or "")
+        return t("group_unfreeze_done", lang, guruh_nomi=name)
+    if reason == "already_frozen":
+        return t("group_freeze_already", lang, guruh_nomi=name)
+    if reason == "already_active":
+        return t("group_unfreeze_already", lang, guruh_nomi=name)
+    if reason == "not_admin":
+        return t("group_freeze_admin_only", lang)
+    if reason == "group_not_found":
+        return _lt("group_not_found", lang)
+    return t("error_generic", lang)
 
 
 # ----------------------------------------------------------------------
@@ -3292,7 +3389,10 @@ async def cb_group_contacts_detail(callback: CallbackQuery) -> None:
         teacher_block=teacher_info["block"],
         join_link=html.escape(join_link),
     )
-    detail_kb = _group_detail_kb(group_name, mode, lang, is_admin=is_admin)
+    frozen = await group_freeze.is_group_frozen(group_name, group)
+    if frozen:
+        header += t("group_status_line", lang, status=frozen_badge_text(lang))
+    detail_kb = _group_detail_kb(group_name, mode, lang, is_admin=is_admin, frozen=frozen)
 
     if not students:
         if callback.message:
@@ -5079,12 +5179,15 @@ async def cb_edit_group_schedule_confirm(
                 sheets.update_group, group_name, {"Kunlik_Dars_Soni": str(new_daily)}
             )
             await database.set_group_daily_lessons(group_name, new_daily)
-        final_dates = await asyncio.to_thread(
-            sheets.rebuild_active_cycle_sheet,
+        # Taqvim is rebuilt only when days / lesson count / daily lessons change;
+        # a lesson-time-only edit keeps every existing date and cycle progress.
+        final_dates, _rebuilt = await asyncio.to_thread(
+            sheets.apply_schedule_change,
             group_name,
             new_count,
             days_str,
             new_time,
+            daily_changed=new_daily != old_daily,
         )
     except Exception:
         await state.clear()

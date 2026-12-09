@@ -131,6 +131,42 @@ def _normalize_role_change_row(row: aiosqlite.Row) -> dict[str, Any]:
     return data
 
 
+_ATTENDANCE_ESCALATIONS_SQL = """
+CREATE TABLE IF NOT EXISTS attendance_escalations (
+    group_id TEXT NOT NULL,
+    lesson_date TEXT NOT NULL,
+    session INTEGER NOT NULL DEFAULT 0,
+    stage1_sent INTEGER NOT NULL DEFAULT 0,
+    stage2_sent INTEGER NOT NULL DEFAULT 0,
+    stage3_completed INTEGER NOT NULL DEFAULT 0,
+    marked_manually INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, lesson_date, session)
+);
+"""
+
+ESCALATION_STAGE_COLUMNS = {1: "stage1_sent", 2: "stage2_sent", 3: "stage3_completed"}
+
+
+async def _migrate_attendance_escalations(db: aiosqlite.Connection) -> None:
+    """Old one-row-per-stage table -> one row per lesson with stage flags."""
+    async with db.execute("PRAGMA table_info(attendance_escalations);") as cursor:
+        columns = {row[1] for row in await cursor.fetchall()}
+    if not columns or "stage" not in columns:
+        return
+    await db.execute("ALTER TABLE attendance_escalations RENAME TO attendance_escalations_old;")
+    await db.execute(_ATTENDANCE_ESCALATIONS_SQL)
+    await db.execute(
+        "INSERT OR IGNORE INTO attendance_escalations "
+        "(group_id, lesson_date, session, stage1_sent, stage2_sent, stage3_completed, "
+        "marked_manually, updated_at) "
+        "SELECT group_name, lesson_date, session, "
+        "MAX(stage >= 1), MAX(stage >= 2), MAX(stage >= 3), 0, MAX(sent_at) "
+        "FROM attendance_escalations_old GROUP BY group_name, lesson_date, session;"
+    )
+    await db.execute("DROP TABLE attendance_escalations_old;")
+
+
 async def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
@@ -254,17 +290,23 @@ async def init_db() -> None:
             );
             """
         )
-        # Teacher attendance escalation (1.5h / 2.5h / 3h after the lesson END):
-        # one row per lesson + session + stage, so every stage runs only once.
+        # Teacher attendance escalation (+90 / +120 / +150 min after the lesson
+        # END, Asia/Tashkent): one row per group + lesson date (YYYY-MM-DD) +
+        # session with a flag per stage, so every stage runs exactly once and a
+        # manual attendance (marked_manually) stops the chain for good.
+        await _migrate_attendance_escalations(db)
+        await db.execute(_ATTENDANCE_ESCALATIONS_SQL)
+        # Group freeze state (❄️ Muzlatilgan / ✅ Faol). Mirrors Guruhlar.Holat
+        # so a restart never loses it and the scheduler checks it without Sheets.
         await db.execute(
             """
-            CREATE TABLE IF NOT EXISTS attendance_escalations (
+            CREATE TABLE IF NOT EXISTS group_status (
+                group_key TEXT PRIMARY KEY,
                 group_name TEXT NOT NULL,
-                lesson_date TEXT NOT NULL,
-                session INTEGER NOT NULL DEFAULT 0,
-                stage INTEGER NOT NULL,
-                sent_at TEXT NOT NULL,
-                PRIMARY KEY (group_name, lesson_date, session, stage)
+                status TEXT NOT NULL DEFAULT 'Faol',
+                frozen_at TEXT,
+                changed_by INTEGER,
+                updated_at TEXT NOT NULL
             );
             """
         )
@@ -808,6 +850,8 @@ AUDIT_STUDENT_TO_RESERVE = "⏸ Zaxiraga o'tkazildi"
 AUDIT_STUDENT_RESTORED = "▶️ Darsga tiklandi"
 AUDIT_GROUP_DELETED = "🗑 Guruh o'chirildi"
 AUDIT_GROUP_EDITED = "✏️ Guruh tahrirlandi"
+AUDIT_GROUP_FROZEN = "❄️ Guruh muzlatildi"
+AUDIT_GROUP_UNFROZEN = "✅ Guruh muzlatishdan chiqarildi"
 AUDIT_TEACHER_DELETED = "🗑 Ustoz o'chirildi"
 AUDIT_LEGACY_DEBT = "📜 Avvalgi qarz"
 AUDIT_ATTENDANCE_CLEARED = "🧹 Yo'qlama tozalandi"
@@ -2616,52 +2660,165 @@ async def is_lesson_cancelled(
             return await cursor.fetchone() is not None
 
 
+async def _ensure_escalation_row(db: aiosqlite.Connection, key: str, day: str, session: int) -> None:
+    await db.execute(
+        "INSERT OR IGNORE INTO attendance_escalations "
+        "(group_id, lesson_date, session, updated_at) VALUES (?, ?, ?, ?);",
+        (key, day, int(session or 0), now_tashkent().isoformat()),
+    )
+
+
 async def claim_attendance_escalation(
     group_name: str, lesson_date: str, session: int, stage: int
 ) -> bool:
-    """Atomically reserves one escalation stage of a lesson. True = run it now."""
+    """
+    Atomically reserves one escalation stage of a lesson. True = run it now.
+    Never claims once the teacher marked the lesson manually or stage 3 ran.
+    """
     key = _lesson_key(group_name)
-    if not key:
+    column = ESCALATION_STAGE_COLUMNS.get(int(stage))
+    if not key or not column:
         return False
+    day = str(lesson_date).strip()
     async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_escalation_row(db, key, day, session)
         cursor = await db.execute(
-            "INSERT OR IGNORE INTO attendance_escalations "
-            "(group_name, lesson_date, session, stage, sent_at) VALUES (?, ?, ?, ?, ?);",
-            (
-                key,
-                str(lesson_date).strip(),
-                int(session or 0),
-                int(stage),
-                now_tashkent().isoformat(),
-            ),
+            f"UPDATE attendance_escalations SET {column} = 1, updated_at = ? "
+            f"WHERE group_id = ? AND lesson_date = ? AND session = ? AND {column} = 0 "
+            "AND marked_manually = 0 AND stage3_completed = 0;",
+            (now_tashkent().isoformat(), key, day, int(session or 0)),
         )
         await db.commit()
         return cursor.rowcount > 0
+
+
+async def get_attendance_escalation(
+    group_name: str, lesson_date: str, session: int = 0
+) -> dict[str, int]:
+    """The lesson's escalation flags (all 0 when nothing happened yet)."""
+    empty = {"stage1_sent": 0, "stage2_sent": 0, "stage3_completed": 0, "marked_manually": 0}
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT stage1_sent, stage2_sent, stage3_completed, marked_manually "
+            "FROM attendance_escalations WHERE group_id = ? AND lesson_date = ? AND session = ?;",
+            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0)),
+        ) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return empty
+    return dict(zip(empty.keys(), (int(v or 0) for v in row)))
 
 
 async def get_attendance_escalation_stage(
     group_name: str, lesson_date: str, session: int = 0
 ) -> int:
     """Highest escalation stage already done for this lesson (0 = none)."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT MAX(stage) FROM attendance_escalations WHERE group_name = ? "
-            "AND lesson_date = ? AND session = ?;",
-            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0)),
-        ) as cursor:
-            row = await cursor.fetchone()
-    return int(row[0] or 0) if row else 0
+    flags = await get_attendance_escalation(group_name, lesson_date, session)
+    for stage in (3, 2, 1):
+        if flags[ESCALATION_STAGE_COLUMNS[stage]]:
+            return stage
+    return 0
 
 
 async def release_attendance_escalation(
     group_name: str, lesson_date: str, session: int, stage: int
 ) -> None:
     """Undo a claim when the stage could not be delivered (a later run retries)."""
+    column = ESCALATION_STAGE_COLUMNS.get(int(stage))
+    if not column:
+        return
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "DELETE FROM attendance_escalations WHERE group_name = ? "
-            "AND lesson_date = ? AND session = ? AND stage = ?;",
-            (_lesson_key(group_name), str(lesson_date).strip(), int(session or 0), int(stage)),
+            f"UPDATE attendance_escalations SET {column} = 0, updated_at = ? "
+            "WHERE group_id = ? AND lesson_date = ? AND session = ?;",
+            (
+                now_tashkent().isoformat(),
+                _lesson_key(group_name),
+                str(lesson_date).strip(),
+                int(session or 0),
+            ),
+        )
+        await db.commit()
+
+
+async def mark_attendance_marked_manually(
+    group_name: str, lesson_date: str, session: int = 0
+) -> None:
+    """A teacher / admin submitted the attendance: no further escalation stage."""
+    key = _lesson_key(group_name)
+    if not key:
+        return
+    day = str(lesson_date).strip()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_escalation_row(db, key, day, session)
+        await db.execute(
+            "UPDATE attendance_escalations SET marked_manually = 1, updated_at = ? "
+            "WHERE group_id = ? AND lesson_date = ? AND session = ?;",
+            (now_tashkent().isoformat(), key, day, int(session or 0)),
+        )
+        await db.commit()
+
+
+# ----------------------------------------------------------------------
+# Group freeze (❄️ Muzlatilgan / ✅ Faol)
+# ----------------------------------------------------------------------
+
+GROUP_STATUS_ACTIVE = "Faol"
+GROUP_STATUS_FROZEN = "Muzlatilgan"
+
+
+async def set_group_status_db(
+    group_name: str, frozen: bool, changed_by: Optional[int] = None, frozen_at: Optional[str] = None
+) -> dict[str, Any]:
+    key = _lesson_key(group_name)
+    if not key:
+        raise ValueError("group_name is required")
+    now_iso = now_tashkent().isoformat()
+    status = GROUP_STATUS_FROZEN if frozen else GROUP_STATUS_ACTIVE
+    stamp = (frozen_at or now_iso) if frozen else None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO group_status (group_key, group_name, status, frozen_at, changed_by, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(group_key) DO UPDATE SET "
+            "group_name = excluded.group_name, status = excluded.status, "
+            "frozen_at = excluded.frozen_at, changed_by = excluded.changed_by, "
+            "updated_at = excluded.updated_at;",
+            (key, str(group_name).strip(), status, stamp, changed_by, now_iso),
+        )
+        await db.commit()
+    return {"group_name": str(group_name).strip(), "status": status, "frozen_at": stamp}
+
+
+async def get_group_status_db(group_name: str) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT group_name, status, frozen_at, changed_by FROM group_status WHERE group_key = ?;",
+            (_lesson_key(group_name),),
+        ) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return None
+    return {"group_name": row[0], "status": row[1], "frozen_at": row[2], "changed_by": row[3]}
+
+
+async def get_frozen_group_keys() -> set[str]:
+    """Normalized names (casefold, single spaces) of every frozen group."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT group_key FROM group_status WHERE status = ?;", (GROUP_STATUS_FROZEN,)
+        ) as cursor:
+            return {str(r[0]) for r in await cursor.fetchall()}
+
+
+async def rename_group_status_db(old_name: str, new_name: str) -> None:
+    old_key, new_key = _lesson_key(old_name), _lesson_key(new_name)
+    if not old_key or not new_key or old_key == new_key:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM group_status WHERE group_key = ?;", (new_key,))
+        await db.execute(
+            "UPDATE group_status SET group_key = ?, group_name = ? WHERE group_key = ?;",
+            (new_key, str(new_name).strip(), old_key),
         )
         await db.commit()
 

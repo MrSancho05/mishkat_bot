@@ -1449,6 +1449,14 @@ async def tool_prepare_attendance(
     grp, err = await _match_group(ctx, group)
     if not grp:
         return err
+    from app.services import group_freeze
+
+    if await group_freeze.is_group_frozen(grp["Guruh_Nomi"], grp):
+        return {
+            "error": "group_frozen",
+            "message": "❄️ Ushbu guruh hozirda muzlatilgan",
+            "group": grp["Guruh_Nomi"],
+        }
     name = grp["Guruh_Nomi"]
     lesson_day = _parse_lesson_date(date or "bugun")
     today = today_tashkent()
@@ -1778,6 +1786,28 @@ async def tool_prepare_group_delete(ctx: ToolContext, group: str = "") -> dict[s
     return await _make_draft(
         ctx, "group_delete", {"group": grp["Guruh_Nomi"], "active_students": len(roster)}
     )
+
+
+async def tool_prepare_group_freeze(
+    ctx: ToolContext, group: str = "", freeze: bool = True
+) -> dict[str, Any]:
+    """ADMIN ONLY: ❄️ freeze / unfreeze a group (draft card, same as the button)."""
+    from app.services import group_freeze
+
+    if ctx.role != "admin":
+        return {"error": "admin_only"}
+    grp, err = await _match_group(ctx, group)
+    if not grp:
+        return err
+    name = grp["Guruh_Nomi"]
+    frozen_now = await group_freeze.is_group_frozen(name, grp)
+    if frozen_now == bool(freeze):
+        return {"error": "already_frozen" if freeze else "already_active", "group": name}
+    return await _make_draft(ctx, "group_freeze", {"group": name, "freeze": bool(freeze)})
+
+
+async def tool_prepare_group_unfreeze(ctx: ToolContext, group: str = "") -> dict[str, Any]:
+    return await tool_prepare_group_freeze(ctx, group, freeze=False)
 
 
 async def tool_prepare_teacher_invite(ctx: ToolContext, group: str = "") -> dict[str, Any]:
@@ -2454,6 +2484,8 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         tool_prepare_group_create,
     ),
     "edit_group_full": (_ADMIN, "DRAFT full group edit: new_name, teacher, monthly_fee, lesson_days, lesson_time (uniform '14:00' or per-day 'Du 14:00, Chor 15:30'), lesson_count 8/12 — only what changes; rebuilds the cycle sheet and notifies members.", _schema({"group": _S, "new_name": _S, "teacher": _S, "monthly_fee": _S, "lesson_days": _S, "lesson_time": _S, "lesson_count": _I}, ["group"]), tool_prepare_group_update),
+    "prepare_group_freeze": (_ADMIN, "DRAFT freezing a group (❄️ Muzlatilgan): stops its lesson reminders, attendance + auto-attendance, fee accrual and debt reminders. 'Kids 2 guruhini muzlat'.", _schema({"group": _S}, ["group"]), tool_prepare_group_freeze),
+    "prepare_group_unfreeze": (_ADMIN, "DRAFT unfreezing a frozen group (back to ✅ Faol, everything resumes). 'Kids 2 guruhini muzlatishdan chiqar'.", _schema({"group": _S}, ["group"]), tool_prepare_group_unfreeze),
     "prepare_group_delete": (_ADMIN, "DRAFT deleting a group (Guruhlar row + its {Group}_{Year} sheets; students go to Zahira).", _schema({"group": _S}, ["group"]), tool_prepare_group_delete),
     "prepare_teacher_invite": (_ADMIN, "DRAFT creating a one-time teacher invite link (?start=tch_...), optionally bound to a group.", _schema({"group": _S}), tool_prepare_teacher_invite),
     "prepare_teacher_assign": (_ADMIN, "DRAFT assigning an existing teacher to a group.", _schema({"teacher": _S, "group": _S}, ["teacher", "group"]), tool_prepare_teacher_assign),
@@ -2568,6 +2600,8 @@ def _system_prompt(ctx: ToolContext) -> str:
         "8. Compound commands: call several tools in one turn, one per action, in the "
         "order spoken (e.g. attendance, then legacy debt, then topic). Each prepare_* "
         "makes its own card.\n"
+        "12. ADMIN only: 'X guruhini muzlat' -> prepare_group_freeze; 'X guruhini "
+        "muzlatishdan chiqar' -> prepare_group_unfreeze. Teachers cannot freeze groups.\n"
         "11. 'jadval / dars qachon' -> open_menu_section schedule; 'to'lov / qarzim' "
         "(student, parent) -> open_menu_section payments; 'guruhim' -> my_group; "
         "'profil' -> profile; 'oylik / darslarim' (teacher) -> my_lessons. After "
@@ -2835,6 +2869,7 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "group_create": ("➕ <b>Yangi guruh yaratish</b>", "➕ <b>Янги гуруҳ яратиш</b>"),
     "group_update": ("✏️ <b>Guruhni tahrirlash</b>", "✏️ <b>Гуруҳни таҳрирлаш</b>"),
     "group_delete": ("🗑 <b>Guruhni o‘chirish</b>", "🗑 <b>Гуруҳни ўчириш</b>"),
+    "group_freeze": ("❄️ <b>Guruh holatini o‘zgartirish</b>", "❄️ <b>Гуруҳ ҳолатини ўзгартириш</b>"),
     "teacher_invite": ("🔗 <b>Ustoz taklif havolasi</b>", "🔗 <b>Устоз таклиф ҳаволаси</b>"),
     "teacher_assign": ("👨‍🏫 <b>Ustozni guruhga biriktirish</b>", "👨‍🏫 <b>Устозни гуруҳга бириктириш</b>"),
     "teacher_delete": ("🗑 <b>Ustozni o‘chirish</b>", "🗑 <b>Устозни ўчириш</b>"),
@@ -3018,6 +3053,29 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             lines += _schedule_change_lines(
                 changes["schedule"]["old"], changes["schedule"]["new"], lang
             )
+    elif action == "group_freeze":
+        freeze = bool(payload.get("freeze", True))
+        lines += [
+            group_line,
+            (
+                ("❄️ Holat: ✅ Faol → ❄️ Muzlatilgan" if freeze else "✅ Holat: ❄️ Muzlatilgan → ✅ Faol")
+                if not cy
+                else ("❄️ Ҳолат: ✅ Фаол → ❄️ Музлатилган" if freeze else "✅ Ҳолат: ❄️ Музлатилган → ✅ Фаол")
+            ),
+            (
+                (
+                    "⚠️ Dars eslatmalari, yo‘qlama, avtomatik yo‘qlama, to‘lov hisoblash va qarz eslatmalari to‘xtatiladi."
+                    if freeze
+                    else "▶️ Dars eslatmalari, yo‘qlama va to‘lov eslatmalari qayta ishga tushadi."
+                )
+                if not cy
+                else (
+                    "⚠️ Дарс эслатмалари, йўқлама, автоматик йўқлама, тўлов ҳисоблаш ва қарз эслатмалари тўхтатилади."
+                    if freeze
+                    else "▶️ Дарс эслатмалари, йўқлама ва тўлов эслатмалари қайта ишга тушади."
+                )
+            ),
+        ]
     elif action == "group_delete":
         lines += [
             group_line,
@@ -3120,6 +3178,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "group_create": _ADMIN,
     "group_update": _ADMIN,
     "group_delete": _ADMIN,
+    "group_freeze": _ADMIN,
     "teacher_invite": _ADMIN,
     "teacher_assign": _ADMIN,
     "teacher_delete": _ADMIN,
@@ -3157,8 +3216,10 @@ async def _run_schedule_change(
     from app.handlers.groups_info import _broadcast_group_update
 
     sheets = get_sheets_manager()
-    final_dates = await asyncio.to_thread(
-        sheets.rebuild_active_cycle_sheet,
+    # Same rule as the buttons: only a lesson day / count change regenerates
+    # the taqvim; a time-only change keeps the existing dates.
+    final_dates, _rebuilt = await asyncio.to_thread(
+        sheets.apply_schedule_change,
         group_name,
         int(new["count"]),
         str(new["days"]),
@@ -3386,6 +3447,8 @@ async def _execute_draft_inner(
             session=payload.get("session"),
         )
         if not result.get("ok", True):
+            if result.get("reason") == "group_frozen" and result.get("text"):
+                return str(result["text"])
             return tr("exec_failed", lang, reason=str(result.get("reason") or "failed"))
         return str(result.get("text") or "")
 
@@ -3599,6 +3662,14 @@ async def _execute_draft_inner(
             current = new_name
             done.append("📝")
         return tr("done_group_update", lang, group=esc(current), parts=" ".join(done))
+
+    if action == "group_freeze":
+        from app.handlers.groups_info import freeze_result_text
+        from app.services import group_freeze
+
+        freeze = bool(payload.get("freeze", True))
+        result = await group_freeze.set_group_frozen(bot, actor_id, actor_name, group_name, freeze)
+        return freeze_result_text(result, freeze, lang, group_name)
 
     if action == "group_delete":
         from app.handlers.groups_info import execute_group_delete

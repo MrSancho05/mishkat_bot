@@ -854,16 +854,57 @@ TEXTS: dict[str, dict[str, str]] = {
             "📚 Guruh: <b>{guruh_nomi}</b>\n"
             "📅 Sana: <b>{sana}</b>\n"
             "⏰ Dars vaqti: <b>{dars_vaqti}</b>{session_line}\n\n"
-            "❗️ Agar 30 daqiqa ichida yo‘qlama qilmasangiz, barcha talabalar "
-            "tizim tomonidan «Keldi» deb belgilanadi."
+            "❗️ Diqqat! Agar yana 30 daqiqa ichida yo‘qlama qilmasangiz, tizim "
+            "avtomatik ravishda barcha talabalarni «Keldi» deb belgilaydi."
         ),
         "att_escalation_auto_marked": (
             "🤖 <b>Yo‘qlama avtomatik belgilandi</b>\n\n"
             "📚 Guruh: <b>{guruh_nomi}</b>\n"
             "📅 Sana: <b>{sana}</b>{session_line}\n\n"
-            "Yo‘qlama o‘z vaqtida kiritilmagani uchun barcha talabalar tizim "
-            "tomonidan «Keldi» deb belgilandi. Xato bo‘lsa, yo‘qlamani qayta "
-            "o‘tkazib to‘g‘rilashingiz mumkin."
+            "30 daqiqalik muhlat tugadi: yo‘qlama kiritilmagani uchun barcha "
+            "talabalar (<b>{count}</b> ta) tizim tomonidan «Keldi» deb belgilandi. "
+            "Xato bo‘lsa, yo‘qlamani qayta o‘tkazib to‘g‘rilashingiz mumkin."
+        ),
+        "att_auto_admin_notice": (
+            "🤖 <b>Avtomatik yo‘qlama bajarildi</b>\n\n"
+            "📚 Guruh: <b>{guruh_nomi}</b>\n"
+            "👨‍🏫 Ustoz: <b>{ustoz}</b>\n"
+            "📅 Sana: <b>{sana}</b>{session_line}\n"
+            "✅ «Keldi» deb belgilandi: <b>{count}</b> ta talaba\n\n"
+            "Ustoz dars tugaganidan keyin 2,5 soat ichida yo‘qlama kiritmadi."
+        ),
+        # Group freeze (admin only)
+        "group_frozen_notice": (
+            "❄️ <b>Ushbu guruh hozirda muzlatilgan.</b>\n"
+            "{guruh_nomi}\n\nYo‘qlama, eslatmalar va to‘lov hisoblash to‘xtatilgan. "
+            "Admin muzlatishdan chiqargach, hammasi qayta ishlaydi."
+        ),
+        "btn_group_freeze": "❄️ Guruhni muzlatish",
+        "btn_group_unfreeze": "❄️ Muzlatishdan chiqarish",
+        "group_status_line": "\n📌 Holat: <b>{status}</b>",
+        "group_freeze_confirm": (
+            "❄️ <b>{guruh_nomi}</b> guruhini muzlatasizmi?\n\n"
+            "Muzlatilgan guruh uchun dars eslatmalari, yo‘qlama (avtomatik yo‘qlama "
+            "ham), oylik to‘lov hisoblash va qarz eslatmalari to‘xtatiladi. "
+            "Guruh ma'lumotlari saqlanib qoladi."
+        ),
+        "group_unfreeze_confirm": (
+            "✅ <b>{guruh_nomi}</b> guruhini muzlatishdan chiqarasizmi?\n\n"
+            "Dars eslatmalari, yo‘qlama va to‘lov eslatmalari darhol qayta ishga tushadi."
+        ),
+        "btn_confirm_yes": "✅ Ha, tasdiqlayman",
+        "group_freeze_done": "❄️ <b>{guruh_nomi}</b> guruhi muzlatildi ({sana}).",
+        "group_unfreeze_done": "✅ <b>{guruh_nomi}</b> guruhi muzlatishdan chiqarildi. Holat: <b>✅ Faol</b>.",
+        "group_freeze_already": "ℹ️ <b>{guruh_nomi}</b> guruhi allaqachon muzlatilgan.",
+        "group_unfreeze_already": "ℹ️ <b>{guruh_nomi}</b> guruhi allaqachon faol.",
+        "group_freeze_admin_only": "⛔️ Guruhni faqat Admin muzlatishi yoki muzlatishdan chiqarishi mumkin.",
+        "group_frozen_teacher_notice": (
+            "❄️ <b>{guruh_nomi}</b> guruhi admin tomonidan muzlatildi.\n"
+            "Muzlatish davrida yo‘qlama va eslatmalar to‘xtatiladi."
+        ),
+        "group_unfrozen_teacher_notice": (
+            "✅ <b>{guruh_nomi}</b> guruhi muzlatishdan chiqarildi.\n"
+            "Darslar, yo‘qlama va eslatmalar odatdagidek davom etadi."
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
@@ -2423,16 +2464,57 @@ TEXTS: dict[str, dict[str, str]] = {
             "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
             "📅 Сана: <b>{sana}</b>\n"
             "⏰ Дарс вақти: <b>{dars_vaqti}</b>{session_line}\n\n"
-            "❗️ Агар 30 дақиқа ичида йўқлама қилмасангиз, барча талабалар "
-            "тизим томонидан «Келди» деб белгиланади."
+            "❗️ Диққат! Агар яна 30 дақиқа ичида йўқлама қилмасангиз, тизим "
+            "автоматик равишда барча талабаларни «Келди» деб белгилайди."
         ),
         "att_escalation_auto_marked": (
             "🤖 <b>Йўқлама автоматик белгиланди</b>\n\n"
             "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
             "📅 Сана: <b>{sana}</b>{session_line}\n\n"
-            "Йўқлама ўз вақтида киритилмагани учун барча талабалар тизим "
-            "томонидан «Келди» деб белгиланди. Хато бўлса, йўқламани қайта "
-            "ўтказиб тўғрилашингиз мумкин."
+            "30 дақиқалик муҳлат тугади: йўқлама киритилмагани учун барча "
+            "талабалар (<b>{count}</b> та) тизим томонидан «Келди» деб белгиланди. "
+            "Хато бўлса, йўқламани қайта ўтказиб тўғрилашингиз мумкин."
+        ),
+        "att_auto_admin_notice": (
+            "🤖 <b>Автоматик йўқлама бажарилди</b>\n\n"
+            "📚 Гуруҳ: <b>{guruh_nomi}</b>\n"
+            "👨‍🏫 Устоз: <b>{ustoz}</b>\n"
+            "📅 Сана: <b>{sana}</b>{session_line}\n"
+            "✅ «Келди» деб белгиланди: <b>{count}</b> та талаба\n\n"
+            "Устоз дарс тугаганидан кейин 2,5 соат ичида йўқлама киритмади."
+        ),
+        # Group freeze (admin only)
+        "group_frozen_notice": (
+            "❄️ <b>Ушбу гуруҳ ҳозирда музлатилган.</b>\n"
+            "{guruh_nomi}\n\nЙўқлама, эслатмалар ва тўлов ҳисоблаш тўхтатилган. "
+            "Админ музлатишдан чиқаргач, ҳаммаси қайта ишлайди."
+        ),
+        "btn_group_freeze": "❄️ Гуруҳни музлатиш",
+        "btn_group_unfreeze": "❄️ Музлатишдан чиқариш",
+        "group_status_line": "\n📌 Ҳолат: <b>{status}</b>",
+        "group_freeze_confirm": (
+            "❄️ <b>{guruh_nomi}</b> гуруҳини музлатасизми?\n\n"
+            "Музлатилган гуруҳ учун дарс эслатмалари, йўқлама (автоматик йўқлама "
+            "ҳам), ойлик тўлов ҳисоблаш ва қарз эслатмалари тўхтатилади. "
+            "Гуруҳ маълумотлари сақланиб қолади."
+        ),
+        "group_unfreeze_confirm": (
+            "✅ <b>{guruh_nomi}</b> гуруҳини музлатишдан чиқарасизми?\n\n"
+            "Дарс эслатмалари, йўқлама ва тўлов эслатмалари дарҳол қайта ишга тушади."
+        ),
+        "btn_confirm_yes": "✅ Ҳа, тасдиқлайман",
+        "group_freeze_done": "❄️ <b>{guruh_nomi}</b> гуруҳи музлатилди ({sana}).",
+        "group_unfreeze_done": "✅ <b>{guruh_nomi}</b> гуруҳи музлатишдан чиқарилди. Ҳолат: <b>✅ Фаол</b>.",
+        "group_freeze_already": "ℹ️ <b>{guruh_nomi}</b> гуруҳи аллақачон музлатилган.",
+        "group_unfreeze_already": "ℹ️ <b>{guruh_nomi}</b> гуруҳи аллақачон фаол.",
+        "group_freeze_admin_only": "⛔️ Гуруҳни фақат Админ музлатиши ёки музлатишдан чиқариши мумкин.",
+        "group_frozen_teacher_notice": (
+            "❄️ <b>{guruh_nomi}</b> гуруҳи админ томонидан музлатилди.\n"
+            "Музлатиш даврида йўқлама ва эслатмалар тўхтатилади."
+        ),
+        "group_unfrozen_teacher_notice": (
+            "✅ <b>{guruh_nomi}</b> гуруҳи музлатишдан чиқарилди.\n"
+            "Дарслар, йўқлама ва эслатмалар одатдагидек давом этади."
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",

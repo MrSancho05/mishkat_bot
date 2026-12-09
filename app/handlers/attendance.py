@@ -39,9 +39,11 @@ from app.database import (
     get_user_lang,
     has_dual_student_parent_role,
     is_lesson_cancelled,
+    mark_attendance_marked_manually,
     record_cancelled_lesson,
     upsert_group_counter,
 )
+from app.services import group_freeze
 from app.keyboards import (
     InlineKeyboardBuilder,
     admin_attendance_report_kb,
@@ -276,6 +278,21 @@ async def _is_admin(user_id: int) -> bool:
     except Exception:
         pass
     return False
+
+
+def html_to_alert(text: str) -> str:
+    """Telegram alerts are plain text (max 200 chars)."""
+    plain = re.sub(r"<[^>]+>", "", text or "")
+    return html.unescape(plain).strip()[:200]
+
+
+async def _group_is_frozen(sheets: Any, group_name: str) -> bool:
+    """❄️ Guruhlar.Holat / SQLite group_status says Muzlatilgan."""
+    try:
+        row = await sheets.a_get_group(group_name)
+    except Exception:
+        row = None
+    return await group_freeze.is_group_frozen(group_name, row)
 
 
 async def _get_all_admin_ids() -> list[int]:
@@ -1236,6 +1253,11 @@ async def cb_attendance_select_group(
     if not await _can_manage_group(user_id, group_name):
         await callback.answer(t("link_group_no_permission", lang), show_alert=True)
         return
+    if await _group_is_frozen(get_sheets_manager(), group_name):
+        await callback.answer(
+            html_to_alert(await group_freeze.frozen_notice(lang, group_name)), show_alert=True
+        )
+        return
 
     sheets = get_sheets_manager()
     active_students = await asyncio.to_thread(
@@ -1576,10 +1598,15 @@ async def submit_attendance(
     cycle_title_hint: str = "",
     on_saved: Optional[Callable[[str], Awaitable[Any]]] = None,
     notify_admins: bool = True,
+    auto_marked: bool = False,
 ) -> dict[str, Any]:
     """
     `notify_admins=False` (system auto-mark after the teacher escalation)
-    skips the admin report entirely.
+    skips the admin report entirely; `auto_marked=True` marks it as the stage 3
+    auto-attendance. Every other (manual: buttons or AI) submission sets
+    attendance_escalations.marked_manually = 1, so no escalation stage follows,
+    and the admins get the compact report (group, teacher, date, ✅/❌ counts).
+    A ❄️ frozen group is refused with "Ushbu guruh hozirda muzlatilgan".
 
     The complete "✅ Yakunlash" attendance flow, shared by the inline marking
     screen and the AI assistant: saves ✅/❌ into {Group}_{Year} (+1 lesson
@@ -1597,6 +1624,12 @@ async def submit_attendance(
 
     lesson_session = _parse_int(session)
     sheets = get_sheets_manager()
+    if await _group_is_frozen(sheets, group_name):
+        return {
+            "ok": False,
+            "reason": "group_frozen",
+            "text": await group_freeze.frozen_notice(lang, group_name),
+        }
     previous_marks = await asyncio.to_thread(
         _get_existing_attendance_for_date_sync,
         sheets,
@@ -1627,6 +1660,13 @@ async def submit_attendance(
             group_name, date_dm, marks_map, session=lesson_session, lesson_date=lesson_date
         )
     cycle_title = mark_result.get("cycle_title") or cycle_title_hint
+    if not auto_marked:
+        try:
+            await mark_attendance_marked_manually(
+                group_name, lesson_date.isoformat(), lesson_session or 0
+            )
+        except Exception:
+            logger.exception("[ATTENDANCE] marked_manually flag failed for %s", group_name)
     was_unmarked = mark_result.get("was_unmarked")
     is_resubmit = (
         (not bool(was_unmarked)) if was_unmarked is not None else prev_was_marked
@@ -2625,6 +2665,11 @@ async def cb_attendance_now_from_alert(
         return
     if not await _can_manage_group(user_id, group_name):
         await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+    if await _group_is_frozen(get_sheets_manager(), group_name):
+        await callback.answer(
+            html_to_alert(await group_freeze.frozen_notice(lang, group_name)), show_alert=True
+        )
         return
     if lesson_date > today_tashkent():
         await callback.answer(_lt("future_date_forbidden", lang), show_alert=True)

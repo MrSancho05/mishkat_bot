@@ -33,7 +33,8 @@ from app.middlewares import (
     LoadingTouchTrackerRequestMiddleware,
     StateGuardMiddleware,
 )
-from app.scheduler import setup_scheduler, startup_year_rollover_check
+from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
+from app.services import group_freeze
 from app.sheets import get_sheets_manager
 from app.utils import send_annual_archive_document, to_tashkent
 
@@ -62,7 +63,12 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN is missing in environment / .env file.")
 
     await init_db()
-    await asyncio.to_thread(get_sheets_manager().ensure_master_sheets)
+    try:
+        await asyncio.to_thread(get_sheets_manager().ensure_master_sheets)
+    except Exception:
+        # A temporary Google Sheets outage must not keep the bot (and its
+        # scheduler) from starting; every job retries on its next tick.
+        logger.exception("ensure_master_sheets failed at startup; continuing")
 
     bot = Bot(
         token=BOT_TOKEN,
@@ -121,12 +127,15 @@ async def main() -> None:
 
     get_sheets_manager().set_archive_sender(_archive_sender)
 
-    scheduler = setup_scheduler(bot)
-    scheduler.start()
+    scheduler = start_scheduler(bot)
     logger.info("Bot and APScheduler started.")
+    # The scheduler can never die silently: restarted / jobs re-added if needed.
+    watchdog = asyncio.create_task(scheduler_watchdog(scheduler, bot))
     # Idempotent Jan 1 safety net: finishes a missed / half-done year rollover
     # in the background (no confirmation; the admin button is only a backup).
     rollover_check = asyncio.create_task(startup_year_rollover_check(bot))
+    # ❄️ Guruhlar.Holat <-> SQLite group_status (frozen groups survive restarts).
+    freeze_sync = asyncio.create_task(group_freeze.sync_group_status_from_sheets())
 
     try:
         await dp.start_polling(
@@ -135,9 +144,11 @@ async def main() -> None:
         )
     finally:
         logger.info("Shutting down scheduler and bot session...")
+        watchdog.cancel()
         scheduler.shutdown(wait=False)
-        if not rollover_check.done():
-            rollover_check.cancel()
+        for task in (rollover_check, freeze_sync):
+            if not task.done():
+                task.cancel()
         await bot.session.close()
 
 

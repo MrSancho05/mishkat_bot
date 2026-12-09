@@ -101,9 +101,15 @@ _LESSON_DAY_TOKENS: dict[str, int] = {
     "chor": 2, "ch": 2, "chorshanba": 2, "wed": 2, "чор": 2, "ч": 2, "чоршанба": 2,
     "pay": 3, "pa": 3, "payshanba": 3, "thu": 3, "пай": 3, "па": 3, "пайшанба": 3,
     "ju": 4, "jum": 4, "juma": 4, "fri": 4, "жум": 4, "жу": 4, "жума": 4,
-    "shan": 5, "sh": 5, "shanba": 5, "sat": 5, "шан": 5, "ш": 5, "шанба": 5,
+    "shan": 5, "sha": 5, "sh": 5, "shanba": 5, "sat": 5, "шан": 5, "ша": 5, "ш": 5, "шанба": 5,
     "yak": 6, "ya": 6, "yakshanba": 6, "sun": 6, "як": 6, "якшанба": 6,
 }
+
+
+def lesson_day_index(token: object) -> Optional[int]:
+    """Weekday index (0=Mon) of one day token in Latin or Cyrillic, any case."""
+    cleaned = str(token or "").strip().lower().replace("‘", "'").replace("’", "'").rstrip(".")
+    return _LESSON_DAY_TOKENS.get(cleaned)
 
 _SIMPLE_TIME_RE = _re.compile(r"^\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*$")
 _PER_DAY_ENTRY_RE = _re.compile(
@@ -120,6 +126,30 @@ _PER_DAY_PAIR_ENTRY_RE = _re.compile(
     r"\s*(?:/|\|)\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*$",
     _re.UNICODE,
 )
+
+# A single lesson written with its end time: "14:00 - 15:30" / "14:00-15:30"
+# / "14:00–15:30" (start, end). Per day: "Chor 14:00-15:30, Ju 15:00-16:30".
+_TIME_RANGE_RE = _re.compile(
+    r"^\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*[-–—]\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*$"
+)
+_PER_DAY_RANGE_ENTRY_RE = _re.compile(
+    r"^\s*([^\W\d_]+)\.?\s*[:=]?\s*(\d{1,2})\s*[:.]\s*(\d{2})"
+    r"\s*[-–—]\s*(\d{1,2})\s*[:.]\s*(\d{2})\s*$",
+    _re.UNICODE,
+)
+
+
+def parse_time_range(value: object) -> Optional[tuple[str, str]]:
+    """'14:00 - 15:30' -> ('14:00', '15:30'); None unless a valid start < end range."""
+    match = _TIME_RANGE_RE.match(str(value or ""))
+    if not match:
+        return None
+    start = normalize_hhmm(f"{match.group(1)}:{match.group(2)}")
+    end = normalize_hhmm(f"{match.group(3)}:{match.group(4)}")
+    if not start or not end or end <= start:
+        return None
+    return start, end
+
 
 # Individual groups whose time is agreed with the student each time.
 AGREED_LESSON_TIME = "Kelishilgan vaqtda"
@@ -168,6 +198,9 @@ def _session_value(value: object) -> list[str]:
     single = normalize_hhmm(value)
     if single:
         return [single]
+    time_range = parse_time_range(value)
+    if time_range:
+        return [time_range[0]]
     pair = _TIME_PAIR_RE.match(str(value or ""))
     if pair:
         first = normalize_hhmm(f"{pair.group(1)}:{pair.group(2)}")
@@ -196,6 +229,15 @@ def parse_lesson_sessions(
         return uniform, {}
     per_day: dict[int, list[str]] = {}
     for chunk in _re.split(r"[,;\n]+", raw):
+        ranged = _PER_DAY_RANGE_ENTRY_RE.match(chunk)
+        if ranged:
+            idx = lesson_day_index(ranged.group(1))
+            span = parse_time_range(
+                f"{ranged.group(2)}:{ranged.group(3)}-{ranged.group(4)}:{ranged.group(5)}"
+            )
+            if idx is not None and span:
+                per_day[idx] = [span[0]]
+            continue
         pair = _PER_DAY_PAIR_ENTRY_RE.match(chunk)
         if pair:
             idx = _LESSON_DAY_TOKENS.get(pair.group(1).lower())
@@ -243,6 +285,44 @@ def get_lesson_sessions_for_weekday(
     return list(per_day.get(weekday, []))
 
 
+def get_lesson_end_times_for_weekday(
+    dars_vaqti: str,
+    target_date_or_weekday: Union[date, datetime, int, str, None],
+    default_minutes: int = 90,
+) -> list[tuple[str, str]]:
+    """
+    (start, end) 'HH:MM' of every session of that day. An explicit range
+    ("14:00 - 15:30") gives its own end; a bare start ("14:00", or each session
+    of "10:00 / 11:30") ends ``default_minutes`` later (LESSON_DURATION_MINUTES).
+    """
+    raw = str(dars_vaqti or "").strip()
+    weekday = _weekday_of(target_date_or_weekday)
+    explicit_end: Optional[str] = None
+    uniform_range = parse_time_range(raw)
+    if uniform_range:
+        explicit_end = uniform_range[1]
+    elif weekday is not None:
+        for chunk in _re.split(r"[,;\n]+", raw):
+            ranged = _PER_DAY_RANGE_ENTRY_RE.match(chunk)
+            if ranged and lesson_day_index(ranged.group(1)) == weekday:
+                span = parse_time_range(
+                    f"{ranged.group(2)}:{ranged.group(3)}-{ranged.group(4)}:{ranged.group(5)}"
+                )
+                if span:
+                    explicit_end = span[1]
+    result: list[tuple[str, str]] = []
+    for start in get_lesson_sessions_for_weekday(raw, target_date_or_weekday):
+        if explicit_end:
+            end = explicit_end
+        else:
+            hour, minute = map(int, start.split(":"))
+            total = hour * 60 + minute + max(1, int(default_minutes or 90))
+            total = min(total, 23 * 60 + 59)
+            end = f"{total // 60:02d}:{total % 60:02d}"
+        result.append((start, end))
+    return result
+
+
 def _weekday_of(target: Union[date, datetime, int, str, None]) -> Optional[int]:
     if target is None:
         return None
@@ -253,7 +333,7 @@ def _weekday_of(target: Union[date, datetime, int, str, None]) -> Optional[int]:
         return target.weekday()
     if isinstance(target, int):
         return target if 0 <= target <= 6 else None
-    return _LESSON_DAY_TOKENS.get(str(target).strip().lower().rstrip("."))
+    return lesson_day_index(target)
 
 
 def get_lesson_time_for_weekday(
@@ -303,6 +383,8 @@ def format_lesson_time_display(dars_vaqti: object, lang: str = "latn") -> str:
     raw = str(dars_vaqti or "").strip()
     if is_agreed_lesson_time(raw):
         return AGREED_LESSON_TIME_CYRL if lang == "cyrl" else AGREED_LESSON_TIME
+    if parse_time_range(raw):
+        return raw  # "14:00 - 15:30" is shown exactly as written
     uniform, per_day = parse_lesson_sessions(raw)
     if uniform:
         return " / ".join(uniform)

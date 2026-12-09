@@ -218,7 +218,19 @@ GROUP_HEADERS = [
     "Oylik_Tolov_Summa",
     "Boshlanish_Sanasi",
     "Kunlik_Dars_Soni",
+    "Holat",
+    "Muzlatilgan_Sana",
 ]
+
+GROUP_STATUS_ACTIVE = "Faol"
+GROUP_STATUS_FROZEN = "Muzlatilgan"
+_FROZEN_STATUS_VALUES = {"muzlatilgan", "музлатилган", "frozen", "❄️ muzlatilgan"}
+
+
+def is_group_row_frozen(group: Optional[dict[str, Any]]) -> bool:
+    """Guruhlar.Holat == Muzlatilgan (Latin / Cyrillic, any case)."""
+    raw = str((group or {}).get("Holat") or "").strip().casefold()
+    return raw in _FROZEN_STATUS_VALUES or raw.endswith("muzlatilgan") or raw.endswith("музлатилган")
 
 TEACHER_HEADERS = [
     "Ustoz_ID",
@@ -301,6 +313,7 @@ LITERAL_TEXT_HEADERS = frozenset(
         "Guruh_TG_Chat_ID",
         # "10:00 / 11:30", "Du 14:00, Chor 15:30" and "Kelishilgan vaqtda" stay text.
         "Dars_Vaqti",
+        "Muzlatilgan_Sana",
     }
 )
 
@@ -400,14 +413,62 @@ def _parse_today_date(today_str: str) -> date:
 
 
 def parse_weekdays(days_str: str) -> list[int]:
+    """
+    'Du, Chor, Ju' / 'Ду, Чор, Жу' / 'Se/Pay/Sha' / 'Du-Chor-Ju' /
+    'Сешанба Пайшанба Шанба' -> sorted weekday indexes (0 = Monday).
+    """
+    from app.utils import lesson_day_index
+
     result: list[int] = []
-    for token in re.split(r"[,;/\s]+", days_str.strip()):
-        cleaned = token.strip().lower()
-        if cleaned in WEEKDAY_MAP:
-            day_idx = WEEKDAY_MAP[cleaned]
-            if day_idx not in result:
-                result.append(day_idx)
+    for token in re.split(r"[,;/|\s\-–—+]+", str(days_str or "").strip()):
+        cleaned = token.strip().lower().rstrip(".")
+        if not cleaned:
+            continue
+        day_idx = WEEKDAY_MAP.get(cleaned)
+        if day_idx is None:
+            day_idx = lesson_day_index(cleaned)
+        if day_idx is not None and day_idx not in result:
+            result.append(day_idx)
     return sorted(result)
+
+
+def _parse_lesson_count(value: Any, default: int = 12) -> int:
+    try:
+        return int(str(value).strip() or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def calendar_rebuild_needed(
+    old_group: Optional[dict[str, Any]],
+    new_days: Any = None,
+    new_count: Any = None,
+    new_daily: Any = None,
+) -> bool:
+    """
+    The group calendar (taqvim / active cycle dates) is ONLY regenerated when the
+    lesson structure changes: the lesson weekdays (Du/Chor/Ju -> Se/Pay/Sha), the
+    number of lessons in a cycle, or single/double lessons per day. Lesson time,
+    name, teacher, fee, linked chat and every other attribute keep the existing
+    dates and cycle progress untouched. Values are compared normalized, so
+    re-saving the same days ("Du, Chor" vs "Dushanba Chorshanba") is a no-op.
+    """
+    old = old_group or {}
+    if new_days is not None:
+        new_idx = (
+            parse_weekdays(new_days)
+            if isinstance(new_days, str)
+            else sorted({int(d) for d in new_days})
+        )
+        if new_idx and new_idx != parse_weekdays(str(old.get("Dars_Kunlari") or "")):
+            return True
+    if new_count is not None and str(new_count).strip():
+        if _parse_lesson_count(new_count) != _parse_lesson_count(old.get("Oylik_Dars_Soni")):
+            return True
+    if new_daily is not None and str(new_daily).strip():
+        if get_group_daily_lessons({"Kunlik_Dars_Soni": new_daily}) != get_group_daily_lessons(old):
+            return True
+    return False
 
 
 def _get_anchor_date_for_schedule(
@@ -4580,14 +4641,17 @@ class SheetsManager:
                             new_name,
                         )
 
-            if (
-                "Oylik_Dars_Soni" in clean_updates
-                or "Dars_Kunlari" in clean_updates
-                or "Kunlik_Dars_Soni" in clean_updates
+            # Taqvim is preserved unless the lesson days / count / daily lessons
+            # really changed (time, name, fee, chat... never touch the dates).
+            if calendar_rebuild_needed(
+                old_group,
+                clean_updates.get("Dars_Kunlari"),
+                clean_updates.get("Oylik_Dars_Soni"),
+                clean_updates.get("Kunlik_Dars_Soni"),
             ):
                 grp_now = self.get_group(active_name)
                 if grp_now:
-                    new_count = int(grp_now.get("Oylik_Dars_Soni") or 12)
+                    new_count = _parse_lesson_count(grp_now.get("Oylik_Dars_Soni"))
                     new_days = str(grp_now.get("Dars_Kunlari", "")).strip()
                     new_time = str(grp_now.get("Dars_Vaqti", "")).strip()
                     if new_days:
@@ -4596,6 +4660,18 @@ class SheetsManager:
                         )
 
             return True
+
+    def set_group_status(
+        self, group_name: str, frozen: bool, frozen_at: str = ""
+    ) -> bool:
+        """Guruhlar.Holat = Muzlatilgan / Faol (+ Muzlatilgan_Sana)."""
+        return self.update_group(
+            group_name,
+            {
+                "Holat": GROUP_STATUS_FROZEN if frozen else GROUP_STATUS_ACTIVE,
+                "Muzlatilgan_Sana": frozen_at if frozen else "",
+            },
+        )
 
     def update_group_price(self, group_name: str, price_uzs: int | str) -> bool:
         clean_price = str(price_uzs).strip()
@@ -5854,6 +5930,52 @@ class SheetsManager:
                 cycle_number=cycle_number,
                 year=year or resolved_start.year,
             )
+
+    def active_cycle_date_strs(self, group_name: str) -> list[str]:
+        """Date headers of the active cycle exactly as stored (taqvim untouched)."""
+        ss = self._get_spreadsheet()
+        now_year = now_tashkent().year
+        for y in (now_year, now_year - 1):
+            try:
+                ws = self._open_group_year_ws(ss, group_name, y)
+            except gspread.WorksheetNotFound:
+                continue
+            cycles = self.parse_cycles_from_sheet(ws)
+            if cycles:
+                return [
+                    str(dc.get("canonical") or dc.get("label") or dc.get("date_str") or "")
+                    for dc in cycles[-1].get("date_columns", [])
+                ]
+        return []
+
+    def apply_schedule_change(
+        self,
+        group_name: str,
+        new_lesson_count: int,
+        new_days: str | list[int],
+        new_time: str,
+        *,
+        daily_changed: bool = False,
+        force: bool = False,
+    ) -> tuple[list[str], bool]:
+        """
+        Saves a schedule edit. The active cycle is rebuilt ONLY when the lesson
+        days / lesson count / daily lessons changed (or ``force`` = explicit
+        "Taqvimni qayta tuzish"); a lesson time change just updates Dars_Vaqti
+        and keeps every existing date and the cycle progress.
+        Returns (current date headers, rebuilt?).
+        """
+        with self._lock:
+            group = self.get_group(group_name)
+            if not group:
+                raise ValueError(f"Group '{group_name}' not found in Guruhlar")
+            if force or daily_changed or calendar_rebuild_needed(group, new_days, new_lesson_count):
+                dates = self.rebuild_active_cycle_sheet(
+                    group_name, new_lesson_count, new_days, new_time
+                )
+                return dates, True
+            self.update_group(group_name, {"Dars_Vaqti": str(new_time).strip()})
+            return self.active_cycle_date_strs(group_name), False
 
     def rebuild_active_cycle_sheet(
         self,

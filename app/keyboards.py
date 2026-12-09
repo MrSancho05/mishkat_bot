@@ -774,6 +774,10 @@ def join_approval_kb(request_id: int, lang: str = "latn") -> InlineKeyboardMarku
 # ----------------------------------------------------------------------
 
 
+def frozen_badge_text(lang: str = "latn") -> str:
+    return "❄️ Музлатилган" if lang == "cyrl" else "❄️ Muzlatilgan"
+
+
 def groups_inline_kb(
     groups: list[dict],
     prefix: str,
@@ -781,10 +785,15 @@ def groups_inline_kb(
     include_back: bool = False,
     include_cancel: bool = True,
 ) -> InlineKeyboardMarkup:
+    from app.sheets import is_group_row_frozen
+
     builder = InlineKeyboardBuilder()
     for g in groups:
         name = g["Guruh_Nomi"]
-        builder.button(text=f"📚 {name}", callback_data=f"{prefix}:{name}")
+        text = f"📚 {name}"
+        if is_group_row_frozen(g):
+            text = f"📚 {name} · {frozen_badge_text(lang)}"
+        builder.button(text=text, callback_data=f"{prefix}:{name}")
     builder.adjust(2)
     _nav_row(
         builder,

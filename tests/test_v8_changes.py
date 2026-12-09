@@ -136,11 +136,13 @@ def test_escalation_stage_timing():
 
     end = datetime(2026, 12, 9, 15, 30, tzinfo=TZ)
     at = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=TZ)  # noqa: E731
+    # v10 thresholds: +90 / +120 / +150 minutes after the lesson end.
     assert scheduler.due_escalation_stage(at(16, 59), end) == 0
     assert scheduler.due_escalation_stage(at(17, 0), end) == 1
-    assert scheduler.due_escalation_stage(at(17, 59), end) == 1
-    assert scheduler.due_escalation_stage(at(18, 0), end) == 2
-    assert scheduler.due_escalation_stage(at(18, 30), end) == 3
+    assert scheduler.due_escalation_stage(at(17, 29), end) == 1
+    assert scheduler.due_escalation_stage(at(17, 30), end) == 2
+    assert scheduler.due_escalation_stage(at(17, 59), end) == 2
+    assert scheduler.due_escalation_stage(at(18, 0), end) == 3
     # Far too late (bot was offline / feature just deployed): skipped.
     assert scheduler.due_escalation_stage(datetime(2026, 12, 10, 9, 0, tzinfo=TZ), end) == 0
 
@@ -176,6 +178,9 @@ class _EscalationSheets:
         return {"today_lessons": [entry], "past_lessons": []}
 
     def get_teacher_by_id(self, _tid):
+        return None
+
+    def get_teacher_by_chat_id(self, _cid):
         return None
 
     def get_all_students(self, group_name=None, active_only=False):
@@ -221,7 +226,7 @@ def test_escalation_stage1_and_2_notify_only_the_teacher(monkeypatch):
     run(scheduler.process_attendance_escalations(None))
     assert len(sent) == 1  # stage 1 only once
 
-    sent2, _ = _setup_escalation(monkeypatch, group, datetime(2026, 12, 9, 18, 2, tzinfo=TZ))
+    sent2, _ = _setup_escalation(monkeypatch, group, datetime(2026, 12, 9, 17, 32, tzinfo=TZ))
     run(scheduler.process_attendance_escalations(None))
     assert len(sent2) == 1 and sent2[0][0] == 900
     assert "30 daqiqa ichida" in sent2[0][1] and "«Keldi»" in sent2[0][1]
@@ -229,7 +234,7 @@ def test_escalation_stage1_and_2_notify_only_the_teacher(monkeypatch):
     assert all(chat != 1 for chat, _t, _m in sent + sent2)  # ADMIN_IDS=1 never notified
 
 
-def test_escalation_stage3_auto_marks_everyone_without_admin_report(monkeypatch):
+def test_escalation_stage3_auto_marks_everyone_and_notifies_admin(monkeypatch):
     from app import scheduler
 
     _init_db()
@@ -242,8 +247,10 @@ def test_escalation_stage3_auto_marks_everyone_without_admin_report(monkeypatch)
     assert call["marks"] == {"S1": "✅", "S2": "✅"}
     assert call["notify_admins"] is False and call["user_id"] == 901
     assert call["date"] == date(2026, 12, 9)
-    assert [chat for chat, _t, _m in sent] == [901]
+    assert call["auto_marked"] is True
+    assert [chat for chat, _t, _m in sent] == [901, 1]  # teacher, then ADMIN_IDS=1
     assert "avtomatik belgilandi" in sent[0][1]
+    assert "Avtomatik yo‘qlama bajarildi" in sent[1][1]
     run(scheduler.process_attendance_escalations(None))
     assert len(submitted) == 1  # idempotent
 
