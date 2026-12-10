@@ -734,7 +734,7 @@ async def msg_guest_cancel(message: Message, state: FSMContext) -> None:
         await _cancel_lead(message, state, message.from_user.id)
 
 
-@router.message(GuestLeadStates.entering_full_name)
+@router.message(GuestLeadStates.entering_full_name, F.text)
 async def msg_guest_full_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1262,7 +1262,7 @@ async def _apply_course_price_edit(target: Message, state: FSMContext, lang: str
         )
 
 
-@router.message(CourseManageStates.editing_price)
+@router.message(CourseManageStates.editing_price, F.text)
 async def msg_admin_course_price(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1287,7 +1287,7 @@ async def _resolve_course_price_edit(target, state, user, lang, amount, context)
     await _apply_course_price_edit(target, state, lang, amount)
 
 
-@router.message(CourseManageStates.entering_name)
+@router.message(CourseManageStates.entering_name, F.text)
 async def msg_admin_course_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1304,7 +1304,7 @@ async def msg_admin_course_name(message: Message, state: FSMContext) -> None:
     await message.answer(_g("adm_enter_desc", lang), reply_markup=_admin_cancel_kb(lang))
 
 
-@router.message(CourseManageStates.entering_description)
+@router.message(CourseManageStates.entering_description, F.text)
 async def msg_admin_course_desc(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1327,7 +1327,7 @@ async def _apply_course_price_new(target: Message, state: FSMContext, lang: str,
     )
 
 
-@router.message(CourseManageStates.entering_price)
+@router.message(CourseManageStates.entering_price, F.text)
 async def msg_admin_course_new_price(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1355,7 +1355,7 @@ async def _resolve_course_price_new(target, state, user, lang, amount, context) 
 COURSE_PRICE_MAX = 100_000_000
 
 
-@router.message(CourseManageStates.entering_duration)
+@router.message(CourseManageStates.entering_duration, F.text)
 async def msg_admin_course_duration(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

@@ -260,7 +260,7 @@ async def cb_ann_mode(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.message(AnnouncementStates.entering_date)
+@router.message(AnnouncementStates.entering_date, F.text)
 async def msg_ann_date(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -274,7 +274,7 @@ async def msg_ann_date(message: Message, state: FSMContext) -> None:
     await message.answer(_t("ask_text_holiday", lang), reply_markup=_cancel_kb(lang))
 
 
-@router.message(AnnouncementStates.entering_text)
+@router.message(AnnouncementStates.entering_text, F.text)
 async def msg_ann_text(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

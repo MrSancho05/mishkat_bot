@@ -246,6 +246,21 @@ async def get_parent_join_request(req_id: int) -> Optional[dict[str, Any]]:
     return data
 
 
+async def list_pending_parent_join_requests(limit: int = 30) -> list[dict[str, Any]]:
+    """Parent join requests still waiting for approval (oldest first)."""
+    await ensure_table()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM parent_join_requests WHERE status = 'pending' ORDER BY id LIMIT ?;",
+            (int(limit),),
+        ) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+    for row in rows:
+        row["children"] = json.loads(row.get("children_json") or "[]")
+    return rows
+
+
 async def claim_parent_join_request(req_id: int, status: str) -> Optional[dict[str, Any]]:
     """Atomically pending -> status. None when already processed / missing."""
     await ensure_table()

@@ -3717,7 +3717,7 @@ async def cb_add_group_step_back(callback: CallbackQuery, state: FSMContext) -> 
     await callback.answer()
 
 
-@router.message(GroupAddStates.entering_name)
+@router.message(GroupAddStates.entering_name, F.text)
 async def msg_add_group_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -3972,7 +3972,7 @@ async def cb_add_group_days_done(
     await callback.answer()
 
 
-@router.message(GroupAddStates.entering_time)
+@router.message(GroupAddStates.entering_time, F.text)
 async def msg_add_group_time(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -4007,7 +4007,7 @@ async def _apply_add_group_fee(target: Message, state: FSMContext, lang: str, am
     await target.answer(summary, reply_markup=kb, parse_mode="HTML")
 
 
-@router.message(GroupAddStates.entering_fee)
+@router.message(GroupAddStates.entering_fee, F.text)
 async def msg_add_group_fee(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -4821,7 +4821,7 @@ async def cb_edit_group_field(callback: CallbackQuery, state: FSMContext) -> Non
     await callback.answer()
 
 
-@router.message(GroupEditStates.entering_new_name)
+@router.message(GroupEditStates.entering_new_name, F.text)
 async def msg_edit_group_new_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -5117,7 +5117,7 @@ async def cb_edit_group_days_done(
     await callback.answer()
 
 
-@router.message(GroupEditStates.entering_time)
+@router.message(GroupEditStates.entering_time, F.text)
 async def msg_edit_group_time(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -5528,7 +5528,7 @@ async def cb_full_group_skip(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
 
 
-@router.message(FullGroupEditStates.editing_name)
+@router.message(FullGroupEditStates.editing_name, F.text)
 async def msg_full_group_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -5647,7 +5647,7 @@ async def cb_full_group_days_done(
     await callback.answer()
 
 
-@router.message(FullGroupEditStates.editing_time)
+@router.message(FullGroupEditStates.editing_time, F.text)
 async def msg_full_group_time(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -6084,7 +6084,7 @@ async def _apply_full_group_fee(target: Message, state: FSMContext, lang: str, a
     await _advance_full_group_step(target, state, "chat_id", lang, edit=False)
 
 
-@router.message(FullGroupEditStates.editing_fee)
+@router.message(FullGroupEditStates.editing_fee, F.text)
 async def msg_full_group_fee(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -6115,7 +6115,7 @@ async def _resolve_grp_full_fee(target, state, user, lang, amount, context) -> N
     await _apply_full_group_fee(target, state, lang, amount)
 
 
-@router.message(FullGroupEditStates.editing_chat_id)
+@router.message(FullGroupEditStates.editing_chat_id, F.text)
 async def msg_full_group_chat_id(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -6319,7 +6319,7 @@ async def _render_edit_start_calendar(
     )
 
 
-@router.message(GroupEditStates.entering_chat_id)
+@router.message(GroupEditStates.entering_chat_id, F.text)
 async def msg_edit_group_chat_id(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

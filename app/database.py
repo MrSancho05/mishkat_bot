@@ -356,6 +356,15 @@ async def init_db() -> None:
             );
             """
         )
+        # Batch confirm ("✅ Hammasini tasdiqlash") + voice "Tasdiq" bookkeeping.
+        for ai_alter_sql in (
+            "ALTER TABLE ai_drafts ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE ai_drafts ADD COLUMN card_message_id INTEGER;",
+        ):
+            try:
+                await db.execute(ai_alter_sql)
+            except Exception:
+                pass
         # 📚 Uyga vazifa (homework) log — sent separately from the lesson topic.
         await db.execute(
             """
@@ -2959,6 +2968,111 @@ async def claim_ai_draft(draft_id: str, chat_id: int, new_status: str) -> tuple[
         if cursor.rowcount == 0:
             return "done", draft
         return "ok", draft
+
+
+async def set_ai_draft_card(draft_id: str, message_id: int) -> None:
+    """Remembers the Telegram message that shows the draft card."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE ai_drafts SET card_message_id = ? WHERE draft_id = ?;",
+            (int(message_id), draft_id),
+        )
+        await db.commit()
+
+
+async def set_ai_drafts_batch(draft_ids: list[str], batch_id: str) -> None:
+    """Groups the draft cards of one AI turn under one batch id."""
+    if not draft_ids:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executemany(
+            "UPDATE ai_drafts SET batch_id = ? WHERE draft_id = ?;",
+            [(batch_id, d) for d in draft_ids],
+        )
+        await db.commit()
+
+
+async def list_pending_ai_drafts_by_batch(batch_id: str, chat_id: int) -> list[dict[str, Any]]:
+    """Pending, not yet expired drafts of a batch that belong to this chat."""
+    if not batch_id:
+        return []
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM ai_drafts WHERE batch_id = ? AND chat_id = ? AND status = 'pending' "
+            "ORDER BY created_at, rowid;",
+            (batch_id, int(chat_id)),
+        ) as cursor:
+            rows = [dict(r) for r in await cursor.fetchall()]
+    now = now_tashkent()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        expires = _parse_due_at(row.get("expires_at"))
+        if expires is not None and now > expires:
+            continue
+        row["payload"] = json.loads(row.get("payload_json") or "{}")
+        out.append(row)
+    return out
+
+
+async def get_latest_pending_ai_draft(
+    chat_id: int, exclude_actions: tuple[str, ...] = ("money_choice",)
+) -> Optional[dict[str, Any]]:
+    """The newest pending, unexpired draft of this chat (voice "Tasdiq" / "Bekor")."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM ai_drafts WHERE chat_id = ? AND status = 'pending' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 20;",
+            (int(chat_id),),
+        ) as cursor:
+            rows = [dict(r) for r in await cursor.fetchall()]
+    now = now_tashkent()
+    for row in rows:
+        if str(row.get("action") or "") in exclude_actions:
+            continue
+        expires = _parse_due_at(row.get("expires_at"))
+        if expires is not None and now > expires:
+            continue
+        row["payload"] = json.loads(row.get("payload_json") or "{}")
+        return row
+    return None
+
+
+async def list_pending_join_requests(limit: int = 30) -> list[dict[str, Any]]:
+    """Student self-join requests still waiting for approval (oldest first)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT id, student_telegram_id, student_username, full_name, phone,
+                   group_name, student_lang, status, created_at
+            FROM join_requests
+            WHERE status = 'pending'
+            ORDER BY id
+            LIMIT ?;
+            """,
+            (int(limit),),
+        ) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def list_pending_role_change_requests(limit: int = 30) -> list[dict[str, Any]]:
+    """Role change requests still waiting for an admin (oldest first)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT id, user_id, chat_id, full_name, current_role, existing_role,
+                   requested_role, invite_code, invite_payload, status, created_at
+            FROM role_change_requests
+            WHERE status = 'pending'
+            ORDER BY id
+            LIMIT ?;
+            """,
+            (int(limit),),
+        ) as cursor:
+            return [_normalize_role_change_row(r) for r in await cursor.fetchall()]
 
 
 async def save_homework(

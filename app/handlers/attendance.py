@@ -2631,18 +2631,46 @@ async def cb_attendance_cancel_today_decide(
         await callback.answer()
         return
 
-    sheets = get_sheets_manager()
     try:
-        # Column -> "Qoldirildi" (muted gray) + 1 replacement column at the end.
-        # Otilgan_Dars_Hisoblagich is NOT incremented (+0).
-        result = await sheets.a_cancel_lesson_and_shift_date(
-            group_name, lesson_date, session=session, muted=True
+        result = await execute_cancel_today_lesson(
+            callback.bot,
+            user_id,
+            callback.from_user.full_name or str(user_id),
+            group_name,
+            lesson_date,
+            session,
+            lang,
         )
     except Exception:
         logger.exception("Teacher lesson cancel failed for %s %s", group_name, lesson_date)
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
+    await state.clear()
+    await callback.message.edit_text(result["text"], parse_mode="HTML")
+    await callback.answer()
 
+
+async def execute_cancel_today_lesson(
+    bot: Any,
+    user_id: int,
+    actor_name: str,
+    group_name: str,
+    lesson_date: date,
+    session: Optional[int],
+    lang: str,
+) -> dict[str, Any]:
+    """
+    "🚫 Bugungi dars bo‘lmaydi" (button and AI voice): the lesson column becomes
+    "Qoldirildi" (muted gray), one replacement column is appended at the cycle
+    end, the counter stays +0, and the group chat + students are notified.
+    Returns {"ok", "text", "new_date"}; raises on a Sheets failure.
+    """
+    sheets = get_sheets_manager()
+    # Column -> "Qoldirildi" (muted gray) + 1 replacement column at the end.
+    # Otilgan_Dars_Hisoblagich is NOT incremented (+0).
+    result = await sheets.a_cancel_lesson_and_shift_date(
+        group_name, lesson_date, session=session, muted=True
+    )
     new_date = result.get("new_lesson_date")
     new_session = result.get("new_session")
     group = await sheets.a_get_group(group_name) or {}
@@ -2655,7 +2683,6 @@ async def cb_attendance_cancel_today_decide(
         cancelled_by=user_id,
         replacement_date=new_date_iso,
     )
-    await state.clear()
 
     def _new_date_text(l_code: str) -> str:
         if not isinstance(new_date, date):
@@ -2667,27 +2694,22 @@ async def cb_attendance_cancel_today_decide(
 
     counter = _parse_int(group.get("Otilgan_Dars_Hisoblagich")) or 0
     total = _parse_int(group.get("Oylik_Dars_Soni")) or 12
-    await callback.message.edit_text(
-        t(
-            "lesson_not_today_done",
-            lang,
-            group=html.escape(group_name),
-            date=format_uz_date_long(lesson_date, lang),
-            session_line=_session_suffix(session, lang),
-            new_date=_new_date_text(lang),
-            counter=counter,
-            total=total,
-        ),
-        parse_mode="HTML",
+    done_text = t(
+        "lesson_not_today_done",
+        lang,
+        group=html.escape(group_name),
+        date=format_uz_date_long(lesson_date, lang),
+        session_line=_session_suffix(session, lang),
+        new_date=_new_date_text(lang),
+        counter=counter,
+        total=total,
     )
-    await callback.answer()
-
     teacher_name = await _resolve_teacher_name(
-        sheets, group, user_id, callback.from_user.full_name or str(user_id)
+        sheets, group, user_id, actor_name or str(user_id)
     )
     if group:
         await send_group_chat_message(
-            callback.bot,
+            bot,
             group,
             t(
                 "lesson_not_today_group_notice",
@@ -2706,7 +2728,7 @@ async def cb_attendance_cancel_today_decide(
             continue
         s_lang = await get_user_lang(stu_cid)
         await _safe_send(
-            callback.bot,
+            bot,
             stu_cid,
             t(
                 "lesson_not_today_group_notice",
@@ -2718,6 +2740,7 @@ async def cb_attendance_cancel_today_decide(
                 teacher_name=html.escape(teacher_name or "—"),
             ),
         )
+    return {"ok": True, "text": done_text, "new_date": new_date_iso}
 
 
 @router.callback_query(F.data.startswith("att_now:"))

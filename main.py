@@ -9,6 +9,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from app.config import BOT_TOKEN
 from app.database import init_db
 from app.errors import on_unhandled_error
+from app.handlers.ai import media_router as ai_media_router
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
 from app.handlers.attendance import router as attendance_router
@@ -106,6 +107,10 @@ async def main() -> None:
     # swap their keyboard for "⏳ Yuklanmoqda..." (restored if left untouched).
     dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
 
+    # FIRST: voice / audio / video notes of AI users (Admin, Ustoz, Talaba,
+    # Ota-ona). A voice command clears any half-finished form (FSM) and runs;
+    # everyone else falls through untouched (SkipHandler).
+    dp.include_router(ai_media_router)
     dp.include_router(start_router)
     # "Oxiriga 000 qo'shilsinmi?" answers of every money input (payments, fees, AI).
     dp.include_router(money_router)
@@ -118,8 +123,8 @@ async def main() -> None:
     dp.include_router(payments_router)
     dp.include_router(announcements_router)
     dp.include_router(groups_info_router)
-    # MUST stay last: the AI assistant only gets private text/voice that no
-    # command, menu button, callback or active FSM state handled above.
+    # MUST stay last: the AI assistant only gets private text that no command,
+    # menu button, callback or active FSM state handled above.
     dp.include_router(ai_router)
     # Never leave a user with silence or a raw error text.
     dp.errors.register(on_unhandled_error)

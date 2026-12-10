@@ -1,8 +1,14 @@
 """
 Mishkat AI assistant (Google Gemini via the google-genai SDK).
 
-* Only for the ``admin`` and ``teacher`` roles (current active role). Students,
-  parents and guests never reach Gemini, so no API quota is spent on them.
+* Serves the ``admin``, ``teacher``, ``student`` and ``parent`` roles (current
+  active role) with full button-to-voice parity. Guests never reach Gemini,
+  so no API quota is spent on them.
+* Voice / audio / video notes are transcribed first (``transcribe``), the
+  transcript is echoed back ("🎙 Eshitdim: «...»") and stored in the short
+  memory, then the transcript runs through the normal tool loop.
+* Replies are forced into the user's SAVED script (Lotin / Кирилл) with
+  app.services.uz_script — never Russian.
 * Strictly limited to Mishkat NTM operations; anything
   else is rejected in one sentence (often locally, without an API call).
 * Read tools query Google Sheets / SQLite through the existing helpers.
@@ -13,6 +19,7 @@ Mishkat AI assistant (Google Gemini via the google-genai SDK).
 """
 
 import asyncio
+import contextlib
 import difflib
 import html
 import json
@@ -51,6 +58,7 @@ from app.database import (
     save_lesson_topic,
 )
 from app.services import money_input
+from app.services.uz_script import enforce_script
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager, parse_weekdays
 from app.utils import (
     format_clickable_person,
@@ -72,16 +80,18 @@ AI_ROLES = {"admin", "teacher", "student", "parent"}
 # Staff roles get the full data/draft tool set; students and parents get the
 # read-only "open my menu section" tools that mirror their own buttons.
 STAFF_AI_ROLES = {"admin", "teacher"}
-RATE_LIMIT_SECONDS = 3.0
+# Minimum spacing between two turns of the same user. Turns that come faster
+# are QUEUED (per-user lock), never dropped.
+RATE_LIMIT_SECONDS = 1.0
 MAX_CONCURRENT_REQUESTS = 2
-MAX_OUTPUT_TOKENS = 450
+MAX_OUTPUT_TOKENS = 1200
 TEMPERATURE = 0.2
 MEMORY_TURNS = 4
 MEMORY_TTL_SECONDS = 600
 DRAFT_TTL_MINUTES = 10
 # Chained commands ("hamma keldi faqat Ali kelmadi, keyin Aliga qarz qo'sh...")
 # may need several tool calls in sequence within one user turn.
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 8
 # Errors on the primary model that trigger an immediate retry on the fallback.
 FALLBACK_STATUS_CODES = {429, 503, 404}
 # When BOTH models report a short per-minute burst (429), the request waits in
@@ -89,7 +99,13 @@ FALLBACK_STATUS_CODES = {429, 503, 404}
 BURST_RETRY_DELAYS = (5, 12, 25, 45)
 THINKING_STAGES = ("think_1", "think_2", "think_3")
 MAX_VOICE_BYTES = 15 * 1024 * 1024
-TOOL_RESULT_CHAR_LIMIT = 6000
+TOOL_RESULT_CHAR_LIMIT = 12000
+# Voice / audio / video-note turns: longer media is refused, and the whole
+# turn (transcription + tools) is capped so the user gets a clean retry prompt.
+MAX_MEDIA_SECONDS = 35
+MEDIA_TURN_TIMEOUT_SECONDS = 35.0
+# Long lists in tool results are trimmed to this many items (plus a count).
+TOOL_LIST_ITEM_LIMIT = 60
 
 OFF_TOPIC_REPLY = {
     "latn": (
@@ -104,7 +120,20 @@ OFF_TOPIC_REPLY = {
 
 TEXTS: dict[str, dict[str, str]] = {
     "latn": {
-        "busy_wait": "⏳ Iltimos, 3 soniya kutib qayta yozing.",
+        "busy_wait": "⏳ Iltimos, 1 soniya kutib qayta yozing.",
+        "heard": "🎙 Eshitdim: «{text}»",
+        "media_too_long": "⚠️ Ovozli xabar {limit} soniyadan oshmasin. Qisqaroq qilib qayta yuboring (masalan: «Kids 2 hamma keldi»).",
+        "media_timeout": "⏳ Javob o‘z vaqtida tayyor bo‘lmadi. Iltimos, buyruqni qisqaroq qilib qayta yuboring.",
+        "transcribe_failed": "⚠️ Ovozni tushunib bo‘lmadi. Iltimos, aniqroq qilib qayta yuboring.",
+        "btn_confirm_all": "✅ Hammasini tasdiqlash ({n} ta)",
+        "btn_cancel_all": "❌ Hammasini bekor qilish",
+        "batch_prompt": "🧾 <b>{n} ta qoralama</b> tayyor. Hammasini bir tugma bilan tasdiqlashingiz yoki har birini alohida ko‘rib chiqishingiz mumkin.",
+        "batch_result": "✅ Bajarildi: <b>{ok}</b> ta | ⚠️ Xato: <b>{failed}</b> ta",
+        "batch_cancelled": "❌ {n} ta qoralama bekor qilindi. Hech narsa o‘zgartirilmadi.",
+        "batch_empty": "ℹ️ Tasdiqlanmagan qoralama qolmadi.",
+        "no_pending_draft": "ℹ️ Tasdiqlanadigan qoralama yo‘q.",
+        "voice_confirmed": "✅ Ovozli tasdiq qabul qilindi.",
+        "signature": "Mishkat NTM Ma’muriyati",
         "lang_switched": "✅ Til o‘zgartirildi: Lotin yozuvi.",
         "think_1": "🧠 Tahlil qilyapman...",
         "think_2": "🔍 Ma'lumotlarni tekshiryapman...",
@@ -172,7 +201,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "lbl_target": "➡️ Guruh",
     },
     "cyrl": {
-        "busy_wait": "⏳ Илтимос, 3 сония кутиб қайта ёзинг.",
+        "busy_wait": "⏳ Илтимос, 1 сония кутиб қайта ёзинг.",
+        "heard": "🎙 Эшитдим: «{text}»",
+        "media_too_long": "⚠️ Овозли хабар {limit} сониядан ошмасин. Қисқароқ қилиб қайта юборинг (масалан: «Кидс 2 ҳамма келди»).",
+        "media_timeout": "⏳ Жавоб ўз вақтида тайёр бўлмади. Илтимос, буйруқни қисқароқ қилиб қайта юборинг.",
+        "transcribe_failed": "⚠️ Овозни тушуниб бўлмади. Илтимос, аниқроқ қилиб қайта юборинг.",
+        "btn_confirm_all": "✅ Ҳаммасини тасдиқлаш ({n} та)",
+        "btn_cancel_all": "❌ Ҳаммасини бекор қилиш",
+        "batch_prompt": "🧾 <b>{n} та қоралама</b> тайёр. Ҳаммасини бир тугма билан тасдиқлашингиз ёки ҳар бирини алоҳида кўриб чиқишингиз мумкин.",
+        "batch_result": "✅ Бажарилди: <b>{ok}</b> та | ⚠️ Хато: <b>{failed}</b> та",
+        "batch_cancelled": "❌ {n} та қоралама бекор қилинди. Ҳеч нарса ўзгартирилмади.",
+        "batch_empty": "ℹ️ Тасдиқланмаган қоралама қолмади.",
+        "no_pending_draft": "ℹ️ Тасдиқланадиган қоралама йўқ.",
+        "voice_confirmed": "✅ Овозли тасдиқ қабул қилинди.",
+        "signature": "Мишкат НТМ Маъмурияти",
         "lang_switched": "✅ Тил ўзгартирилди: Кирилл ёзуви.",
         "think_1": "🧠 Таҳлил қиляпман...",
         "think_2": "🔍 Маълумотларни текширяпман...",
@@ -218,7 +260,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "link_group_hint": "👥 Telegram гуруҳини улаш учун гуруҳ чатида юборинг:\n<code>/link_group {group}</code>",
         "done_attendance_clear": "🧹 <b>{group}</b> — {date} йўқламаси тозаланди. Ўтилган дарслар: {count}.",
         "done_topic_delete": "🗑 <b>{group}</b> — {date} дарс мавзуси ўчирилди.",
-        "done_legacy_add": "📜 <b>{student}</b> учун аввалги қарз қўшилди: <b>{amount} so'm</b>.",
+        "done_legacy_add": "📜 <b>{student}</b> учун аввалги қарз қўшилди: <b>{amount} сўм</b>.",
         "done_legacy_edit": "📜 Аввалги қарз #{debt_id} янгиланди.",
         "done_legacy_delete": "🗑 Аввалги қарз #{debt_id} ўчирилди.",
         "done_lead_delete": "🗑 Лид #{lead_id} ({name}) ўчирилди.",
@@ -380,6 +422,32 @@ def check_and_mark_rate_limit(user_id: int) -> bool:
     return True
 
 
+_user_locks: dict[int, asyncio.Lock] = {}
+
+
+@contextlib.asynccontextmanager
+async def user_turn(user_id: int):
+    """
+    Per-user queue: turns of the same user run one after another, at least
+    RATE_LIMIT_SECONDS apart. A fast second message WAITS instead of being
+    dropped ("⏳ kutib qayta yozing" is no longer needed).
+    """
+    lock = _user_locks.get(user_id)
+    if lock is None:
+        lock = _user_locks[user_id] = asyncio.Lock()
+    async with lock:
+        last = _last_request_at.get(user_id)
+        if last is not None:
+            wait = RATE_LIMIT_SECONDS - (_time.monotonic() - last)
+            if wait > 0:
+                await asyncio.sleep(wait)
+        _last_request_at[user_id] = _time.monotonic()
+        try:
+            yield
+        finally:
+            _last_request_at[user_id] = _time.monotonic()
+
+
 def _history(user_id: int) -> list[tuple[str, str]]:
     entry = _memory.get(user_id)
     if not entry:
@@ -398,6 +466,41 @@ def _remember(user_id: int, user_text: str, model_text: str) -> None:
         turns = deque(maxlen=MEMORY_TURNS)
     turns.append((user_text[:600], model_text[:600]))
     _memory[user_id] = (_time.monotonic(), turns)
+
+
+# user_id -> (monotonic ts, group name): the last group the user worked with,
+# so short follow-ups ("Vali ham", "mavzu: Present Simple") need no group.
+_last_group: dict[int, tuple[float, str]] = {}
+
+
+def remember_group(user_id: int, group_name: str) -> None:
+    if group_name:
+        _last_group[user_id] = (_time.monotonic(), str(group_name))
+
+
+def last_group(user_id: int) -> str:
+    entry = _last_group.get(user_id)
+    if not entry or _time.monotonic() - entry[0] > MEMORY_TTL_SECONDS:
+        return ""
+    return entry[1]
+
+
+def summarize_drafts(drafts: list[dict[str, Any]]) -> str:
+    """Compact memory line of the drafts of one turn: '[qoralama: attendance Kids 2 (Vali ❌)]'."""
+    parts: list[str] = []
+    for d in drafts:
+        payload = d.get("payload") or {}
+        bits = [str(d.get("action") or "")]
+        for key in ("group", "student_name", "date_dmy", "date_full", "topic", "field", "value", "kind"):
+            val = payload.get(key)
+            if val:
+                bits.append(str(val)[:60])
+        if d.get("action") == "attendance":
+            names = payload.get("names") or {}
+            absent = [names.get(sid, sid) for sid, mark in (payload.get("marks") or {}).items() if mark == "❌"]
+            bits.append("kelmadi: " + (", ".join(absent[:10]) if absent else "yo'q"))
+        parts.append(" ".join(bits))
+    return "[qoralama: " + "; ".join(parts) + "]" if parts else ""
 
 
 # ----------------------------------------------------------------------
@@ -496,6 +599,101 @@ async def _match_group(ctx: ToolContext, query: str) -> tuple[Optional[dict[str,
     return None, {
         "error": "group_not_found_or_not_allowed",
         "available_groups": _names(groups),
+    }
+
+
+def _lesson_today_groups(groups: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    out = []
+    for g in groups:
+        if today.weekday() not in parse_weekdays(g.get("Dars_Kunlari", "")):
+            continue
+        start_raw = str(g.get("Boshlanish_Sanasi") or "").strip().lstrip("'")
+        try:
+            if start_raw and datetime.strptime(start_raw, "%d.%m.%Y").date() > today:
+                continue
+        except ValueError:
+            pass
+        out.append(g)
+    return out
+
+
+def _session_starts_today(group: dict[str, Any], today: date) -> list[int]:
+    """Lesson start times of `group` today, as minutes after midnight."""
+    uniform, per_day = parse_lesson_sessions(group.get("Dars_Vaqti"))
+    times = uniform if uniform is not None else per_day.get(today.weekday(), [])
+    out: list[int] = []
+    for value in times or []:
+        m = re.match(r"(\d{1,2}):(\d{2})", str(value))
+        if m:
+            out.append(int(m.group(1)) * 60 + int(m.group(2)))
+    return out
+
+
+async def default_group(ctx: "ToolContext") -> tuple[Optional[dict[str, Any]], str]:
+    """
+    Slot default when the user did not name a group (attendance, topic,
+    homework, cancel / extra lesson). Order:
+      1. the user's single active (not frozen) group;
+      2. the lesson running NOW (30 min before start .. 2.5 h after), or the
+         single lesson group of today (Asia/Tashkent);
+      3. the last group mentioned in this conversation (memory, 10 min);
+      4. nothing -> the caller asks "Qaysi guruh?".
+    """
+    from app.services import group_freeze
+
+    groups = [
+        g
+        for g in await ctx.groups()
+        if str(g.get("Guruh_Nomi") or "").strip()
+        and str(g.get("Guruh_Nomi")).strip().lower() != RESERVE_GROUP_NAME.lower()
+    ]
+    try:
+        frozen_keys = await group_freeze.frozen_group_keys()
+    except Exception:
+        frozen_keys = set()
+    active = []
+    for g in groups:
+        try:
+            if await group_freeze.is_group_frozen(g.get("Guruh_Nomi"), g, frozen_keys):
+                continue
+        except Exception:
+            logger.debug("freeze check failed", exc_info=True)
+        active.append(g)
+    if len(active) == 1:
+        return active[0], "single_group"
+    now = now_tashkent()
+    today = now.date()
+    todays = _lesson_today_groups(active, today)
+    now_min = now.hour * 60 + now.minute
+    running = [
+        g for g in todays if any(start - 30 <= now_min <= start + 150 for start in _session_starts_today(g, today))
+    ]
+    if len(running) == 1:
+        return running[0], "lesson_now"
+    if len(todays) == 1:
+        return todays[0], "only_lesson_today"
+    remembered = _norm(last_group(ctx.user_id))
+    if remembered:
+        for g in active:
+            if _norm(g.get("Guruh_Nomi")) == remembered:
+                return g, "last_mentioned"
+    return None, ""
+
+
+async def _match_group_or_default(
+    ctx: "ToolContext", query: str
+) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
+    """_match_group, but an EMPTY group falls back to default_group()."""
+    if _norm(query):
+        return await _match_group(ctx, query)
+    grp, how = await default_group(ctx)
+    if grp is not None:
+        logger.info("[AI] group default user=%s -> %s (%s)", ctx.user_id, grp.get("Guruh_Nomi"), how)
+        return grp, {"defaulted_from": how}
+    return None, {
+        "error": "group_required",
+        "ask": "Qaysi guruh?",
+        "available_groups": _names(await ctx.groups()),
     }
 
 
@@ -882,6 +1080,8 @@ async def _make_draft(ctx: ToolContext, action: str, payload: dict[str, Any]) ->
     draft_id = secrets.token_hex(6)
     await create_ai_draft(draft_id, ctx.user_id, action, payload, ttl_minutes=DRAFT_TTL_MINUTES)
     ctx.drafts.append({"draft_id": draft_id, "action": action, "payload": payload})
+    if payload.get("group"):
+        remember_group(ctx.user_id, str(payload["group"]))
     return {
         "draft_created": True,
         "draft_id": draft_id,
@@ -1261,7 +1461,7 @@ async def tool_prepare_lead_contacted(ctx: ToolContext, lead: str = "") -> dict[
 async def tool_prepare_lesson_topic(
     ctx: ToolContext, group: str = "", date: str = "", topic: str = "", plan: str = ""
 ) -> dict[str, Any]:
-    grp, err = await _match_group(ctx, group)
+    grp, err = await _match_group_or_default(ctx, group)
     if not grp:
         return err
     lesson_day = _parse_lesson_date(date or "bugun")
@@ -1468,8 +1668,10 @@ async def tool_prepare_attendance(
     """
     Attendance draft: everyone ✅ except `absent`; when only `present` is
     given, everyone else is ❌. Today or a past lesson date of the active cycle.
+    An omitted group uses default_group() ("Hamma keldi" with 1 group / 1
+    lesson today).
     """
-    grp, err = await _match_group(ctx, group)
+    grp, err = await _match_group_or_default(ctx, group)
     if not grp:
         return err
     from app.services import group_freeze
@@ -2290,7 +2492,7 @@ async def tool_publish_group_announcement(
 async def tool_send_homework(
     ctx: ToolContext, group: str = "", text: str = "", date: str = ""
 ) -> dict[str, Any]:
-    grp, err = await _match_group(ctx, group)
+    grp, err = await _match_group_or_default(ctx, group)
     if not grp:
         return err
     body = str(text or "").strip()
@@ -2428,6 +2630,408 @@ async def tool_open_menu_section(ctx: ToolContext, section: str = "") -> dict[st
     return {"opened": value, "note": "The bot shows this section to the user right now."}
 
 
+# ----------------------------------------------------------------------
+# Button-parity tools (voice): add student, cancel / extra lesson, group
+# settings, legacy paid, remind all, approvals, role toggle, rollover,
+# today's report, own profile, courses info
+# ----------------------------------------------------------------------
+
+_ENROLL_FULL_WORDS = {"full", "oy boshidan", "boshidan", "sikl boshidan", "to'liq", "toliq", "ой бошидан", "бошидан"}
+_ENROLL_NEW_WORDS = {"new", "bugundan", "hozirdan", "endi", "yangi", "бугундан", "ҳозирдан", "hozirgi"}
+
+
+def _enroll_mode(value: Any) -> str:
+    text = _norm(value)
+    if not text:
+        return ""
+    if text in {_norm(w) for w in _ENROLL_FULL_WORDS} or "boshidan" in text:
+        return "full"
+    if text in {_norm(w) for w in _ENROLL_NEW_WORDS} or "bugundan" in text:
+        return "new"
+    return ""
+
+
+async def tool_prepare_add_student(
+    ctx: ToolContext,
+    student_name: str = "",
+    group: str = "",
+    phone: str = "",
+    parent_phone: str = "",
+    enroll_mode: str = "",
+) -> dict[str, Any]:
+    """
+    ➕ Talaba qo'shish. Admin: a draft creating the student directly (same
+    helpers as the admin button). Teacher: exactly like the button, only the
+    group's self-join invite link is returned (no direct creation).
+    """
+    if ctx.role == "teacher":
+        result = await tool_student_invite_link(ctx, group)
+        if not result.get("error"):
+            result["note"] = (
+                "Teachers add students with this invite link (same as the button). "
+                "Send it to the student or parent."
+            )
+        return result
+    if ctx.role != "admin":
+        return {"error": "tool_not_allowed_for_role"}
+    name = " ".join(str(student_name or "").split())
+    if len(name) < 3:
+        return {"error": "student_full_name_required", "ask": "Talabaning ism-familiyasi?"}
+    grp, err = await _match_group(ctx, group)
+    if not grp:
+        return err
+    gname = grp["Guruh_Nomi"]
+    mode = _enroll_mode(enroll_mode)
+    sheets = get_sheets_manager()
+    try:
+        elapsed = await sheets.a_get_active_cycle_elapsed_info(gname)
+    except Exception:
+        logger.exception("Elapsed-lesson lookup failed for %s", gname)
+        elapsed = {}
+    past = int((elapsed or {}).get("past_dates_count") or 0)
+    if past > 0 and not mode:
+        return {
+            "error": "enroll_mode_required",
+            "past_lessons": past,
+            "cycle": (elapsed or {}).get("cycle_title"),
+            "ask": "Oy boshidan (to'liq to'lov) yoki bugundan (qolgan darslar uchun)?",
+        }
+    stu_phone = normalize_uz_phone(phone) if phone else ""
+    par_phone = normalize_uz_phone(parent_phone) if parent_phone else ""
+    if phone and not stu_phone:
+        return {"error": "invalid_phone", "hint": "+998 XX XXX XX XX"}
+    if parent_phone and not par_phone:
+        return {"error": "invalid_parent_phone", "hint": "+998 XX XXX XX XX"}
+    return await _make_draft(
+        ctx,
+        "add_student",
+        {
+            "group": gname,
+            "student_name": name[:120],
+            "phone": stu_phone,
+            "parent_phone": par_phone,
+            "enroll_mode": mode if past > 0 else "",
+            "past_lessons": past,
+        },
+    )
+
+
+async def tool_prepare_cancel_today_lesson(
+    ctx: ToolContext, group: str = "", session: int = 0
+) -> dict[str, Any]:
+    """🚫 Bugungi dars bo'lmaydi — today's lesson of the group is cancelled."""
+    grp, err = await _match_group_or_default(ctx, group)
+    if not grp:
+        return err
+    name = grp["Guruh_Nomi"]
+    today = today_tashkent()
+    if not _lesson_today_groups([grp], today):
+        return {"error": "no_lesson_today", "group": name}
+    from app.sheets import get_group_daily_lessons
+
+    sess = int(session or 0)
+    if get_group_daily_lessons(grp) >= 2 and sess not in {0, 1, 2}:
+        return {"error": "session_must_be_1_or_2"}
+    if await database.is_lesson_cancelled(name, today.isoformat(), sess):
+        return {"error": "lesson_already_cancelled", "group": name}
+    return await _make_draft(
+        ctx,
+        "cancel_today",
+        {
+            "group": name,
+            "date": today.isoformat(),
+            "date_dmy": today.strftime("%d.%m.%Y"),
+            "session": sess or None,
+        },
+    )
+
+
+async def tool_prepare_extra_lesson(ctx: ToolContext, group: str = "", date: str = "bugun") -> dict[str, Any]:
+    """➕ Qo'shimcha dars: adds an extra lesson column (today or a past date)."""
+    grp, err = await _match_group_or_default(ctx, group)
+    if not grp:
+        return err
+    lesson_day = _parse_lesson_date(date or "bugun")
+    if lesson_day is None:
+        return {"error": "invalid_date", "hint": "DD.MM, 'bugun' or 'kecha'"}
+    if lesson_day > today_tashkent():
+        return {"error": "future_date_not_allowed"}
+    return await _make_draft(
+        ctx,
+        "extra_lesson",
+        {
+            "group": grp["Guruh_Nomi"],
+            "date": lesson_day.isoformat(),
+            "date_dmy": lesson_day.strftime("%d.%m.%Y"),
+        },
+    )
+
+
+async def tool_prepare_group_settings(
+    ctx: ToolContext,
+    group: str = "",
+    tg_chat_id: str = "",
+    start_date: str = "",
+    lessons_per_day: int = 0,
+) -> dict[str, Any]:
+    """Admin: Guruh_TG_Chat_ID / Boshlanish_Sanasi / Kunlik_Dars_Soni (one card each)."""
+    grp, err = await _match_group(ctx, group)
+    if not grp:
+        return err
+    name = grp["Guruh_Nomi"]
+    made: list[str] = []
+    if str(tg_chat_id or "").strip():
+        raw = re.sub(r"\s+", "", str(tg_chat_id))
+        if not re.fullmatch(r"-?\d{5,20}", raw):
+            return {"error": "invalid_chat_id", "hint": "-1001234567890"}
+        await _make_draft(
+            ctx,
+            "group_setting",
+            {"group": name, "field": "tg_chat_id", "old": str(grp.get("Guruh_TG_Chat_ID") or ""), "value": raw},
+        )
+        made.append("tg_chat_id")
+    if str(start_date or "").strip():
+        day = _parse_lesson_date(start_date)
+        if day is None:
+            return {"error": "invalid_date", "hint": "DD.MM.YYYY"}
+        await _make_draft(
+            ctx,
+            "group_setting",
+            {
+                "group": name,
+                "field": "start_date",
+                "old": str(grp.get("Boshlanish_Sanasi") or "").lstrip("'"),
+                "value": day.isoformat(),
+                "value_dmy": day.strftime("%d.%m.%Y"),
+            },
+        )
+        made.append("start_date")
+    if int(lessons_per_day or 0):
+        if int(lessons_per_day) not in {1, 2}:
+            return {"error": "lessons_per_day_must_be_1_or_2"}
+        from app.sheets import get_group_daily_lessons
+
+        await _make_draft(
+            ctx,
+            "group_setting",
+            {"group": name, "field": "lessons_per_day", "old": str(get_group_daily_lessons(grp)), "value": int(lessons_per_day)},
+        )
+        made.append("lessons_per_day")
+    if not made:
+        return {"error": "nothing_to_change", "fields": ["tg_chat_id", "start_date", "lessons_per_day"]}
+    return {"draft_created": True, "fields": made, "note": "Each change has its own card."}
+
+
+async def tool_prepare_mark_legacy_paid(ctx: ToolContext, debt_id: str = "", paid: bool = True) -> dict[str, Any]:
+    """Admin: legacy (pre-system) debt -> ✅ To'landi (or back to unpaid)."""
+    row, err = await _legacy_row_for_ctx(ctx, debt_id)
+    if not row:
+        return err
+    return await _make_draft(
+        ctx,
+        "legacy_paid",
+        {
+            "group": "",
+            "debt_id": int(row["id"]),
+            "student_id": str(row.get("student_id") or ""),
+            "student_name": str(row.get("student_name") or ""),
+            "label": str(row.get("cycle_label") or ""),
+            "amount": int(row.get("amount") or 0),
+            "paid": bool(paid),
+        },
+    )
+
+
+async def tool_prepare_remind_all_debtors(ctx: ToolContext, group: str = "") -> dict[str, Any]:
+    """🔔 Barcha qarzdorlarga eslatma (private, never the group chat)."""
+    debtors = await tool_list_debtors(ctx, group=group)
+    if debtors.get("error"):
+        return debtors
+    by_id = {str(s.get("Talaba_ID")): s for s in await ctx.students()}
+    picked = [by_id[str(d["id"])] for d in debtors.get("debtors", []) if str(d.get("id")) in by_id]
+    if not picked:
+        return {"error": "no_debtors_found"}
+    return await _make_draft(
+        ctx,
+        "remind_all",
+        {
+            "group": "",
+            "scope_group": str(group or ""),
+            "student_ids": [str(s["Talaba_ID"]) for s in picked],
+            "student_names": [str(s.get("F.I.O.") or "") for s in picked],
+        },
+    )
+
+
+async def _visible_join_requests(ctx: ToolContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    from app.handlers.parent_join import list_pending_parent_join_requests
+
+    allowed = await ctx.group_names_lower()
+    joins = [
+        r for r in await database.list_pending_join_requests()
+        if ctx.role == "admin" or str(r.get("group_name") or "").strip().lower() in allowed
+    ]
+    parents = [
+        r for r in await list_pending_parent_join_requests()
+        if ctx.role == "admin" or str(r.get("group_name") or "").strip().lower() in allowed
+    ]
+    roles = await database.list_pending_role_change_requests() if ctx.role == "admin" else []
+    return joins, parents, roles
+
+
+async def tool_list_pending_requests(ctx: ToolContext) -> dict[str, Any]:
+    """Pending student join, parent join and (admin) role-change requests."""
+    joins, parents, roles = await _visible_join_requests(ctx)
+    return {
+        "student_join": [
+            {"request_id": r["id"], "name": r.get("full_name"), "group": r.get("group_name"), "phone": r.get("phone")}
+            for r in joins
+        ],
+        "parent_join": [
+            {
+                "request_id": r["id"],
+                "parent": r.get("parent_name"),
+                "group": r.get("group_name"),
+                "children": [c.get("full_name") or c.get("name") or str(c) for c in (r.get("children") or [])][:5],
+            }
+            for r in parents
+        ],
+        "role_change": [
+            {
+                "request_id": r["id"],
+                "name": r.get("full_name"),
+                "from": r.get("current_role"),
+                "to": r.get("requested_role"),
+            }
+            for r in roles
+        ],
+    }
+
+
+async def tool_prepare_request_decision(
+    ctx: ToolContext,
+    kind: str = "",
+    request: str = "",
+    decision: str = "approve",
+    enroll_mode: str = "",
+) -> dict[str, Any]:
+    """Approve / reject a pending join, parent-join or role-change request."""
+    kind = str(kind or "").strip().lower()
+    if kind not in {"join", "parent_join", "role_change"}:
+        return {"error": "kind_must_be_join_parent_join_or_role_change"}
+    if kind == "role_change" and ctx.role != "admin":
+        return {"error": "tool_not_allowed_for_role"}
+    dec = "reject" if _norm(decision) in {"reject", "rad", "rad et", "yo'q", "yoq", "bekor", "рад"} else "approve"
+    joins, parents, roles = await _visible_join_requests(ctx)
+    pool = {"join": joins, "parent_join": parents, "role_change": roles}[kind]
+    if not pool:
+        return {"error": "no_pending_requests", "kind": kind}
+    q = _norm(request)
+    hits: list[dict[str, Any]] = []
+    for r in pool:
+        rid = str(r.get("id"))
+        label = _norm(r.get("full_name") or r.get("parent_name") or "")
+        if q and (q.lstrip("#") == rid or (label and (q in label or _name_match_score(q.split(), label.split()) > 0))):
+            hits.append(r)
+    if not q and len(pool) == 1:
+        hits = pool
+    if not hits:
+        return {"error": "request_not_found", "pending": [f"#{r['id']} {r.get('full_name') or r.get('parent_name')}" for r in pool[:10]]}
+    if len(hits) > 1:
+        return {"error": "ambiguous_request", "candidates": [f"#{r['id']} {r.get('full_name') or r.get('parent_name')}" for r in hits[:5]]}
+    req = hits[0]
+    mode = _enroll_mode(enroll_mode)
+    if kind == "join" and dec == "approve" and not mode:
+        try:
+            elapsed = await get_sheets_manager().a_get_active_cycle_elapsed_info(str(req.get("group_name") or ""))
+        except Exception:
+            elapsed = {}
+        if int((elapsed or {}).get("past_dates_count") or 0) > 0:
+            return {
+                "error": "enroll_mode_required",
+                "past_lessons": int(elapsed.get("past_dates_count") or 0),
+                "ask": "Oy boshidan yoki bugundan?",
+            }
+    return await _make_draft(
+        ctx,
+        "request_decision",
+        {
+            "group": "",
+            "request_group": str(req.get("group_name") or ""),
+            "kind": kind,
+            "request_id": int(req["id"]),
+            "decision": dec,
+            "enroll_mode": mode,
+            "name": str(req.get("full_name") or req.get("parent_name") or ""),
+            "requested_role": str(req.get("requested_role") or ""),
+        },
+    )
+
+
+async def tool_prepare_role_toggle(ctx: ToolContext, target_role: str = "") -> dict[str, Any]:
+    """MAIN admin only: switch the own active role (admin <-> ustoz ...)."""
+    from app.config import is_main_admin
+
+    if not is_main_admin(ctx.user_id):
+        return {"error": "only_main_admin_can_switch_roles"}
+    value = _norm(target_role)
+    mapping = {
+        "admin": "admin", "админ": "admin", "teacher": "teacher", "ustoz": "teacher",
+        "устоз": "teacher", "student": "student", "talaba": "student", "parent": "parent",
+        "ota-ona": "parent", "ota ona": "parent",
+    }
+    role = mapping.get(value) or mapping.get(translit_to_latin(value), "")
+    if not role:
+        role = "teacher" if ctx.role == "admin" else "admin"
+    if role == ctx.role:
+        return {"error": "already_in_this_role", "role": role}
+    return await _make_draft(ctx, "role_toggle", {"group": "", "target_role": role, "from_role": ctx.role})
+
+
+async def tool_prepare_year_rollover(ctx: ToolContext) -> dict[str, Any]:
+    """Admin: 🗓 Yangi yil — create {Group}_{Y} tabs (same as the button)."""
+    from app.handlers.menus import rollover_target_year
+
+    year = rollover_target_year(today_tashkent())
+    return await _make_draft(ctx, "year_rollover", {"group": "", "year": year, "old_year": year - 1})
+
+
+async def tool_today_report(ctx: ToolContext) -> dict[str, Any]:
+    """Admin: the full '📊 Bugungi hisobot' card (sent as is)."""
+    from app.services.ai_extra_actions import build_today_report_text
+
+    text = await build_today_report_text(ctx.lang)
+    ctx.info_cards.append(text)
+    return {"sent_card": "today_report", "note": "The bot shows the full report card itself. Reply with ONE short line."}
+
+
+_PROFILE_NAME_RE = re.compile(r"^[^\d@#$%^&*_=+<>{}\[\]|\\/]{3,80}$")
+
+
+async def tool_prepare_edit_own_profile(ctx: ToolContext, field: str = "", value: str = "") -> dict[str, Any]:
+    """Own profile: name or phone (Talaba, Ota-ona, Ustoz; admin too)."""
+    key = _norm(field)
+    if key in {"name", "ism", "fio", "ism familiya", "исм"}:
+        clean = " ".join(str(value or "").split())
+        if not _PROFILE_NAME_RE.match(clean) or len(clean.split()) < 2:
+            return {"error": "full_name_required", "hint": "Ism Familiya"}
+        return await _make_draft(ctx, "profile_edit", {"group": "", "field": "name", "value": clean.title() if clean.islower() else clean})
+    if key in {"phone", "telefon", "raqam", "телефон"}:
+        phone = normalize_uz_phone(value)
+        if not re.fullmatch(r"\+998\d{9}", phone or ""):
+            return {"error": "invalid_phone", "hint": "+998 XX XXX XX XX"}
+        return await _make_draft(ctx, "profile_edit", {"group": "", "field": "phone", "value": phone})
+    return {"error": "field_must_be_name_or_phone"}
+
+
+async def tool_get_courses_info(ctx: ToolContext) -> dict[str, Any]:
+    """Courses, monthly tuition, the center's address and phones."""
+    from app.services.ai_extra_actions import build_courses_info_text
+
+    ctx.info_cards.append(await build_courses_info_text(ctx.lang))
+    return {"sent_card": "courses_info", "note": "The bot shows the card itself. Reply with ONE short line."}
+
+
 ToolFn = Callable[..., Awaitable[dict[str, Any]]]
 
 _BOTH = {"admin", "teacher"}
@@ -2461,7 +3065,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "list_debtors": (_BOTH, "Debtors summary with exact debt in UZS (optional group).", _schema({"group": _S}), tool_list_debtors),
     "debtor_lesson_dates": (_BOTH, "Detailed debtor view: unpaid cycles with every lesson date and attendance status.", _schema({"student": _S}, ["student"]), tool_debtor_lesson_dates),
     "list_lesson_topics": (_BOTH, "Saved lesson topics of a group.", _schema({"group": _S, "limit": _I}, ["group"]), tool_list_lesson_topics),
-    "send_homework": (_BOTH, "DRAFT broadcasting HOMEWORK ('📚 Uyga vazifa:') to the group chat, students and parents. Separate from the lesson topic.", _schema({"group": _S, "text": _S, "date": _S}, ["group", "text"]), tool_send_homework),
+    "send_homework": (_BOTH, "DRAFT broadcasting HOMEWORK ('📚 Uyga vazifa:') to the group chat, students and parents. Separate from the lesson topic. Omit group when the user did not say it (the bot picks the single / current lesson group).", _schema({"group": _S, "text": _S, "date": _S}, ["text"]), tool_send_homework),
     "publish_group_announcement": (_ADMIN, "DRAFT announcement to group(s) (admin only; may use ['all']). mode 'general' = just broadcast; mode 'holiday' = the lesson on `date` is skipped (Bayram, not counted, no debt) and a makeup lesson is appended to the cycle end.", _schema({"groups": _LIST, "text": _S, "mode": {"type": "string", "enum": ["general", "holiday"]}, "date": _S}, ["groups", "text"]), tool_publish_group_announcement),
     "send_individual_debt_notice": (_BOTH, "DRAFT private debt reminder ONLY to the named debtor student(s) and their parents (or all debtors of one group). Never posts to the group chat.", _schema({"students": _LIST, "group": _S, "all_debtors_in_group": _B}, []), tool_send_individual_debt_notice),
     "open_menu_section": (
@@ -2483,14 +3087,15 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _BOTH,
         "DRAFT attendance (📋 Yo'qlama) for today or a PAST lesson date (never future). "
         "absent = names who missed; present = names who came (then the rest are absent). "
-        "session = 1 or 2 on double-lesson days.",
-        _schema({"group": _S, "date": _S, "absent": _LIST, "present": _LIST, "session": _I}, ["group"]),
+        "session = 1 or 2 on double-lesson days. OMIT group when the user did not say it: "
+        "the bot uses the single group / the lesson running now / the last group mentioned.",
+        _schema({"group": _S, "date": _S, "absent": _LIST, "present": _LIST, "session": _I}),
         tool_prepare_attendance,
     ),
     "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
     "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
-    "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["group", "topic"]), tool_prepare_lesson_topic),
+    "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["topic"]), tool_prepare_lesson_topic),
     "prepare_student_status": (_BOTH, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
     "prepare_student_edit": (_BOTH, "DRAFT editing one student field: F.I.O., Talaba_Tel, Talaba_TG, Otasi_FIO, Otasi_Tel, Onasi_FIO, Onasi_Tel.", _schema({"student": _S, "field": _S, "value": _S}, ["student", "field", "value"]), tool_prepare_student_edit),
     "prepare_device_link": (_BOTH, "DRAFT generating the device-binding link (?start=stu_<ID>) for a student without the bot; optional phone.", _schema({"student": _S, "phone": _S}, ["student"]), tool_prepare_device_link),
@@ -2527,6 +3132,35 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_admin_invite": (_ADMIN, "DRAFT creating a one-time admin invite link (?start=adm_...).", _schema({}), tool_prepare_admin_invite),
     "prepare_admin_delete": (_ADMIN, "DRAFT removing an added admin (name or Telegram id). Main admins cannot be removed.", _schema({"admin": _S}, ["admin"]), tool_prepare_admin_delete),
     "prepare_lead_contacted": (_ADMIN, "DRAFT marking a lead as \"Bog'lanildi\" (lead id, name or phone).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_contacted),
+    # ---------------- button parity (voice)
+    "prepare_add_student": (
+        _BOTH,
+        "➕ Add a NEW student ('Ali Valiyevni Kids 2 ga qo'sh'). Admin: DRAFT creating the student "
+        "(student_name = full name, optional phone, parent_phone). If the cycle already had lessons "
+        "the tool asks enroll_mode: 'full' (oy boshidan) or 'new' (bugundan). Teacher: returns the "
+        "group's invite link (teachers cannot create students directly).",
+        _schema({"student_name": _S, "group": _S, "phone": _S, "parent_phone": _S, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["group"]),
+        tool_prepare_add_student,
+    ),
+    "prepare_cancel_today_lesson": (_BOTH, "DRAFT '🚫 Bugungi dars bo'lmaydi' ('Bugun dars yo'q'): TODAY's lesson is cancelled (Qoldirildi), one replacement lesson is added at the cycle end, group chat + students are notified. Omit group to use the single / current lesson group. session 1/2 on double days.", _schema({"group": _S, "session": _I}), tool_prepare_cancel_today_lesson),
+    "prepare_extra_lesson": (_BOTH, "DRAFT '➕ Qo'shimcha dars': adds an extra (makeup) lesson column for today or a past date so attendance can be taken.", _schema({"group": _S, "date": _S}), tool_prepare_extra_lesson),
+    "list_pending_requests": (_BOTH, "Pending requests: student join, parent join (teacher: own groups) and role change (admin).", _schema({}), tool_list_pending_requests),
+    "prepare_request_decision": (
+        _BOTH,
+        "DRAFT approving / rejecting a pending request ('Alining so'rovini tasdiqla', 'Arizani rad et'). "
+        "kind: join (student wants to join a group), parent_join, role_change (admin only). request = "
+        "name or #id. decision approve | reject. Student join with past lessons needs enroll_mode full/new.",
+        _schema({"kind": {"type": "string", "enum": ["join", "parent_join", "role_change"]}, "request": _S, "decision": {"type": "string", "enum": ["approve", "reject"]}, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["kind"]),
+        tool_prepare_request_decision,
+    ),
+    "prepare_remind_all_debtors": (_BOTH, "DRAFT '🔔 Barcha qarzdorlarga eslatma': private debt reminders to EVERY debtor (optional group) and their parents. Teacher: own groups only.", _schema({"group": _S}), tool_prepare_remind_all_debtors),
+    "prepare_role_toggle": (_ALL, "MAIN admin only: switch own active role ('Ustoz rejimi', 'Admin rejimi'). target_role admin | teacher | student | parent.", _schema({"target_role": {"type": "string", "enum": ["admin", "teacher", "student", "parent"]}}), tool_prepare_role_toggle),
+    "prepare_edit_own_profile": (_ALL, "DRAFT editing the user's OWN profile: field 'name' (Ism Familiya) or 'phone' (+998...). 'Telefonim 90 123 45 67', 'Ismimni Ali Valiyev qil'.", _schema({"field": {"type": "string", "enum": ["name", "phone"]}, "value": _S}, ["field", "value"]), tool_prepare_edit_own_profile),
+    "get_courses_info": (_ALL, "Courses with monthly tuition (narx), the center's address (manzil) and phones. Sends a card.", _schema({}), tool_get_courses_info),
+    "prepare_group_settings": (_ADMIN, "DRAFT admin group settings: tg_chat_id (Guruh_TG_Chat_ID, e.g. -1001234567890), start_date (Boshlanish_Sanasi DD.MM.YYYY, re-plans the cycle), lessons_per_day 1 | 2 (Kunlik_Dars_Soni / Juft dars). Only what changes.", _schema({"group": _S, "tg_chat_id": _S, "start_date": _S, "lessons_per_day": _I}, ["group"]), tool_prepare_group_settings),
+    "prepare_mark_legacy_paid": (_ADMIN, "DRAFT marking a legacy (pre-system) debt as paid ('Alining eski qarzi to'landi'); paid=false reverts. Use list_legacy_debts first for debt_id.", _schema({"debt_id": _S, "paid": _B}, ["debt_id"]), tool_prepare_mark_legacy_paid),
+    "prepare_year_rollover": (_ADMIN, "DRAFT '🗓 Yangi yil': create next year's {Group}_{Year} sheets (same as the button).", _schema({}), tool_prepare_year_rollover),
+    "today_report": (_ADMIN, "'📊 Bugungi hisobot': today's full report (groups, attendance, students, cash). Sends a card.", _schema({}), tool_today_report),
 }
 
 
@@ -2575,67 +3209,99 @@ def _system_prompt(ctx: ToolContext) -> str:
         scope = (
             "TEACHER: only the teacher's OWN assigned groups. Never reveal or change other "
             "teachers' groups, leads, Zaxira moves, schedules or fees. The teacher CAN do "
-            "attendance (prepare_attendance) for their own groups by voice or text. "
+            "attendance (prepare_attendance), topics, homework, cancel today's lesson, extra "
+            "lessons, debt reminders and own-group join approvals by voice or text. "
             "Group announcements are NOT available to teachers."
         )
     elif ctx.role == "student":
         scope = (
             "STUDENT: may only see their OWN data through open_menu_section "
-            "(my_group, schedule, payments, profile, switch_role) and switch_language. "
-            "Never show other students' data."
+            "(my_group, schedule, payments, profile, switch_role), edit their own profile "
+            "(prepare_edit_own_profile), see courses / prices / address (get_courses_info) "
+            "and switch_language. Never show other students' data."
         )
     else:
         scope = (
             "PARENT: may only see their OWN children's data through open_menu_section "
-            "(schedule, payments, profile, switch_role) and switch_language."
+            "(schedule, payments, profile, switch_role), edit their own profile "
+            "(prepare_edit_own_profile), see courses / prices / address (get_courses_info) "
+            "and switch_language."
         )
+    if ctx.lang == "cyrl":
+        script_rule = (
+            "Uzbek CYRILLIC only (ўзбек кирилл: ў қ ғ ҳ), e.g. 'Йўқлама тайёр'. "
+            "Signature, when one is needed: 'Мишкат НТМ Маъмурияти'."
+        )
+    else:
+        script_rule = (
+            "Uzbek LATIN only (o‘ g‘ sh ch), e.g. 'Yo‘qlama tayyor'. "
+            "Signature, when one is needed: 'Mishkat NTM Ma’muriyati'."
+        )
+    remembered = last_group(ctx.user_id)
+    memory_line = f"Last group in this conversation: {remembered}.\n" if remembered else ""
     return (
         "You are the internal work assistant of Mishkat NTM "
         "(an education center in Uzbekistan) inside its Telegram bot.\n"
         f"Today: {now.strftime('%d.%m.%Y %A %H:%M')} (Asia/Tashkent). User: {ctx.actor_name}. "
         f"Role: {scope}\n"
+        f"{memory_line}"
+        "Users speak in ULTRA-SHORT 1-4 word voice commands ('Kids 2 hamma keldi', "
+        "'Vali ham', 'Ha, o'sha', 'Ali to'ladi', 'Bugun dars yo'q'). Act on them directly.\n"
         "ALLOWED TOPICS ONLY: the center's groups, schedules, attendance, payments, debtors, "
-        "students, teachers, leads, lesson topics and how to use this bot.\n"
+        "students, teachers, leads, lesson topics, courses and how to use this bot.\n"
         "If the message is about anything else (weather, jokes, coding, news, general chat, "
         "translation, homework help...), reply with EXACTLY this one sentence and nothing "
         "else, without calling any tool:\n"
-        f"- Latin-script message: {OFF_TOPIC_REPLY['latn']}\n"
-        f"- Cyrillic-script message: {OFF_TOPIC_REPLY['cyrl']}\n"
+        f"- Latin-script user: {OFF_TOPIC_REPLY['latn']}\n"
+        f"- Cyrillic-script user: {OFF_TOPIC_REPLY['cyrl']}\n"
         "RULES:\n"
         "1. Use the tools for every fact; never invent names, numbers or dates.\n"
-        "2. Changes are ONLY made through prepare_* tools, which create a draft card. "
-        "After a draft is created say briefly that the user must press '✅ Tasdiqlash' "
-        "on the card. Never claim something was already changed.\n"
-        "3. If a tool returns ambiguous/not-found candidates, ask one short clarifying question.\n"
-        "4. Answer in Uzbek, in the SAME script as the user (Latin or Cyrillic), plain text "
-        "without Markdown, at most 8 short lines. Money as '450 000 so'm'.\n"
+        "2. Changes are ONLY made through prepare_* (and send_*) tools, which create a draft "
+        "card. After a draft is created say in ONE short line that the user must press "
+        "'✅ Tasdiqlash' (or say 'Tasdiq'). Never claim something was already changed.\n"
+        "3. If a tool returns ambiguous / not-found candidates or asks something "
+        "(enroll_mode_required, group_required), ask ONE short question.\n"
+        f"4. LANGUAGE: always answer in {script_rule} The user's saved script decides it, "
+        "even if they spoke the other script. NEVER answer in Russian and never mix in "
+        "Russian words. Plain text, no Markdown, at most 6 short lines. Money as '450 000 so‘m'.\n"
         "5. Lesson day abbreviations: Du, Se, Chor, Pay, Ju, Shan, Yak.\n"
-        "6. Attendance: 'hamma keldi' = absent []; 'faqat X kelmadi' = absent [X]; "
+        "6. FOLLOW-UPS use the conversation memory: 'Vali ham' after an attendance = add Vali "
+        "to the same list (same group, same date) and call prepare_attendance again with the "
+        "full list; 'Ha, o'sha' = yes, the item just mentioned; a bare group name ('Kids 2') "
+        "answers your last question.\n"
+        "7. GROUP DEFAULTS: when the user does not name a group for attendance, topic, "
+        "homework, cancel-today or extra lesson, CALL THE TOOL WITHOUT group — the bot picks "
+        "the teacher's single group, else the lesson running now / the only lesson today, "
+        "else the last group mentioned. Ask 'Qaysi guruh?' only when the tool says "
+        "group_required.\n"
+        "8. Attendance: 'hamma keldi' = absent []; 'X kelmadi' / 'faqat X kelmadi' = absent [X]; "
         "'bugun' = today, 'kecha' = yesterday. Never use a future date.\n"
-        "10. Payments: 'X to'ladi' / 'X to'lov qildi' -> prepare_payment_confirmation; "
-        "when a sum is said ('Ali 300 ming to'ladi') pass it as amount (partial payment "
-        "if it is less than the debt). Correcting an existing partial payment "
-        "('qisman to'lovini 350 mingga o'zgartir', 'to'lovini 350 qilib o'zgartir') -> "
-        "prepare_partial_payment_edit. ALWAYS pass money EXACTLY as said ('300', "
-        "'300 ming', '1.5 mln'); never add or remove zeros yourself — for a bare short "
-        "number the bot asks the user 'Oxiriga 000 qo'shilsinmi?'.\n"
-                "9. CALL vs INFO: 'telefon qil / qo'ng'iroq qil' -> call_person; 'ma'lumot ber / "
-        "haqida' -> get_student_info. Topic -> send_lesson_topic, homework -> "
-        "send_homework (two separate tools even in one sentence). Holiday / "
-        "'dars bo'lmaydi' on a future date for the whole group -> "
-        "publish_group_announcement mode='holiday'.\n"
-        "8. Compound commands: call several tools in one turn, one per action, in the "
-        "order spoken (e.g. attendance, then legacy debt, then topic). Each prepare_* "
-        "makes its own card.\n"
-        "12. ADMIN only: 'X guruhini muzlat' -> prepare_group_freeze; 'X guruhini "
-        "muzlatishdan chiqar' -> prepare_group_unfreeze. Teachers cannot freeze groups.\n"
-        "11. 'jadval / dars qachon' -> open_menu_section schedule; 'to'lov / qarzim' "
-        "(student, parent) -> open_menu_section payments; 'guruhim' -> my_group; "
-        "'profil' -> profile; 'oylik / darslarim' (teacher) -> my_lessons. After "
-        "open_menu_section reply with ONE short line; the bot shows the section itself.\n"
-        "7. You can do everything the user's role can do with the bot's buttons: read "
-        "data with the list/details tools and prepare changes with prepare_* tools. "
-        "If a needed detail is missing (e.g. which group), ask one short question."
+        "9. Payments: 'X to'ladi' -> prepare_payment_confirmation; with a sum ('Ali 300 ming "
+        "to'ladi') pass it as amount (partial if less than the debt). Correcting a partial "
+        "payment -> prepare_partial_payment_edit. ALWAYS pass money EXACTLY as said ('300', "
+        "'300 ming', '1.5 mln'); never add or remove zeros (the bot asks 'Oxiriga 000 "
+        "qo'shilsinmi?').\n"
+        "10. SHORT SYNONYMS: 'X och' / 'X muzlatishdan chiqar' = prepare_group_unfreeze; "
+        "'X muzlat' = prepare_group_freeze (admin only); 'Bugun dars yo'q' / 'dars bo'lmaydi' "
+        "(today) = prepare_cancel_today_lesson, a FUTURE date for a whole group = "
+        "publish_group_announcement mode='holiday'; 'Ali eslat' / 'Aliga eslatma' = "
+        "send_individual_debt_notice; 'Hammaga eslat' / 'qarzdorlarga eslat' = "
+        "prepare_remind_all_debtors; 'Qo'shimcha dars' = prepare_extra_lesson; 'Ali qo'sh' / "
+        "'yangi talaba' = prepare_add_student; 'So'rovlar' = list_pending_requests; 'Tasdiqla "
+        "Ali' = prepare_request_decision; 'Hisobot' = today_report; 'Yangi yil' = "
+        "prepare_year_rollover; 'Ustoz rejimi' / 'Admin rejimi' = prepare_role_toggle; "
+        "'Kurslar' / 'narx' / 'manzil' = get_courses_info; 'Telefonim ...' / 'Ismim ...' = "
+        "prepare_edit_own_profile; 'telefon qil' = call_person; 'ma'lumot ber' = "
+        "get_student_info; 'Kirill' / 'Lotin' = switch_language.\n"
+        "11. Compound commands: call several tools in one turn, one per action, in the order "
+        "spoken (e.g. attendance, then topic, then homework — topic -> send_lesson_topic and "
+        "homework -> send_homework are separate tools). Each prepare_* makes its own card; the "
+        "user can confirm them all at once.\n"
+        "12. MENUS: 'jadval / dars qachon' -> open_menu_section schedule; 'to'lov / qarzim' "
+        "(student, parent) -> payments; 'guruhim' -> my_group; 'profil' -> profile; 'oylik / "
+        "darslarim' (teacher) -> my_lessons. After open_menu_section, today_report or "
+        "get_courses_info reply with ONE short line; the bot shows the screen itself. You can "
+        "do everything the user's role can do with the bot's buttons."
     )
 
 
@@ -2668,6 +3334,119 @@ def _response_text(resp: Any) -> str:
     return "".join(
         str(p.text) for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False)
     ).strip()
+
+
+def compact_tool_result(result: Any) -> Any:
+    """
+    Summarized tool result for the next Gemini round: long lists are cut to
+    TOOL_LIST_ITEM_LIMIT items (+ the total count) and the JSON never exceeds
+    TOOL_RESULT_CHAR_LIMIT characters.
+    """
+
+    def _trim(value: Any, depth: int = 0) -> Any:
+        if isinstance(value, dict):
+            return {k: _trim(v, depth + 1) for k, v in value.items()}
+        if isinstance(value, list):
+            items = [_trim(v, depth + 1) for v in value[:TOOL_LIST_ITEM_LIMIT]]
+            if len(value) > TOOL_LIST_ITEM_LIMIT:
+                items.append(f"... +{len(value) - TOOL_LIST_ITEM_LIMIT} more (total {len(value)})")
+            return items
+        if isinstance(value, str) and len(value) > 1500:
+            return value[:1500] + "…"
+        return value
+
+    trimmed = _trim(result)
+    payload = json.dumps(trimmed, ensure_ascii=False, default=str)
+    if len(payload) > TOOL_RESULT_CHAR_LIMIT:
+        return {"truncated_json": payload[:TOOL_RESULT_CHAR_LIMIT]}
+    return trimmed
+
+
+_QUICK_CONFIRM = {
+    "tasdiq", "tasdiqla", "tasdiqlash", "tasdiqlayman", "tasdiqladim", "ha", "xa", "ha tasdiq",
+    "ha tasdiqla", "ok", "okey", "mayli", "bo'ldi", "boldi", "to'g'ri", "togri", "yes",
+}
+_QUICK_CANCEL = {
+    "bekor", "bekor qil", "bekor qilish", "bekor qilaman", "yo'q", "yoq", "kerak emas",
+    "kerakmas", "otmen", "no",
+}
+_QUICK_CONFIRM_ALL = {
+    "hammasini tasdiqla", "hammasini tasdiqlash", "hammasi tasdiq", "hammasini", "hammasi",
+    "barchasini tasdiqla", "hammasi ha",
+}
+_QUICK_CANCEL_ALL = {"hammasini bekor qil", "hammasini bekor", "hammasi bekor", "barchasini bekor qil"}
+_QUICK_CYRL = {"kirill", "kirillcha", "kirill yozuv", "kirill yozuvi", "kirilga", "kirillga o'tkaz"}
+_QUICK_LATN = {"lotin", "lotincha", "lotin yozuv", "lotin yozuvi", "lotinga", "lotinga o'tkaz"}
+
+
+def parse_quick_command(text: str) -> Optional[str]:
+    """
+    Local (zero API) 1-2 word commands: 'confirm', 'cancel', 'confirm_all',
+    'cancel_all', 'cyrl', 'latn' — or None. Works for Latin and Cyrillic
+    ('Тасдиқ', 'Бекор', 'Кирилл').
+    """
+    cleaned = _norm(text)
+    cleaned = re.sub(r"[.,!?;:«»\"()]+", " ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned or len(cleaned) > 40:
+        return None
+    if cleaned in _QUICK_CONFIRM_ALL:
+        return "confirm_all"
+    if cleaned in _QUICK_CANCEL_ALL:
+        return "cancel_all"
+    if cleaned in _QUICK_CONFIRM:
+        return "confirm"
+    if cleaned in _QUICK_CANCEL:
+        return "cancel"
+    if cleaned in _QUICK_CYRL:
+        return "cyrl"
+    if cleaned in _QUICK_LATN:
+        return "latn"
+    return None
+
+
+async def transcribe(audio: bytes, mime_type: str, lang: str) -> str:
+    """
+    Step 1 of a voice turn: verbatim Uzbek transcript in the user's SAVED
+    script (primary -> fallback model, no tools). '' when nothing was heard.
+    """
+    from google.genai import errors, types
+
+    script = (
+        "Uzbek Cyrillic script (ўзбек кирилл: ў қ ғ ҳ)" if lang == "cyrl" else "Uzbek Latin script (o‘ g‘ sh ch)"
+    )
+    instruction = (
+        "Transcribe this voice message of a Mishkat NTM education-center user VERBATIM. "
+        f"Write it in {script}. Keep names of people and groups exactly as heard "
+        "(e.g. 'Kids 2', 'IELTS 1'), digits as digits. Never translate and never use "
+        "Russian. Output ONLY the transcript text, nothing else. If nothing is audible, "
+        "output an empty string."
+    )
+    contents = [
+        types.Content(
+            role="user",
+            parts=[
+                types.Part.from_text(text=instruction),
+                types.Part.from_bytes(data=audio, mime_type=mime_type or "audio/ogg"),
+            ],
+        )
+    ]
+    config = types.GenerateContentConfig(temperature=0.0, max_output_tokens=400)
+    client = _get_client()
+
+    async def _call(model: str) -> Any:
+        return await client.aio.models.generate_content(model=model, contents=contents, config=config)
+
+    async with _get_semaphore():
+        try:
+            resp = await _call(GEMINI_PRIMARY_MODEL)
+        except errors.APIError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            if code not in FALLBACK_STATUS_CODES or GEMINI_FALLBACK_MODEL == GEMINI_PRIMARY_MODEL:
+                raise
+            resp = await _call(GEMINI_FALLBACK_MODEL)
+    text = _response_text(resp).strip().strip('"').strip("«»").strip()
+    return enforce_script(" ".join(text.split()), lang)[:1500]
 
 
 async def _generate(contents: list[Any], ctx: ToolContext) -> Any:
@@ -2764,15 +3543,18 @@ async def ask(
     audio: Optional[bytes] = None,
     bot: Any = None,
     progress: Optional[Callable[[str], Awaitable[Any]]] = None,
+    audio_mime: str = "audio/ogg",
 ) -> AiReply:
     """
     Runs one assistant turn (text or voice) with the chained tool loop.
     `progress(text)` updates the live thinking bubble; it is also driven while
     a request waits in the silent burst-retry ladder (BURST_RETRY_DELAYS).
+    The reply script is ANCHORED to the user's saved language (`lang_hint`),
+    whatever script the message itself used.
     """
     from google.genai import errors, types
 
-    lang = detect_script(text, lang_hint) if text else (lang_hint if lang_hint in TEXTS else "latn")
+    lang = lang_hint if lang_hint in TEXTS else "latn"
     if not AI_ENABLED:
         return AiReply("", lang=lang)
     ctx = ToolContext(user_id, role, lang, actor_name, bot)
@@ -2785,7 +3567,7 @@ async def ask(
     if text:
         user_parts.append(types.Part.from_text(text=text[:2000]))
     if audio:
-        user_parts.append(types.Part.from_bytes(data=audio, mime_type="audio/ogg"))
+        user_parts.append(types.Part.from_bytes(data=audio, mime_type=audio_mime or "audio/ogg"))
         if not text:
             user_parts.insert(
                 0,
@@ -2838,9 +3620,7 @@ async def ask(
             response_parts = []
             for call in calls:
                 result = await dispatch_tool(ctx, str(call.name or ""), dict(call.args or {}))
-                payload = json.dumps(result, ensure_ascii=False, default=str)
-                if len(payload) > TOOL_RESULT_CHAR_LIMIT:
-                    result = {"truncated_json": payload[:TOOL_RESULT_CHAR_LIMIT]}
+                result = compact_tool_result(result)
                 response_parts.append(
                     types.Part.from_function_response(name=str(call.name or ""), response={"result": result})
                 )
@@ -2857,9 +3637,16 @@ async def ask(
         logger.exception("Gemini call failed for user %s", user_id)
         return AiReply(tr("api_error", lang), ctx.drafts, lang)
 
-    if not final_text and not ctx.drafts and not ctx.menu_sections:
+    if not final_text and not ctx.drafts and not ctx.menu_sections and not ctx.info_cards:
         final_text = tr("empty_answer", lang)
-    _remember(user_id, text or "[ovozli xabar]", final_text or "[qoralama yaratildi]")
+    # Zero Russian, one script: the saved script wins (deterministic).
+    final_text = enforce_script(final_text, ctx.lang)
+    draft_note = summarize_drafts(ctx.drafts)
+    _remember(
+        user_id,
+        text or "[ovozli xabar]",
+        " ".join(x for x in (final_text, draft_note) if x) or "[javob kartada]",
+    )
     return AiReply(
         final_text,
         ctx.drafts,
@@ -2911,6 +3698,16 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "debt_notice": ("🔔 <b>Shaxsiy qarz eslatmasi</b>", "🔔 <b>Шахсий қарз эслатмаси</b>"),
     "admin_invite": ("👑 <b>Admin taklif havolasi</b>", "👑 <b>Админ таклиф ҳаволаси</b>"),
     "admin_delete": ("🗑 <b>Adminni o‘chirish</b>", "🗑 <b>Админни ўчириш</b>"),
+    "add_student": ("➕ <b>Yangi talaba qo‘shish</b>", "➕ <b>Янги талаба қўшиш</b>"),
+    "cancel_today": ("🚫 <b>Bugungi dars bo‘lmaydi</b>", "🚫 <b>Бугунги дарс бўлмайди</b>"),
+    "extra_lesson": ("➕ <b>Qo‘shimcha dars</b>", "➕ <b>Қўшимча дарс</b>"),
+    "group_setting": ("⚙️ <b>Guruh sozlamasi</b>", "⚙️ <b>Гуруҳ созламаси</b>"),
+    "legacy_paid": ("📜 <b>Avvalgi qarz to‘lovi</b>", "📜 <b>Аввалги қарз тўлови</b>"),
+    "remind_all": ("🔔 <b>Barcha qarzdorlarga eslatma</b>", "🔔 <b>Барча қарздорларга эслатма</b>"),
+    "request_decision": ("📨 <b>So‘rovni ko‘rib chiqish</b>", "📨 <b>Сўровни кўриб чиқиш</b>"),
+    "role_toggle": ("🔄 <b>Rolni almashtirish</b>", "🔄 <b>Ролни алмаштириш</b>"),
+    "year_rollover": ("🗓 <b>Yangi o‘quv yili varaqlari</b>", "🗓 <b>Янги ўқув йили варақлари</b>"),
+    "profile_edit": ("👤 <b>Profilni tahrirlash</b>", "👤 <b>Профилни таҳрирлаш</b>"),
 }
 
 
@@ -3203,8 +4000,102 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         lines.append(f"👨‍🏫 <b>{esc(str(payload.get('teacher_name') or ''))}</b> ({esc(str(payload.get('teacher_id') or ''))})")
         if action == "teacher_assign":
             lines.append(group_line)
+    else:
+        lines += _extra_card_lines(action, payload, lang, group_line)
     lines += ["", f"<i>{tr('draft_hint', lang)}</i>"]
     return "\n".join(lines)
+
+
+def _extra_card_lines(action: str, payload: dict[str, Any], lang: str, group_line: str) -> list[str]:
+    """Card body of the button-parity voice actions."""
+    esc = html.escape
+    cy = lang == "cyrl"
+
+    def L(latn: str, cyrl: str) -> str:
+        return cyrl if cy else latn
+
+    if action == "add_student":
+        out = [
+            f"{tr('lbl_student', lang)}: <b>{esc(payload.get('student_name') or '')}</b>",
+            group_line,
+        ]
+        if payload.get("phone"):
+            out.append(f"📱 {esc(payload['phone'])}")
+        if payload.get("parent_phone"):
+            out.append(L("👨‍👩‍👧 Ota-ona: ", "👨‍👩‍👧 Ота-она: ") + esc(payload["parent_phone"]))
+        if payload.get("enroll_mode") == "full":
+            out.append(L("🗓 Oy boshidan (to‘liq oylik to‘lov)", "🗓 Ой бошидан (тўлиқ ойлик тўлов)"))
+        elif payload.get("enroll_mode") == "new":
+            out.append(L("🗓 Bugundan (qolgan darslar uchun)", "🗓 Бугундан (қолган дарслар учун)"))
+        return out
+    if action == "cancel_today":
+        sess = f" ({int(payload['session'])}-dars)" if payload.get("session") else ""
+        return [
+            group_line,
+            f"{tr('lbl_date', lang)}: <b>{esc(payload.get('date_dmy') or '')}</b>{sess}",
+            L(
+                "➡️ Dars «Qoldirildi» bo‘ladi, sikl oxiriga 1 ta dars qo‘shiladi, guruh va talabalarga xabar boradi.",
+                "➡️ Дарс «Қолдирилди» бўлади, цикл охирига 1 та дарс қўшилади, гуруҳ ва талабаларга хабар боради.",
+            ),
+        ]
+    if action == "extra_lesson":
+        return [group_line, f"{tr('lbl_date', lang)}: <b>{esc(payload.get('date_dmy') or '')}</b>"]
+    if action == "group_setting":
+        labels = {
+            "tg_chat_id": L("💬 Telegram guruh ID", "💬 Telegram гуруҳ ID"),
+            "start_date": L("📅 Boshlanish sanasi", "📅 Бошланиш санаси"),
+            "lessons_per_day": L("🔢 Kunlik darslar", "🔢 Кунлик дарслар"),
+        }
+        new_val = payload.get("value_dmy") or payload.get("value")
+        return [
+            group_line,
+            f"{labels.get(str(payload.get('field')), '⚙️')}: {esc(str(payload.get('old') or '—'))} ➡️ <b>{esc(str(new_val))}</b>",
+        ]
+    if action == "legacy_paid":
+        state = L("✅ To‘landi", "✅ Тўланди") if payload.get("paid", True) else L("↩️ To‘lanmagan", "↩️ Тўланмаган")
+        return [
+            f"{tr('lbl_student', lang)}: <b>{esc(payload.get('student_name') or '')}</b> | #{payload.get('debt_id')}",
+            f"🏷 {esc(payload.get('label') or '')} — {_fmt_money(payload.get('amount'))} {L('so‘m', 'сўм')}",
+            state,
+        ]
+    if action == "remind_all":
+        names = list(payload.get("student_names") or [])
+        out = [L(f"👥 Qarzdorlar: <b>{len(names)}</b> ta (shaxsiy xabar, guruh chatiga emas)", f"👥 Қарздорлар: <b>{len(names)}</b> та (шахсий хабар, гуруҳ чатига эмас)")]
+        out += [f"• {esc(n)}" for n in names[:30]]
+        if len(names) > 30:
+            out.append(f"… +{len(names) - 30}")
+        return out
+    if action == "request_decision":
+        kinds = {
+            "join": L("Talaba guruhga qo‘shilish", "Талаба гуруҳга қўшилиш"),
+            "parent_join": L("Ota-ona ulanish", "Ота-она уланиш"),
+            "role_change": L("Rol almashtirish", "Рол алмаштириш"),
+        }
+        verdict = L("✅ Tasdiqlash", "✅ Тасдиқлаш") if payload.get("decision") == "approve" else L("❌ Rad etish", "❌ Рад этиш")
+        out = [
+            f"📨 {kinds.get(str(payload.get('kind')), '')} #{payload.get('request_id')}",
+            f"👤 <b>{esc(payload.get('name') or '')}</b>"
+            + (f" — 📚 {esc(payload['request_group'])}" if payload.get("request_group") else "")
+            + (f" ➡️ {esc(payload['requested_role'])}" if payload.get("requested_role") else ""),
+            verdict,
+        ]
+        if payload.get("enroll_mode") == "full":
+            out.append(L("🗓 Oy boshidan", "🗓 Ой бошидан"))
+        elif payload.get("enroll_mode") == "new":
+            out.append(L("🗓 Bugundan", "🗓 Бугундан"))
+        return out
+    if action == "role_toggle":
+        names = {"admin": "Admin", "teacher": L("Ustoz", "Устоз"), "student": L("Talaba", "Талаба"), "parent": L("Ota-ona", "Ота-она")}
+        return [f"{names.get(str(payload.get('from_role')), '—')} ➡️ <b>{names.get(str(payload.get('target_role')), '—')}</b>"]
+    if action == "year_rollover":
+        return [L(
+            f"📄 {payload.get('year')}-yil uchun barcha guruh varaqlari ochiladi, {payload.get('old_year')}-yil varaqlari yashiriladi.",
+            f"📄 {payload.get('year')}-йил учун барча гуруҳ варақлари очилади, {payload.get('old_year')}-йил варақлари яширилади.",
+        )]
+    if action == "profile_edit":
+        label = L("Ism", "Исм") if payload.get("field") == "name" else L("Telefon", "Телефон")
+        return [f"✏️ {label} ➡️ <b>{esc(str(payload.get('value') or ''))}</b>"]
+    return []
 
 
 _ACTION_ROLES: dict[str, set[str]] = {
@@ -3241,6 +4132,29 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "debt_notice": _BOTH,
     "admin_invite": _ADMIN,
     "admin_delete": _ADMIN,
+    "add_student": _ADMIN,
+    "cancel_today": _BOTH,
+    "extra_lesson": _BOTH,
+    "group_setting": _ADMIN,
+    "legacy_paid": _ADMIN,
+    "remind_all": _BOTH,
+    "request_decision": _BOTH,
+    "role_toggle": _ALL,
+    "year_rollover": _ADMIN,
+    "profile_edit": _ALL,
+}
+
+# Executors of the button-parity actions (app.services.ai_extra_actions).
+_EXTRA_EXECUTORS: dict[str, str] = {
+    "add_student": "exec_add_student",
+    "cancel_today": "exec_cancel_today",
+    "extra_lesson": "exec_extra_lesson",
+    "group_setting": "exec_group_settings",
+    "legacy_paid": "exec_legacy_paid",
+    "request_decision": "exec_request_decision",
+    "role_toggle": "exec_main_role_switch",
+    "year_rollover": "exec_year_rollover",
+    "profile_edit": "exec_profile_edit",
 }
 
 _STUDENT_ACTIONS = {
@@ -3372,7 +4286,7 @@ async def _execute_draft_inner(
         allowed_groups = await ctx.group_names_lower()
         if any(str(g).strip().lower() not in allowed_groups for g in payload.get("groups") or []):
             return tr("no_permission", lang)
-    if action == "debt_notice" and role != "admin":
+    if action in {"debt_notice", "remind_all"} and role != "admin":
         visible = {str(s.get("Talaba_ID") or "") for s in await ctx.students()}
         if any(sid not in visible for sid in payload.get("student_ids") or []):
             return tr("no_permission", lang)
@@ -3380,8 +4294,22 @@ async def _execute_draft_inner(
         visible = {str(s.get("Talaba_ID") or "") for s in await ctx.students()}
         if str(payload.get("student_id") or "") not in visible:
             return tr("no_permission", lang)
+    if action == "request_decision" and payload.get("kind") == "role_change" and role != "admin":
+        return tr("no_permission", lang)
     esc = html.escape
     sheets = get_sheets_manager()
+
+    if action in _EXTRA_EXECUTORS:
+        from app.services import ai_extra_actions
+
+        fn = getattr(ai_extra_actions, _EXTRA_EXECUTORS[action])
+        return await fn(bot, actor_id, actor_name, payload, lang)
+    if action == "remind_all":
+        from app.services import ai_extra_actions
+
+        return await ai_extra_actions.exec_remind_all_debtors(
+            bot, actor_id, actor_name, payload, lang, await _actor_teacher_name(actor_id, role)
+        )
 
     if action == "schedule":
         sent = await _run_schedule_change(

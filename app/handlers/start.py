@@ -3224,7 +3224,7 @@ async def msg_admin_reg_back_to_name(message: Message, state: FSMContext) -> Non
     )
 
 
-@router.message(AdminSelfRegStates.entering_full_name)
+@router.message(AdminSelfRegStates.entering_full_name, F.text)
 async def msg_admin_reg_full_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -3364,7 +3364,7 @@ async def msg_teacher_reg_back_to_name(
     )
 
 
-@router.message(TeacherSelfRegStates.entering_full_name)
+@router.message(TeacherSelfRegStates.entering_full_name, F.text)
 async def msg_teacher_reg_full_name(
     message: Message, state: FSMContext
 ) -> None:
@@ -3547,7 +3547,7 @@ async def msg_student_link_back_to_name(
     )
 
 
-@router.message(StudentLinkRegStates.entering_full_name)
+@router.message(StudentLinkRegStates.entering_full_name, F.text)
 async def msg_student_link_full_name(
     message: Message, state: FSMContext
 ) -> None:
@@ -3790,7 +3790,7 @@ async def msg_parent_reg_back_to_name(
     )
 
 
-@router.message(ParentRegStates.entering_full_name)
+@router.message(ParentRegStates.entering_full_name, F.text)
 async def msg_parent_reg_full_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -4018,7 +4018,7 @@ async def msg_join_back_to_name(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(GroupJoinStates.entering_full_name)
+@router.message(GroupJoinStates.entering_full_name, F.text)
 async def msg_join_full_name(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -4861,34 +4861,16 @@ async def msg_profile_phone_back(
     )
 
 
-@router.message(ProfileEditStates.entering_full_name)
-async def msg_profile_save_name(
-    message: Message,
-    state: FSMContext,
-    sheets: Optional[SheetsManager] = None,
+async def apply_profile_name_change(
+    user_id: int,
+    username: Optional[str],
+    role: str,
+    meta: dict,
+    new_name: str,
+    lang: str,
+    sheets_mgr: SheetsManager,
 ) -> None:
-    if not message.from_user:
-        return
-    user_id = message.from_user.id
-    lang = await get_user_lang(user_id)
-    if (message.text or "").strip() in BACK_TEXTS:
-        await msg_profile_phone_back(message, state, sheets)
-        return
-    new_name = _validate_full_name(message.text or "")
-    if not new_name:
-        await message.answer(
-            t("student_reg_invalid_name", lang),
-            reply_markup=profile_step_nav_kb(
-                lang, back_cb="profile_edit:back", cancel_cb="profile_edit:close"
-            ),
-            parse_mode="HTML",
-        )
-        return
-
-    data = await state.get_data()
-    role = data.get("prof_role", "")
-    meta = data.get("prof_meta", {})
-    sheets_mgr = sheets or get_sheets_manager()
+    """Profile 'Ism' edit for every role (button flow and the AI voice draft)."""
     existing_roles = await get_user_roles(user_id)
 
     await upsert_user_profile(user_id, full_name=new_name)
@@ -4920,7 +4902,7 @@ async def msg_profile_save_name(
                 meta.get("teacher_id", ""),
                 new_name,
                 (t_meta.get("phone") if t_meta else "") or "—",
-                message.from_user.username,
+                username,
                 user_id,
                 None,
             )
@@ -4993,6 +4975,120 @@ async def msg_profile_save_name(
             active_role="parent",
         )
 
+
+async def apply_profile_phone_change(
+    user_id: int,
+    username: Optional[str],
+    tg_full_name: Optional[str],
+    role: str,
+    meta: dict,
+    phone: str,
+    sheets_mgr: SheetsManager,
+) -> None:
+    """Profile phone edit for every role (button flow and the AI voice draft)."""
+    await upsert_user_profile(user_id, phone=phone)
+
+    if role == "admin":
+        try:
+            await asyncio.to_thread(
+                _sync_update_teacher_sheet_fields, sheets_mgr, user_id, None, phone
+            )
+        except Exception:
+            logger.exception("Admin profile: failed syncing Ustozlar phone")
+    elif role == "teacher":
+        t_meta = await _get_teacher_meta_by_tg(user_id)
+        if t_meta:
+            await _upsert_teacher_meta(
+                t_meta["invite_code"],
+                telegram_id=user_id,
+                phone=phone,
+                username=username,
+            )
+        if not await asyncio.to_thread(
+            _sync_update_teacher_sheet_fields, sheets_mgr, user_id, None, phone
+        ):
+            db_t = await get_teacher_by_telegram_id(user_id)
+            await asyncio.to_thread(
+                _sync_upsert_teacher_sheet,
+                sheets_mgr,
+                meta.get("teacher_id", ""),
+                (
+                    db_t.get("full_name")
+                    if db_t
+                    else tg_full_name
+                )
+                or "Ustoz",
+                phone,
+                username,
+                user_id,
+                None,
+            )
+    elif role == "student":
+        sid = meta.get("student_id", "")
+        updated_sids = await sheets_mgr.a_update_student_self_profile(
+            user_id, phone=phone
+        )
+        if sid and sid not in updated_sids:
+            await asyncio.to_thread(
+                sheets_mgr.update_student, sid, {"Talaba_Tel": phone}
+            )
+    elif role == "parent":
+        sids = list(meta.get("student_ids") or [])
+        if not sids and meta.get("student_id"):
+            sids = [meta["student_id"]]
+        p_type = meta.get("parent_type", "father")
+        updated_parent_sids = await sheets_mgr.a_update_parent_self_profile(
+            user_id, phone=phone
+        )
+        for sid in sids:
+            if sid and sid not in updated_parent_sids:
+                await asyncio.to_thread(
+                    _sync_update_parent_profile_in_sheet,
+                    sheets_mgr,
+                    sid,
+                    p_type,
+                    None,
+                    phone,
+                    user_id,
+                )
+        if sids:
+            await _save_parent_meta(
+                user_id, sids[0], p_type, meta.get("current_name", ""), phone
+            )
+
+
+@router.message(ProfileEditStates.entering_full_name, F.text)
+async def msg_profile_save_name(
+    message: Message,
+    state: FSMContext,
+    sheets: Optional[SheetsManager] = None,
+) -> None:
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    lang = await get_user_lang(user_id)
+    if (message.text or "").strip() in BACK_TEXTS:
+        await msg_profile_phone_back(message, state, sheets)
+        return
+    new_name = _validate_full_name(message.text or "")
+    if not new_name:
+        await message.answer(
+            t("student_reg_invalid_name", lang),
+            reply_markup=profile_step_nav_kb(
+                lang, back_cb="profile_edit:back", cancel_cb="profile_edit:close"
+            ),
+            parse_mode="HTML",
+        )
+        return
+
+    data = await state.get_data()
+    role = data.get("prof_role", "")
+    meta = data.get("prof_meta", {})
+    sheets_mgr = sheets or get_sheets_manager()
+    await apply_profile_name_change(
+        user_id, message.from_user.username, role, meta, new_name, lang, sheets_mgr
+    )
+
     has_dual = await has_dual_student_parent_role(user_id)
     await state.clear()
     await message.answer(
@@ -5035,75 +5131,9 @@ async def msg_profile_save_phone(
     meta = data.get("prof_meta", {})
     sheets_mgr = sheets or get_sheets_manager()
 
-    await upsert_user_profile(user_id, phone=phone)
-
-    if role == "admin":
-        try:
-            await asyncio.to_thread(
-                _sync_update_teacher_sheet_fields, sheets_mgr, user_id, None, phone
-            )
-        except Exception:
-            logger.exception("Admin profile: failed syncing Ustozlar phone")
-    elif role == "teacher":
-        t_meta = await _get_teacher_meta_by_tg(user_id)
-        if t_meta:
-            await _upsert_teacher_meta(
-                t_meta["invite_code"],
-                telegram_id=user_id,
-                phone=phone,
-                username=message.from_user.username,
-            )
-        if not await asyncio.to_thread(
-            _sync_update_teacher_sheet_fields, sheets_mgr, user_id, None, phone
-        ):
-            db_t = await get_teacher_by_telegram_id(user_id)
-            await asyncio.to_thread(
-                _sync_upsert_teacher_sheet,
-                sheets_mgr,
-                meta.get("teacher_id", ""),
-                (
-                    db_t.get("full_name")
-                    if db_t
-                    else message.from_user.full_name
-                )
-                or "Ustoz",
-                phone,
-                message.from_user.username,
-                user_id,
-                None,
-            )
-    elif role == "student":
-        sid = meta.get("student_id", "")
-        updated_sids = await sheets_mgr.a_update_student_self_profile(
-            user_id, phone=phone
-        )
-        if sid and sid not in updated_sids:
-            await asyncio.to_thread(
-                sheets_mgr.update_student, sid, {"Talaba_Tel": phone}
-            )
-    elif role == "parent":
-        sids = list(meta.get("student_ids") or [])
-        if not sids and meta.get("student_id"):
-            sids = [meta["student_id"]]
-        p_type = meta.get("parent_type", "father")
-        updated_parent_sids = await sheets_mgr.a_update_parent_self_profile(
-            user_id, phone=phone
-        )
-        for sid in sids:
-            if sid and sid not in updated_parent_sids:
-                await asyncio.to_thread(
-                    _sync_update_parent_profile_in_sheet,
-                    sheets_mgr,
-                    sid,
-                    p_type,
-                    None,
-                    phone,
-                    user_id,
-                )
-        if sids:
-            await _save_parent_meta(
-                user_id, sids[0], p_type, meta.get("current_name", ""), phone
-            )
+    await apply_profile_phone_change(
+        user_id, message.from_user.username, message.from_user.full_name, role, meta, phone, sheets_mgr
+    )
 
     has_dual = await has_dual_student_parent_role(user_id)
     await state.clear()

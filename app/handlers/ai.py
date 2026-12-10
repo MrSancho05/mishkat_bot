@@ -1,36 +1,151 @@
 """
 Mishkat AI assistant handlers.
 
-This router is included LAST in main.py, so it only receives private text /
-voice messages that no command, menu button or other handler matched, and only
-when the user has NO active FSM state. All four roles are served: admins and
-teachers get the full data / draft tools (teachers: own groups only, no
-announcements), students and parents can open their own menu sections
-(schedule, payments, group, profile, role/language switch) by voice or text —
-those run the very same handlers as the reply-keyboard buttons. Guests are
-ignored silently (zero API calls).
+Two routers:
+
+* ``media_router`` is included FIRST in main.py. It takes every private voice
+  message, audio file, video note, audio document (≤ 15 MB) and forwarded
+  voice of an AI-enabled user (Admin, Ustoz, Talaba, Ota-ona). If the user is
+  in the middle of a button flow (FSM state), the state is cleared and the
+  voice command runs — a voice message never gets stuck in a form step.
+  Other users fall through untouched (SkipHandler).
+* ``router`` is included LAST: it only gets private TEXT that no command, menu
+  button or active FSM state handled.
+
+Voice turns are two-step: (1) transcribe -> echo "🎙 Eshitdim: «...»" in the
+user's saved script, (2) the transcript runs through the normal Gemini tool
+loop and is stored in the short conversation memory (follow-ups such as
+"Vali ham" / "Ha, o'sha" resolve). 1-2 word answers ("Tasdiq", "Bekor",
+"Hammasini tasdiqla", "Kirill", "Lotin") are handled locally without an API
+call. Two or more draft cards get a "✅ Hammasini tasdiqlash (N ta)" keyboard.
+Guests are ignored silently (zero API calls).
 """
 
+import asyncio
 import html
 import io
 import logging
+import secrets
+from typing import Any, Optional
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatAction, ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import ai_assistant as ai
 from app.config import AI_ENABLED
-from app.database import claim_ai_draft, get_user_lang, has_dual_student_parent_role
+from app.database import (
+    claim_ai_draft,
+    get_latest_pending_ai_draft,
+    get_user_lang,
+    has_dual_student_parent_role,
+    list_pending_ai_drafts_by_batch,
+    set_ai_draft_card,
+    set_ai_drafts_batch,
+    set_user_lang,
+)
 from app.services import money_input
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="ai_assistant")
+media_router = Router(name="ai_media_first")
 
 
 AI_MONEY_PREFIX = "ai_mk_amt:"
+AI_BATCH_CONFIRM_PREFIX = "ai_mk_all:"
+AI_BATCH_CANCEL_PREFIX = "ai_mk_none:"
+
+AUDIO_FILE_EXTENSIONS = {
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".amr": "audio/amr",
+    ".webm": "audio/webm",
+}
+# Gemini accepts these audio types directly; anything else audio/* is sent as is.
+_MIME_ALIASES = {
+    "audio/x-wav": "audio/wav",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/mp3": "audio/mpeg",
+    "audio/x-flac": "audio/flac",
+    "audio/opus": "audio/ogg",
+}
+_SOFT_YES_NO = {"ha", "xa", "yo'q", "yoq", "ok", "okey", "mayli", "no", "yes"}
+
+
+def _guess_mime(mime: Optional[str], file_name: Optional[str], default: str) -> str:
+    value = str(mime or "").strip().lower()
+    if not value or value == "application/octet-stream":
+        name = str(file_name or "").lower()
+        for ext, guessed in AUDIO_FILE_EXTENSIONS.items():
+            if name.endswith(ext):
+                return guessed
+        return default
+    return _MIME_ALIASES.get(value, value)
+
+
+def is_audio_document(message: Message) -> bool:
+    doc = message.document
+    if doc is None:
+        return False
+    mime = str(doc.mime_type or "").lower()
+    if mime.startswith("audio/"):
+        return True
+    name = str(doc.file_name or "").lower()
+    return any(name.endswith(ext) for ext in AUDIO_FILE_EXTENSIONS)
+
+
+def media_info(message: Message) -> Optional[dict[str, Any]]:
+    """
+    The audio carried by the message: voice, audio file, video note or audio
+    document (forwarded voices are ordinary voice messages). Dynamic MIME type.
+    """
+    if message.voice is not None:
+        v = message.voice
+        return {
+            "file": v,
+            "kind": "voice",
+            "mime": _guess_mime(v.mime_type, None, "audio/ogg"),
+            "duration": int(v.duration or 0),
+            "size": int(v.file_size or 0),
+        }
+    if message.audio is not None:
+        a = message.audio
+        return {
+            "file": a,
+            "kind": "audio",
+            "mime": _guess_mime(a.mime_type, a.file_name, "audio/mpeg"),
+            "duration": int(a.duration or 0),
+            "size": int(a.file_size or 0),
+        }
+    if message.video_note is not None:
+        vn = message.video_note
+        return {
+            "file": vn,
+            "kind": "video_note",
+            "mime": "video/mp4",
+            "duration": int(vn.duration or 0),
+            "size": int(vn.file_size or 0),
+        }
+    if is_audio_document(message):
+        d = message.document
+        return {
+            "file": d,
+            "kind": "audio_document",
+            "mime": _guess_mime(d.mime_type, d.file_name, "audio/ogg"),
+            "duration": 0,
+            "size": int(d.file_size or 0),
+        }
+    return None
 
 
 def _money_choice_kb(draft_id: str, short: int, lang: str) -> InlineKeyboardMarkup:
@@ -57,77 +172,210 @@ def _draft_kb(draft_id: str, lang: str) -> InlineKeyboardMarkup:
     )
 
 
-@router.message(
+def batch_kb(batch_id: str, count: int, lang: str) -> InlineKeyboardMarkup:
+    """✅ Hammasini tasdiqlash (N ta) / ❌ Hammasini bekor qilish."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=ai.tr("btn_confirm_all", lang, n=count),
+                    callback_data=f"{AI_BATCH_CONFIRM_PREFIX}{batch_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=ai.tr("btn_cancel_all", lang),
+                    callback_data=f"{AI_BATCH_CANCEL_PREFIX}{batch_id}",
+                )
+            ],
+        ]
+    )
+
+
+async def _saved_lang(user_id: int) -> str:
+    lang = await get_user_lang(user_id)
+    return lang if lang in {"latn", "cyrl"} else "latn"
+
+
+# ----------------------------------------------------------------------
+# Entry points
+# ----------------------------------------------------------------------
+
+
+@media_router.message(
     F.chat.type == ChatType.PRIVATE,
-    F.text | F.voice,
+    F.voice | F.audio | F.video_note | F.document.func(lambda d: d is not None),
 )
+async def ai_media_message(message: Message, state: FSMContext) -> None:
+    """Voice / audio of an AI user — escapes any active form (FSM) step."""
+    if not message.from_user:
+        raise SkipHandler()
+    info = media_info(message)
+    if info is None:
+        # A non-audio document: not ours.
+        raise SkipHandler()
+    user_id = message.from_user.id
+    if not AI_ENABLED:
+        logger.info("[AI] skip user=%s kind=%s reason=GEMINI_API_KEY_empty", user_id, info["kind"])
+        raise SkipHandler()
+    role = await ai.resolve_ai_role(user_id)
+    if role not in ai.AI_ROLES:
+        logger.info("[AI] skip user=%s kind=%s reason=role_not_allowed", user_id, info["kind"])
+        raise SkipHandler()
+    current_state = await state.get_state()
+    if current_state is not None:
+        # A voice command always wins over a half-finished button flow.
+        logger.info("[AI] voice escapes fsm_state(%s) user=%s", current_state, user_id)
+        await state.clear()
+    lang = await _saved_lang(user_id)
+    if info["size"] > ai.MAX_VOICE_BYTES:
+        logger.info("[AI] skip user=%s reason=voice_too_big", user_id)
+        await message.answer(ai.tr("voice_too_big", lang))
+        return
+    if info["duration"] > ai.MAX_MEDIA_SECONDS:
+        logger.info("[AI] skip user=%s reason=media_too_long (%ss)", user_id, info["duration"])
+        await message.answer(ai.tr("media_too_long", lang, limit=ai.MAX_MEDIA_SECONDS))
+        return
+    async with ai.user_turn(user_id):
+        await _run_media_turn(message, state, role, lang, info)
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text)
 async def ai_fallback_message(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
     user_id = message.from_user.id
-    kind = "voice" if message.voice is not None else "text"
     current_state = await state.get_state()
     if current_state is not None:
-        # An active flow owns this message (its own handler did not match it).
-        logger.info("[AI] skip user=%s kind=%s reason=fsm_state(%s)", user_id, kind, current_state)
+        # An active flow owns this text (its own handler did not match it).
+        logger.info("[AI] skip user=%s kind=text reason=fsm_state(%s)", user_id, current_state)
         return
     if not AI_ENABLED:
-        logger.info("[AI] skip user=%s kind=%s reason=GEMINI_API_KEY_empty", user_id, kind)
+        logger.info("[AI] skip user=%s kind=text reason=GEMINI_API_KEY_empty", user_id)
         return
     text = (message.text or "").strip()
     if text.startswith("/"):
-        logger.info("[AI] skip user=%s kind=%s reason=unknown_command", user_id, kind)
+        logger.info("[AI] skip user=%s kind=text reason=unknown_command", user_id)
         return
     role = await ai.resolve_ai_role(user_id)
     if role not in ai.AI_ROLES:
         # Guests / unregistered users: unchanged behaviour, zero API calls.
-        logger.info("[AI] skip user=%s kind=%s reason=role_not_allowed", user_id, kind)
+        logger.info("[AI] skip user=%s kind=text reason=role_not_allowed", user_id)
         return
-
-    user_lang = await get_user_lang(user_id)
-    lang = ai.detect_script(text, user_lang) if text else user_lang
-
-    if message.voice is None:
-        if ai.is_trivial(text):
-            logger.info("[AI] skip user=%s role=%s reason=trivial_message", user_id, role)
-            return
-        if ai.looks_off_topic(text):
-            logger.info("[AI] local off-topic rejection user=%s role=%s", user_id, role)
-            await message.answer(ai.OFF_TOPIC_REPLY[lang], parse_mode=None)
-            return
-
-    audio: bytes | None = None
-    if message.voice is not None:
-        if int(message.voice.file_size or 0) > ai.MAX_VOICE_BYTES:
-            logger.info("[AI] skip user=%s reason=voice_too_big", user_id)
-            await message.answer(ai.tr("voice_too_big", lang))
-            return
-
-    if not ai.check_and_mark_rate_limit(user_id):
-        logger.info("[AI] skip user=%s role=%s reason=rate_limited", user_id, role)
-        await message.answer(ai.tr("busy_wait", lang))
+    lang = await _saved_lang(user_id)
+    if await handle_quick_command(message, state, role, lang, text):
         return
+    if ai.is_trivial(text):
+        logger.info("[AI] skip user=%s role=%s reason=trivial_message", user_id, role)
+        return
+    if ai.looks_off_topic(text):
+        logger.info("[AI] local off-topic rejection user=%s role=%s", user_id, role)
+        await message.answer(ai.OFF_TOPIC_REPLY[lang], parse_mode=None)
+        return
+    async with ai.user_turn(user_id):
+        await _run_ai_turn(message, state, role, lang, text=text)
 
-    if message.voice is not None:
-        try:
-            buffer = io.BytesIO()
-            await message.bot.download(message.voice, destination=buffer)
-            audio = buffer.getvalue()
-        except Exception:
-            logger.exception("Could not download voice message of %s", user_id)
-            await message.answer(ai.tr("api_error", lang))
-            return
-        if len(audio) > ai.MAX_VOICE_BYTES:
-            await message.answer(ai.tr("voice_too_big", lang))
-            return
 
+# ----------------------------------------------------------------------
+# Pipeline
+# ----------------------------------------------------------------------
+
+
+async def _typing(message: Message) -> None:
     try:
         await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
     except Exception:
         logger.debug("typing action failed", exc_info=True)
 
+
+async def _run_media_turn(
+    message: Message, state: FSMContext, role: str, lang: str, info: dict[str, Any]
+) -> None:
+    user_id = message.from_user.id
+    try:
+        buffer = io.BytesIO()
+        await message.bot.download(info["file"], destination=buffer)
+        audio = buffer.getvalue()
+    except Exception:
+        logger.exception("Could not download %s of %s", info["kind"], user_id)
+        await message.answer(ai.tr("api_error", lang))
+        return
+    if len(audio) > ai.MAX_VOICE_BYTES:
+        await message.answer(ai.tr("voice_too_big", lang))
+        return
+    await _typing(message)
+    echo: Optional[Message] = None
+    try:
+        echo = await message.answer(ai.tr("think_1", lang), parse_mode=None)
+    except Exception:
+        logger.debug("could not send transcription bubble", exc_info=True)
+
+    # Step 1: transcription (capped, clean retry prompt on timeout).
+    transcript = ""
+    transcription_failed = False
+    try:
+        transcript = await asyncio.wait_for(
+            ai.transcribe(audio, info["mime"], lang), timeout=ai.MEDIA_TURN_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        logger.warning("[AI] transcription timeout user=%s", user_id)
+        await _replace_or_send(message, echo, ai.tr("media_timeout", lang))
+        return
+    except Exception:
+        logger.exception("[AI] transcription failed user=%s, falling back to direct audio", user_id)
+        transcription_failed = True
+    logger.info(
+        "[AI] transcript user=%s kind=%s mime=%s chars=%d", user_id, info["kind"], info["mime"], len(transcript)
+    )
+    if not transcription_failed and not transcript:
+        await _replace_or_send(message, echo, ai.tr("transcribe_failed", lang))
+        return
+    if transcript:
+        # Echo in the user's saved script: the user sees what was understood.
+        await _replace_or_send(
+            message, echo, html.escape(ai.tr("heard", lang, text=transcript)), parse_mode="HTML"
+        )
+        if await handle_quick_command(message, state, role, lang, transcript):
+            return
+        if ai.looks_off_topic(transcript):
+            await message.answer(ai.OFF_TOPIC_REPLY[lang], parse_mode=None)
+            return
+        await _run_ai_turn(message, state, role, lang, text=transcript)
+        return
+    # Transcription service failed: let the main model listen to the audio itself.
+    if echo is not None:
+        try:
+            await echo.delete()
+        except Exception:
+            logger.debug("could not delete transcription bubble", exc_info=True)
+    await _run_ai_turn(message, state, role, lang, audio=audio, audio_mime=info["mime"])
+
+
+async def _replace_or_send(
+    message: Message, bubble: Optional[Message], text: str, parse_mode: Optional[str] = None
+) -> None:
+    if bubble is not None:
+        try:
+            await bubble.edit_text(text, parse_mode=parse_mode)
+            return
+        except Exception:
+            logger.debug("bubble edit failed", exc_info=True)
+    await message.answer(text, parse_mode=parse_mode)
+
+
+async def _run_ai_turn(
+    message: Message,
+    state: FSMContext,
+    role: str,
+    lang: str,
+    text: str = "",
+    audio: Optional[bytes] = None,
+    audio_mime: str = "audio/ogg",
+) -> None:
+    user_id = message.from_user.id
+    await _typing(message)
     # Live "AI thinking" bubble: 🧠 -> 🔍 -> ⚙️, replaced by the answer at the end.
-    bubble: Message | None = None
+    bubble: Optional[Message] = None
     bubble_text = ai.tr("think_1", lang)
     try:
         bubble = await message.answer(bubble_text, parse_mode=None)
@@ -143,16 +391,12 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
             await bubble.edit_text(stage_text, parse_mode=None)
         except Exception:
             logger.debug("thinking bubble edit failed", exc_info=True)
-        try:
-            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-        except Exception:
-            logger.debug("typing action failed", exc_info=True)
+        await _typing(message)
 
     logger.info(
-        "[AI] -> Gemini user=%s role=%s kind=%s chars=%d audio_bytes=%d",
+        "[AI] -> Gemini user=%s role=%s chars=%d audio_bytes=%d",
         user_id,
         role,
-        kind,
         len(text),
         len(audio or b""),
     )
@@ -165,6 +409,7 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         audio=audio,
         bot=message.bot,
         progress=_progress,
+        audio_mime=audio_mime,
     )
     logger.info(
         "[AI] <- reply user=%s chars=%d drafts=%s contacts=%d cards=%d",
@@ -174,6 +419,14 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         len(reply.contacts),
         len(reply.info_cards),
     )
+    await deliver_reply(message, state, role, reply, bubble)
+
+
+async def deliver_reply(
+    message: Message, state: FSMContext, role: str, reply: Any, bubble: Optional[Message] = None
+) -> None:
+    """Sends text, menu sections, cards, contacts and draft cards (+ batch keyboard)."""
+    user_id = message.from_user.id
     answered_in_bubble = False
     if reply.text:
         # Model text is plain text: escape it for the bot's HTML parse mode.
@@ -193,20 +446,13 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         except Exception:
             logger.debug("could not delete thinking bubble", exc_info=True)
     if reply.menu_lang:
-        # Instant Latin <-> Cyrillic switch: re-send the role menu in the new script.
-        from app.handlers.start import build_main_menu
-
-        dual = role in {"student", "parent"} and await has_dual_student_parent_role(user_id)
-        await message.answer(
-            ai.tr("lang_switched", reply.menu_lang),
-            reply_markup=build_main_menu(role, reply.menu_lang, has_dual_role=dual),
-        )
+        await _send_lang_menu(message, role, reply.menu_lang)
     for section in reply.menu_sections:
         try:
             await open_menu_section(message, state, role, section)
         except Exception:
             logger.exception("[AI] menu section %s failed for user=%s", section, user_id)
-            await message.answer(ai.tr("api_error", lang))
+            await message.answer(ai.tr("api_error", reply.lang))
     for card in reply.info_cards:
         await message.answer(card, disable_web_page_preview=True)
     for contact in reply.contacts:
@@ -220,16 +466,152 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         except Exception:
             logger.exception("Could not send contact card %s", contact.get("phone_number"))
             await message.answer(f"📞 {html.escape(contact['phone_number'])}")
+    batchable: list[str] = []
     for draft in reply.drafts:
         if draft["action"] == "money_choice":
             markup = _money_choice_kb(draft["draft_id"], int(draft["payload"]["short"]), reply.lang)
         else:
             markup = _draft_kb(draft["draft_id"], reply.lang)
-        await message.answer(
+            batchable.append(draft["draft_id"])
+        sent = await message.answer(
             ai.render_draft_card(draft["action"], draft["payload"], reply.lang),
             reply_markup=markup,
             disable_web_page_preview=True,
         )
+        try:
+            if sent is not None and getattr(sent, "message_id", None):
+                await set_ai_draft_card(draft["draft_id"], int(sent.message_id))
+        except Exception:
+            logger.debug("could not store draft card message id", exc_info=True)
+    if len(batchable) >= 2:
+        batch_id = secrets.token_hex(5)
+        await set_ai_drafts_batch(batchable, batch_id)
+        await message.answer(
+            ai.tr("batch_prompt", reply.lang, n=len(batchable)),
+            reply_markup=batch_kb(batch_id, len(batchable), reply.lang),
+        )
+
+
+async def _send_lang_menu(message: Message, role: str, new_lang: str) -> None:
+    """Instant Latin <-> Cyrillic switch: re-send the role menu in the new script."""
+    from app.handlers.start import build_main_menu
+
+    user_id = message.from_user.id
+    dual = role in {"student", "parent"} and await has_dual_student_parent_role(user_id)
+    await message.answer(
+        ai.tr("lang_switched", new_lang),
+        reply_markup=build_main_menu(role, new_lang, has_dual_role=dual),
+    )
+
+
+# ----------------------------------------------------------------------
+# Local quick commands: Tasdiq / Bekor / Hammasini tasdiqla / Kirill / Lotin
+# ----------------------------------------------------------------------
+
+
+async def handle_quick_command(
+    message: Message, state: FSMContext, role: str, lang: str, text: str
+) -> bool:
+    """True when the 1-2 word command was fully handled locally (no API call)."""
+    kind = ai.parse_quick_command(text)
+    if kind is None:
+        return False
+    user_id = message.from_user.id
+    full_name = message.from_user.full_name or str(user_id)
+    if kind in {"cyrl", "latn"}:
+        await set_user_lang(user_id, kind)
+        logger.info("[AI] quick script switch user=%s -> %s", user_id, kind)
+        await _send_lang_menu(message, role, kind)
+        return True
+    latest = await get_latest_pending_ai_draft(user_id)
+    if latest is None:
+        if ai._norm(text).strip(" .!?") in _SOFT_YES_NO:
+            # A plain "Ha" / "Yo'q" may answer the assistant's question.
+            return False
+        await message.answer(ai.tr("no_pending_draft", lang))
+        return True
+    if kind in {"confirm_all", "cancel_all"} and latest.get("batch_id"):
+        ok, failed, total = await run_batch(
+            message.bot, user_id, full_name, str(latest["batch_id"]), lang, confirm=kind == "confirm_all"
+        )
+        if kind == "confirm_all":
+            await message.answer(ai.tr("batch_result", lang, ok=ok, failed=failed))
+        else:
+            await message.answer(ai.tr("batch_cancelled", lang, n=total))
+        return True
+    confirm = kind in {"confirm", "confirm_all"}
+    logger.info("[AI] voice %s of draft %s by user=%s", "confirm" if confirm else "cancel", latest["draft_id"], user_id)
+    ok, text_out = await decide_draft(message.bot, user_id, full_name, latest, lang, confirm)
+    await message.answer(text_out, disable_web_page_preview=True)
+    return True
+
+
+def _outcome_failed(outcome: str) -> bool:
+    return str(outcome or "").lstrip().startswith(("⚠️", "⛔️", "⌛️"))
+
+
+async def decide_draft(
+    bot: Any, user_id: int, full_name: str, draft: dict[str, Any], lang: str, confirm: bool
+) -> tuple[bool, str]:
+    """
+    Confirms / cancels ONE pending draft (voice or batch path) with the same
+    atomic claim as the card buttons; the card message itself is updated too.
+    Returns (ok, card + outcome HTML).
+    """
+    draft_id = str(draft["draft_id"])
+    result, stored = await claim_ai_draft(draft_id, user_id, "confirmed" if confirm else "cancelled")
+    if result != "ok" or stored is None:
+        key = {"expired": "draft_expired", "done": "draft_done", "forbidden": "draft_forbidden"}.get(
+            result, "draft_not_found"
+        )
+        return False, ai.tr(key, lang)
+    card = ai.render_draft_card(str(stored["action"]), dict(stored["payload"]), lang)
+    if confirm:
+        try:
+            outcome = await ai.execute_draft(bot, user_id, full_name, stored, lang)
+        except Exception:
+            logger.exception("AI draft %s failed", draft_id)
+            outcome = ai.tr("exec_failed", lang, reason="internal")
+        ok = not _outcome_failed(outcome)
+    else:
+        outcome = ai.tr("draft_cancelled", lang)
+        ok = True
+    full_text = f"{card}\n\n{outcome}"
+    card_message_id = stored.get("card_message_id") or draft.get("card_message_id")
+    if card_message_id and bot is not None:
+        try:
+            await bot.edit_message_text(
+                full_text,
+                chat_id=user_id,
+                message_id=int(card_message_id),
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            logger.debug("could not update draft card %s", draft_id, exc_info=True)
+    return ok, full_text
+
+
+async def run_batch(
+    bot: Any, user_id: int, full_name: str, batch_id: str, lang: str, confirm: bool
+) -> tuple[int, int, int]:
+    """Confirms / cancels every pending draft of a batch in order. (ok, failed, total)."""
+    drafts = await list_pending_ai_drafts_by_batch(batch_id, user_id)
+    ok = failed = 0
+    for draft in drafts:
+        good, _ = await decide_draft(bot, user_id, full_name, draft, lang, confirm)
+        if good:
+            ok += 1
+        else:
+            failed += 1
+    logger.info(
+        "[AI] batch %s %s by user=%s -> ok=%d failed=%d", batch_id, "confirm" if confirm else "cancel", user_id, ok, failed
+    )
+    return ok, failed, len(drafts)
+
+
+# ----------------------------------------------------------------------
+# Menu sections (same handlers as the reply-keyboard buttons)
+# ----------------------------------------------------------------------
 
 
 async def open_menu_section(message: Message, state: FSMContext, role: str, section: str) -> None:
@@ -270,6 +652,11 @@ async def open_menu_section(message: Message, state: FSMContext, role: str, sect
         await handle_teacher_groups_menu(message, state)
     else:
         logger.warning("[AI] unknown menu section %r", section)
+
+
+# ----------------------------------------------------------------------
+# Callbacks: single card, batch card, money choice
+# ----------------------------------------------------------------------
 
 
 @router.callback_query(F.data.startswith("ai_mk_confirm:") | F.data.startswith("ai_mk_cancel:"))
@@ -329,6 +716,49 @@ async def cb_ai_draft_decision(callback: CallbackQuery) -> None:
         outcome = ai.tr("exec_failed", lang, reason="internal")
     if callback.message:
         await callback.message.edit_text(f"{card}\n\n{outcome}")
+
+
+@router.callback_query(
+    F.data.startswith(AI_BATCH_CONFIRM_PREFIX) | F.data.startswith(AI_BATCH_CANCEL_PREFIX)
+)
+async def cb_ai_batch_decision(callback: CallbackQuery) -> None:
+    """✅ Hammasini tasdiqlash / ❌ Hammasini bekor qilish under 2+ draft cards."""
+    if not callback.from_user:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    data = callback.data or ""
+    confirm = data.startswith(AI_BATCH_CONFIRM_PREFIX)
+    batch_id = data.split(":", 1)[1] if ":" in data else ""
+    pending = await list_pending_ai_drafts_by_batch(batch_id, user_id)
+    if not pending:
+        await callback.answer(ai.tr("batch_empty", lang), show_alert=True)
+        if callback.message:
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                logger.debug("could not drop batch keyboard", exc_info=True)
+        return
+    await callback.answer("⏳")
+    if callback.message:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("could not remove batch keyboard", exc_info=True)
+    ok, failed, total = await run_batch(
+        callback.bot, user_id, callback.from_user.full_name or str(user_id), batch_id, lang, confirm
+    )
+    text = (
+        ai.tr("batch_result", lang, ok=ok, failed=failed)
+        if confirm
+        else ai.tr("batch_cancelled", lang, n=total)
+    )
+    if callback.message:
+        try:
+            await callback.message.edit_text(text)
+        except Exception:
+            await callback.message.answer(text)
 
 
 @router.callback_query(F.data.startswith(AI_MONEY_PREFIX))

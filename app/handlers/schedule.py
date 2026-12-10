@@ -1418,7 +1418,7 @@ async def cb_topic_date_selected(
     await callback.answer()
 
 
-@router.message(TopicStates.entering_topic)
+@router.message(TopicStates.entering_topic, F.text)
 async def msg_topic_title_entered(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -1444,7 +1444,7 @@ async def msg_topic_title_entered(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(TopicStates.entering_plan)
+@router.message(TopicStates.entering_plan, F.text)
 async def msg_topic_plan_entered(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

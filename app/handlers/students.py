@@ -3923,7 +3923,7 @@ async def cb_legacy_add_from_list(callback: CallbackQuery, state: FSMContext) ->
     await callback.answer()
 
 
-@router.message(LegacyDebtStates.entering_label)
+@router.message(LegacyDebtStates.entering_label, F.text)
 async def msg_legacy_label(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -3971,7 +3971,7 @@ async def cb_legacy_skip_dates(callback: CallbackQuery, state: FSMContext) -> No
     await callback.answer()
 
 
-@router.message(LegacyDebtStates.entering_dates)
+@router.message(LegacyDebtStates.entering_dates, F.text)
 async def msg_legacy_dates(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -3983,7 +3983,7 @@ async def msg_legacy_dates(message: Message, state: FSMContext) -> None:
     await _legacy_ask_months(message, state, lang)
 
 
-@router.message(LegacyDebtStates.entering_months)
+@router.message(LegacyDebtStates.entering_months, F.text)
 async def msg_legacy_months(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -4055,7 +4055,7 @@ async def cb_legacy_use_suggested(callback: CallbackQuery, state: FSMContext) ->
     await callback.answer()
 
 
-@router.message(LegacyDebtStates.entering_amount)
+@router.message(LegacyDebtStates.entering_amount, F.text)
 async def msg_legacy_amount(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

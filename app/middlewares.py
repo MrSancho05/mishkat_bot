@@ -480,6 +480,7 @@ IN_FLIGHT_STALE_SECONDS = 120.0
 # Buttons whose handler reads/writes Google Sheets or does other slow work.
 SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "ai_mk_confirm:",
+    "ai_mk_all:",
     "att_grp:",
     "att_date:",
     "att_sess:",
@@ -547,6 +548,9 @@ _IN_FLIGHT_MESSAGES: dict[tuple[int, str], float] = {}
 def _message_key(message: Message) -> Optional[str]:
     if message.voice is not None:
         return f"voice:{message.voice.file_unique_id}"
+    for media in (message.audio, message.video_note, message.document):
+        if media is not None:
+            return f"media:{media.file_unique_id}"
     if message.text:
         return f"text:{message.text.strip()}"
     return None

@@ -95,7 +95,15 @@ def test_role_gate_students_get_read_only_tools(monkeypatch):
     role = asyncio.run(ai.resolve_ai_role(424242))
     assert role == "student" and role in ai.AI_ROLES
     student_tools = {name for name, spec in ai.TOOLS.items() if "student" in spec[0]}
-    assert student_tools == {"open_menu_section", "switch_language"}
+    # Own data only: menu sections, script, own profile, public course info and
+    # the main-admin role toggle (Python-gated to the main admin).
+    assert student_tools == {
+        "open_menu_section",
+        "switch_language",
+        "prepare_edit_own_profile",
+        "get_courses_info",
+        "prepare_role_toggle",
+    }
 
 
 def test_role_gate_blocks_guests(monkeypatch):

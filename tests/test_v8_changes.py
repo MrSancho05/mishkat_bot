@@ -60,7 +60,13 @@ def test_role_tool_matrix():
     assert "publish_group_announcement" not in teacher
     assert ai._ACTION_ROLES["announcement"] == {"admin"}
     assert ai._ACTION_ROLES["attendance"] >= {"teacher"}
-    assert tools_for("parent") == {"open_menu_section", "switch_language"}
+    assert tools_for("parent") == {
+        "open_menu_section",
+        "switch_language",
+        "prepare_edit_own_profile",
+        "get_courses_info",
+        "prepare_role_toggle",
+    }
     assert ai.AI_ROLES == {"admin", "teacher", "student", "parent"}
 
 
