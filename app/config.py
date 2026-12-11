@@ -92,6 +92,13 @@ GEMINI_MODEL: str = GEMINI_PRIMARY_MODEL
 AI_ENABLED: bool = bool(GEMINI_API_KEY)
 
 
+# 👁 Kuzatuvchi (observer): a read-only role managed by admins. Observers get
+# one mirrored copy of every private message sent to Ustoz / Talaba / Ota-ona
+# (never Admin messages, never group chats). They have no write actions and no AI.
+OBSERVER_ROLE: str = "observer"
+OBSERVER_MIRRORED_ROLES: tuple[str, ...] = ("teacher", "student", "parent")
+
+
 def is_main_admin(user_id: object) -> bool:
     try:
         return MAIN_ADMIN_ID is not None and int(str(user_id)) == MAIN_ADMIN_ID

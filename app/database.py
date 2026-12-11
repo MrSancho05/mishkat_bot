@@ -764,6 +764,40 @@ async def init_db() -> None:
             );
             """
         )
+        # 👁 Kuzatuvchi (observer): read-only accounts that receive one mirrored
+        # copy of every private message sent to Ustoz / Talaba / Ota-ona.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS observers (
+                telegram_id INTEGER PRIMARY KEY,
+                full_name TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                added_by INTEGER,
+                created_at TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS observer_invites (
+                code TEXT PRIMARY KEY,
+                created_by INTEGER NOT NULL,
+                used_by INTEGER,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS observer_stats (
+                day TEXT NOT NULL,
+                observer_id INTEGER NOT NULL,
+                copies INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, observer_id)
+            );
+            """
+        )
         await db.execute(
             """
             CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
@@ -4310,3 +4344,212 @@ async def upsert_user_profile(
             )
         await db.commit()
     return {"telegram_id": int(telegram_id), "full_name": new_name, "phone": new_phone}
+
+
+# ----------------------------------------------------------------------
+# 👁 Kuzatuvchi (observer) role
+# ----------------------------------------------------------------------
+
+_OBSERVER_CACHE_TTL = 30.0
+_observer_cache: dict[str, Any] = {"ids": None, "at": 0.0}
+
+
+def invalidate_observer_cache() -> None:
+    _observer_cache["ids"] = None
+    _observer_cache["at"] = 0.0
+
+
+async def _ensure_observer_tables(db: aiosqlite.Connection) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS observers (
+            telegram_id INTEGER PRIMARY KEY,
+            full_name TEXT NOT NULL DEFAULT '',
+            username TEXT NOT NULL DEFAULT '',
+            added_by INTEGER,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1
+        );
+        """
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS observer_invites (
+            code TEXT PRIMARY KEY,
+            created_by INTEGER NOT NULL,
+            used_by INTEGER,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS observer_stats (
+            day TEXT NOT NULL,
+            observer_id INTEGER NOT NULL,
+            copies INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, observer_id)
+        );
+        """
+    )
+
+
+async def create_observer_invite(code: str, created_by: int) -> dict[str, Any]:
+    clean_code = code.strip()
+    created_at = now_tashkent().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_observer_tables(db)
+        await db.execute(
+            """
+            INSERT OR REPLACE INTO observer_invites (code, created_by, used_by, created_at)
+            VALUES (?, ?, NULL, ?);
+            """,
+            (clean_code, int(created_by), created_at),
+        )
+        await db.commit()
+    return {"code": clean_code, "created_by": int(created_by), "created_at": created_at}
+
+
+async def claim_observer_invite(code: str, used_by: int) -> Optional[dict[str, Any]]:
+    """Marks a one-time observer invite as used. None when unknown / already used."""
+    clean_code = (code or "").strip()
+    if not clean_code:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_observer_tables(db)
+        cursor = await db.execute(
+            "UPDATE observer_invites SET used_by = ? WHERE code = ? AND used_by IS NULL;",
+            (int(used_by), clean_code),
+        )
+        await db.commit()
+        if cursor.rowcount == 0:
+            return None
+        async with db.execute(
+            "SELECT code, created_by, used_by, created_at FROM observer_invites WHERE code = ?;",
+            (clean_code,),
+        ) as sel:
+            row = await sel.fetchone()
+            return dict(row) if row else None
+
+
+async def add_observer(
+    telegram_id: int,
+    full_name: str = "",
+    username: str = "",
+    added_by: Optional[int] = None,
+) -> dict[str, Any]:
+    """Activates (or re-activates) an observer. Admin accounts are refused."""
+    tid = int(telegram_id)
+    if tid in ADMIN_IDS or await is_dynamic_admin(tid):
+        raise ValueError("admin_cannot_be_observer")
+    created_at = now_tashkent().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_observer_tables(db)
+        await db.execute(
+            """
+            INSERT INTO observers (telegram_id, full_name, username, added_by, created_at, active)
+            VALUES (?, ?, ?, ?, ?, 1)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name
+                                 ELSE observers.full_name END,
+                username = CASE WHEN excluded.username != '' THEN excluded.username
+                                ELSE observers.username END,
+                added_by = COALESCE(excluded.added_by, observers.added_by),
+                active = 1;
+            """,
+            (tid, (full_name or "").strip(), (username or "").strip().lstrip("@"), added_by, created_at),
+        )
+        await db.commit()
+    invalidate_observer_cache()
+    return await get_observer(tid) or {"telegram_id": tid}
+
+
+async def remove_observer(telegram_id: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_observer_tables(db)
+        cursor = await db.execute(
+            "UPDATE observers SET active = 0 WHERE telegram_id = ? AND active = 1;",
+            (int(telegram_id),),
+        )
+        await db.commit()
+        changed = cursor.rowcount > 0
+    invalidate_observer_cache()
+    return changed
+
+
+async def get_observer(telegram_id: int) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_observer_tables(db)
+        async with db.execute(
+            """
+            SELECT telegram_id, full_name, username, added_by, created_at, active
+            FROM observers WHERE telegram_id = ?;
+            """,
+            (int(telegram_id),),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def list_observers(include_inactive: bool = False) -> list[dict[str, Any]]:
+    query = (
+        "SELECT telegram_id, full_name, username, added_by, created_at, active FROM observers"
+        + ("" if include_inactive else " WHERE active = 1")
+        + " ORDER BY created_at;"
+    )
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_observer_tables(db)
+        async with db.execute(query) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def get_active_observer_ids() -> list[int]:
+    """Active observer chat ids (cached for a few seconds; invalidated on change)."""
+    import time as _time
+
+    cached = _observer_cache.get("ids")
+    if cached is not None and _time.monotonic() - float(_observer_cache["at"]) < _OBSERVER_CACHE_TTL:
+        return list(cached)
+    ids = [int(o["telegram_id"]) for o in await list_observers()]
+    _observer_cache["ids"] = ids
+    _observer_cache["at"] = _time.monotonic()
+    return list(ids)
+
+
+async def is_observer(telegram_id: Any) -> bool:
+    try:
+        tid = int(str(telegram_id))
+    except (TypeError, ValueError):
+        return False
+    return tid in await get_active_observer_ids()
+
+
+async def bump_observer_stats(observer_id: int, copies: int = 1) -> None:
+    day = now_tashkent().strftime("%Y-%m-%d")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_observer_tables(db)
+        await db.execute(
+            """
+            INSERT INTO observer_stats (day, observer_id, copies) VALUES (?, ?, ?)
+            ON CONFLICT(day, observer_id) DO UPDATE SET copies = observer_stats.copies + excluded.copies;
+            """,
+            (day, int(observer_id), int(copies)),
+        )
+        await db.commit()
+
+
+async def get_observer_stats(observer_id: int) -> dict[str, int]:
+    """{'today': copies today, 'total': copies overall} for one observer."""
+    day = now_tashkent().strftime("%Y-%m-%d")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_observer_tables(db)
+        async with db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN day = ? THEN copies END), 0), COALESCE(SUM(copies), 0) "
+            "FROM observer_stats WHERE observer_id = ?;",
+            (day, int(observer_id)),
+        ) as cursor:
+            row = await cursor.fetchone()
+    return {"today": int(row[0] or 0), "total": int(row[1] or 0)} if row else {"today": 0, "total": 0}

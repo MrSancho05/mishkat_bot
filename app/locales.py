@@ -220,6 +220,72 @@ TEXTS: dict[str, dict[str, str]] = {
         "role_teacher": "Ustoz",
         "role_student": "Talaba",
         "role_parent": "Ota-ona",
+        "role_observer": "👁 Kuzatuvchi",
+        "menu_observer_status": "📊 Kuzatuv holati",
+        "btn_admin_observers": "👁 Kuzatuvchilar",
+        "observer_mirror_header": "👁 Kuzatuvchi nusxasi | {role}: {name} ({chat_id})",
+        "observer_mirror_edited": "✏️ Tahrirlangan xabar",
+        "observer_mirror_media": "📎 Media xabar",
+        "observer_readonly": (
+            "👁 Siz <b>Kuzatuvchi</b> rejimidasiz: bu rol faqat o‘qish uchun.\n"
+            "Ustoz, talaba va ota-onalarga yuborilgan xabarlar nusxasi sizga avtomatik keladi.\n"
+            "Mavjud bo‘limlar: «📊 Kuzatuv holati» va «🌐 Til»."
+        ),
+        "observer_welcome": (
+            "Assalomu alaykum, <b>{name}</b>!\n"
+            "Siz tizimga <b>👁 Kuzatuvchi</b> sifatida kirdingiz.\n\n"
+            "Ustoz, talaba va ota-onalarga yuboriladigan barcha shaxsiy xabarlarning "
+            "nusxasi sizga avtomatik yuboriladi. Bu rol faqat o‘qish uchun."
+        ),
+        "observer_status": (
+            "📊 <b>Kuzatuv holati</b>\n\n"
+            "👤 Rol: <b>👁 Kuzatuvchi</b>\n"
+            "✅ Holat: <b>faol</b>\n"
+            "📅 Qo‘shilgan sana: <b>{since}</b>\n"
+            "👁 Faol kuzatuvchilar: <b>{count}</b>\n"
+            "📨 Bugun olingan nusxalar: <b>{today}</b>\n"
+            "🗂 Jami olingan nusxalar: <b>{total}</b>\n\n"
+            "🔎 Kuzatiladigan rollar: Ustoz, Talaba, Ota-ona\n"
+            "🚫 Kuzatilmaydi: Admin xabarlari va guruh chatlari"
+        ),
+        "observer_link_invalid": "❌ Kuzatuvchi havolasi yaroqsiz yoki allaqachon ishlatilgan.",
+        "observer_admin_cannot": "⚠️ Admin hisobini kuzatuvchi qilib bo‘lmaydi.",
+        "observer_admin_joined": (
+            "👁 <b>Yangi kuzatuvchi qo‘shildi</b>\n\n"
+            "👤 {name}\n🆔 <code>{tg_id}</code>"
+        ),
+        "observer_removed_notice": (
+            "ℹ️ Sizning <b>👁 Kuzatuvchi</b> rolingiz bekor qilindi. "
+            "Endi xabarlar nusxasi sizga yuborilmaydi."
+        ),
+        "observer_assigned_notice": (
+            "👁 Siz admin tomonidan <b>Kuzatuvchi</b> etib tayinlandingiz.\n"
+            "Menyuni ochish uchun /start bosing."
+        ),
+        "observers_panel_title": "👁 <b>Kuzatuvchilar</b>",
+        "observers_panel_empty": "Hozircha faol kuzatuvchi yo‘q.",
+        "observers_panel_hint": (
+            "Kuzatuvchilar Ustoz, Talaba va Ota-onalarga yuborilgan shaxsiy xabarlarning "
+            "nusxasini oladi (Admin xabarlari va guruhlar bundan mustasno)."
+        ),
+        "btn_observer_invite": "🔗 Taklif havolasi",
+        "btn_observer_assign": "➕ ID orqali tayinlash",
+        "btn_observer_remove": "🗑 {name}",
+        "observer_invite_link": (
+            "🔗 <b>Kuzatuvchi taklif havolasi</b> (bir martalik):\n\n"
+            "<code>{link}</code>\n\n"
+            "Havolani kuzatuvchiga yuboring. U havolani ochgach, avtomatik ravishda "
+            "👁 Kuzatuvchi sifatida ro‘yxatdan o‘tadi."
+        ),
+        "observer_assign_prompt": (
+            "🆔 Kuzatuvchi qilinadigan foydalanuvchining Telegram ID raqamini yuboring.\n"
+            "Foydalanuvchi avval botga /start bosgan bo‘lishi kerak."
+        ),
+        "observer_assign_bad_id": "⚠️ Telegram ID faqat raqamlardan iborat bo‘lishi kerak.",
+        "observer_assigned_ok": "✅ <b>{name}</b> (<code>{tg_id}</code>) kuzatuvchi etib tayinlandi.",
+        "observer_removed_ok": "✅ <b>{name}</b> kuzatuvchilar ro‘yxatidan olib tashlandi.",
+        "observer_not_found": "⚠️ Bunday faol kuzatuvchi topilmadi.",
+        "observer_no_permission": "⛔️ Bu bo‘lim faqat adminlar uchun.",
         "welcome_menu": (
             "Assalomu alaykum, <b>{name}</b>!\n"
             "Siz tizimga <b>{role}</b> sifatida kirdingiz.\n"
@@ -1830,6 +1896,72 @@ TEXTS: dict[str, dict[str, str]] = {
         "role_teacher": "Устоз",
         "role_student": "Талаба",
         "role_parent": "Ота-она",
+        "role_observer": "👁 Кузатувчи",
+        "menu_observer_status": "📊 Кузатув ҳолати",
+        "btn_admin_observers": "👁 Кузатувчилар",
+        "observer_mirror_header": "👁 Кузатувчи нусхаси | {role}: {name} ({chat_id})",
+        "observer_mirror_edited": "✏️ Таҳрирланган хабар",
+        "observer_mirror_media": "📎 Медиа хабар",
+        "observer_readonly": (
+            "👁 Сиз <b>Кузатувчи</b> режимидасиз: бу рол фақат ўқиш учун.\n"
+            "Устоз, талаба ва ота-оналарга юборилган хабарлар нусхаси сизга автоматик келади.\n"
+            "Мавжуд бўлимлар: «📊 Кузатув ҳолати» ва «🌐 Тил»."
+        ),
+        "observer_welcome": (
+            "Ассалому алайкум, <b>{name}</b>!\n"
+            "Сиз тизимга <b>👁 Кузатувчи</b> сифатида кирдингиз.\n\n"
+            "Устоз, талаба ва ота-оналарга юбориладиган барча шахсий хабарларнинг "
+            "нусхаси сизга автоматик юборилади. Бу рол фақат ўқиш учун."
+        ),
+        "observer_status": (
+            "📊 <b>Кузатув ҳолати</b>\n\n"
+            "👤 Рол: <b>👁 Кузатувчи</b>\n"
+            "✅ Ҳолат: <b>фаол</b>\n"
+            "📅 Қўшилган сана: <b>{since}</b>\n"
+            "👁 Фаол кузатувчилар: <b>{count}</b>\n"
+            "📨 Бугун олинган нусхалар: <b>{today}</b>\n"
+            "🗂 Жами олинган нусхалар: <b>{total}</b>\n\n"
+            "🔎 Кузатиладиган роллар: Устоз, Талаба, Ота-она\n"
+            "🚫 Кузатилмайди: Админ хабарлари ва гуруҳ чатлари"
+        ),
+        "observer_link_invalid": "❌ Кузатувчи ҳаволаси яроқсиз ёки аллақачон ишлатилган.",
+        "observer_admin_cannot": "⚠️ Админ ҳисобини кузатувчи қилиб бўлмайди.",
+        "observer_admin_joined": (
+            "👁 <b>Янги кузатувчи қўшилди</b>\n\n"
+            "👤 {name}\n🆔 <code>{tg_id}</code>"
+        ),
+        "observer_removed_notice": (
+            "ℹ️ Сизнинг <b>👁 Кузатувчи</b> ролингиз бекор қилинди. "
+            "Энди хабарлар нусхаси сизга юборилмайди."
+        ),
+        "observer_assigned_notice": (
+            "👁 Сиз админ томонидан <b>Кузатувчи</b> этиб тайинландингиз.\n"
+            "Менюни очиш учун /start босинг."
+        ),
+        "observers_panel_title": "👁 <b>Кузатувчилар</b>",
+        "observers_panel_empty": "Ҳозирча фаол кузатувчи йўқ.",
+        "observers_panel_hint": (
+            "Кузатувчилар Устоз, Талаба ва Ота-оналарга юборилган шахсий хабарларнинг "
+            "нусхасини олади (Админ хабарлари ва гуруҳлар бундан мустасно)."
+        ),
+        "btn_observer_invite": "🔗 Таклиф ҳаволаси",
+        "btn_observer_assign": "➕ ID орқали тайинлаш",
+        "btn_observer_remove": "🗑 {name}",
+        "observer_invite_link": (
+            "🔗 <b>Кузатувчи таклиф ҳаволаси</b> (бир марталик):\n\n"
+            "<code>{link}</code>\n\n"
+            "Ҳаволани кузатувчига юборинг. У ҳаволани очгач, автоматик равишда "
+            "👁 Кузатувчи сифатида рўйхатдан ўтади."
+        ),
+        "observer_assign_prompt": (
+            "🆔 Кузатувчи қилинадиган фойдаланувчининг Telegram ID рақамини юборинг.\n"
+            "Фойдаланувчи аввал ботга /start босган бўлиши керак."
+        ),
+        "observer_assign_bad_id": "⚠️ Telegram ID фақат рақамлардан иборат бўлиши керак.",
+        "observer_assigned_ok": "✅ <b>{name}</b> (<code>{tg_id}</code>) кузатувчи этиб тайинланди.",
+        "observer_removed_ok": "✅ <b>{name}</b> кузатувчилар рўйхатидан олиб ташланди.",
+        "observer_not_found": "⚠️ Бундай фаол кузатувчи топилмади.",
+        "observer_no_permission": "⛔️ Бу бўлим фақат админлар учун.",
         "welcome_menu": (
             "Ассалому алайкум, <b>{name}</b>!\n"
             "Сиз тизимга <b>{role}</b> сифатида кирдингиз.\n"

@@ -1194,7 +1194,7 @@ def build_language_keyboard(mode: str = "init") -> InlineKeyboardMarkup:
 def build_main_menu(
     role: str, lang: str = "latn", has_dual_role: bool = False
 ) -> Any:
-    if role in {"admin", "teacher", "student", "parent"}:
+    if role in {"admin", "teacher", "student", "parent", "observer"}:
         return get_main_menu_kb(role, lang, has_dual_role=has_dual_role)
     return ReplyKeyboardRemove()
 
@@ -1255,6 +1255,8 @@ async def _welcome_menu_text(
     ("🧔 Siz Otasi sifatida tizimga kirdingiz!" / "🧕 Siz Onasi sifatida ...")
     instead of the generic "ota-ona".
     """
+    if role == "observer":
+        return t("observer_welcome", lang, name=html.escape(name))
     if role == "parent":
         p_type = await _resolve_parent_type(user_id, sheets_mgr or get_sheets_manager())
         return t(
@@ -1371,6 +1373,12 @@ async def _resolve_user_role(
             lang=lang,
         )
         return {"role": "admin", "full_name": adm_name}
+
+    # 👁 Kuzatuvchi: read-only observer accounts get only the observer menu.
+    if await database.is_observer(telegram_id):
+        obs_row = await database.get_observer(telegram_id) or {}
+        obs_name = str(obs_row.get("full_name") or "").strip() or fallback_full_name
+        return {"role": "observer", "full_name": obs_name}
 
     db_teacher = await get_teacher_by_telegram_id(telegram_id)
     if db_teacher:
@@ -1866,6 +1874,30 @@ async def _handle_deep_link(
         except Exception:
             logger.exception("Parent join deep link failed for %s", user_id)
             await target_message.answer(t("error_friendly", lang))
+        return True
+
+    if deep_link_arg.startswith("obs_"):
+        # 👁 Kuzatuvchi invite link (one-time): registers a read-only observer.
+        from app.services import observers as observer_service
+
+        await state.clear()
+        ok, key = await observer_service.register_via_invite(
+            target_message.bot,
+            user_id,
+            deep_link_arg[4:].strip(),
+            full_name=tg_full_name or "",
+            username=tg_username or "",
+        )
+        if ok:
+            await target_message.answer(
+                _with_signature(
+                    t(key, lang, name=html.escape(tg_full_name or str(user_id))), lang
+                ),
+                reply_markup=build_main_menu("observer", lang),
+                parse_mode="HTML",
+            )
+        else:
+            await target_message.answer(t(key, lang), parse_mode="HTML")
         return True
 
     try:

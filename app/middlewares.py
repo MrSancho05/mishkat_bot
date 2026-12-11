@@ -65,6 +65,8 @@ _MAIN_MENU_KEYS = (
     "menu_admin_money",
     "menu_admin_reports",
     "menu_year_rollover",
+    "btn_admin_observers",
+    "menu_observer_status",
 )
 
 # Current labels plus legacy ones (older reply keyboards may still be on screen).
@@ -841,4 +843,90 @@ class OutboundMessageSafetyRequestMiddleware(BaseRequestMiddleware):
                 }
             )
             result = await _send(part)
+        return result
+
+
+# ----------------------------------------------------------------------
+# 👁 Kuzatuvchi (observer): read-only guard + centralized message mirroring
+# ----------------------------------------------------------------------
+
+_OBSERVER_ALLOWED_TEXTS: set[str] = button_texts("menu_observer_status", "btn_change_lang")
+_OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = ("set_lang:", "global_cancel_fsm")
+
+
+class ObserverReadOnlyMiddleware(BaseMiddleware):
+    """
+    Observers are strictly read-only: in private chats they may only use
+    /start, «📊 Kuzatuv holati» and «🌐 Til» (+ the language picker). Every other
+    message (text, voice → no AI) or button gets a short read-only notice.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        from app.database import is_observer
+
+        user = getattr(event, "from_user", None)
+        if user is None:
+            return await handler(event, data)
+        try:
+            observer = await is_observer(user.id)
+        except Exception:
+            _mw_logger.debug("observer check failed", exc_info=True)
+            observer = False
+        if not observer:
+            return await handler(event, data)
+
+        if isinstance(event, Message):
+            if event.chat.type != "private":
+                return await handler(event, data)
+            text = (event.text or "").strip()
+            if text.startswith("/start") or text in _OBSERVER_ALLOWED_TEXTS:
+                return await handler(event, data)
+            from app.keyboards import observer_menu_kb
+
+            lang = await get_user_lang(user.id)
+            await event.answer(
+                t("observer_readonly", lang), reply_markup=observer_menu_kb(lang), parse_mode="HTML"
+            )
+            return None
+
+        if isinstance(event, CallbackQuery):
+            if (event.data or "").startswith(_OBSERVER_ALLOWED_CALLBACKS):
+                return await handler(event, data)
+            lang = await get_user_lang(user.id)
+            try:
+                await event.answer(_HTML_TAG_RE.sub("", t("observer_readonly", lang))[:190], show_alert=True)
+            except Exception:
+                _mw_logger.debug("observer callback notice failed", exc_info=True)
+            return None
+
+        return await handler(event, data)
+
+
+class ObserverMirrorRequestMiddleware(BaseRequestMiddleware):
+    """
+    Registered FIRST (outermost) on the bot session. After every successful
+    outgoing request it hands the request to app.services.observers, which
+    mirrors private messages of Ustoz / Talaba / Ota-ona chats to every active
+    observer in a background task. The primary delivery is never delayed or
+    changed, and mirroring errors never propagate.
+    """
+
+    async def __call__(
+        self,
+        make_request: NextRequestMiddlewareType,
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        result = await make_request(bot, method)
+        try:
+            from app.services.observers import schedule_mirror
+
+            schedule_mirror(bot, method, result)
+        except Exception:
+            _mw_logger.debug("observer mirror hook failed", exc_info=True)
         return result

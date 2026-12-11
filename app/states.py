@@ -200,3 +200,9 @@ class AnnouncementStates(StatesGroup):
     entering_date = State()
     entering_text = State()
     confirming = State()
+
+
+class ObserverManageStates(StatesGroup):
+    """Admin «👁 Kuzatuvchilar» → «➕ ID orqali tayinlash»."""
+
+    entering_telegram_id = State()

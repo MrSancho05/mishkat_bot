@@ -632,3 +632,46 @@ async def build_courses_info_text(lang: str) -> str:
     if contact:
         lines += [""] + contact
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------
+# 👁 Kuzatuvchi (observer) management (same service as the admin buttons)
+# ----------------------------------------------------------------------
+
+
+async def exec_observer_invite(bot: Any, actor_id: int, actor_name: str, payload: dict[str, Any], lang: str) -> str:
+    from app.ai_assistant import tr
+    from app.services import observers as observer_service
+
+    if not await _is_admin(actor_id):
+        return tr("no_permission", lang)
+    link = await observer_service.create_invite_link(bot, actor_id)
+    return tr("done_observer_invite", lang, link=html.escape(link))
+
+
+async def exec_observer_assign(bot: Any, actor_id: int, actor_name: str, payload: dict[str, Any], lang: str) -> str:
+    from app.ai_assistant import tr
+    from app.locales import t
+    from app.services import observers as observer_service
+
+    if not await _is_admin(actor_id):
+        return tr("no_permission", lang)
+    target_id = int(payload["telegram_id"])
+    ok, key, name = await observer_service.assign_observer(bot, actor_id, target_id)
+    if not ok:
+        return t(key, lang)
+    return tr("done_observer_assign", lang, name=html.escape(str(payload.get("name") or name)), tg_id=target_id)
+
+
+async def exec_observer_remove(bot: Any, actor_id: int, actor_name: str, payload: dict[str, Any], lang: str) -> str:
+    from app.ai_assistant import tr
+    from app.locales import t
+    from app.services import observers as observer_service
+
+    if not await _is_admin(actor_id):
+        return tr("no_permission", lang)
+    target_id = int(payload["telegram_id"])
+    ok, key, name = await observer_service.remove_observer(bot, actor_id, target_id)
+    if not ok:
+        return t(key, lang)
+    return tr("done_observer_remove", lang, name=html.escape(str(payload.get("name") or name)))

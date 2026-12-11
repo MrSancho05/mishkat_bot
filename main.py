@@ -17,6 +17,7 @@ from app.handlers.groups_info import router as groups_info_router
 from app.handlers.guest import router as guest_router
 from app.handlers.menus import router as menus_router
 from app.handlers.money import router as money_router
+from app.handlers.observers import router as observers_router
 from app.handlers.parent_join import router as parent_join_router
 from app.handlers.payments import router as payments_router
 from app.handlers.schedule import router as schedule_router
@@ -32,6 +33,8 @@ from app.middlewares import (
     InFlightLockMiddleware,
     LoadingFeedbackMiddleware,
     LoadingTouchTrackerRequestMiddleware,
+    ObserverMirrorRequestMiddleware,
+    ObserverReadOnlyMiddleware,
     StateGuardMiddleware,
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
@@ -81,6 +84,9 @@ async def main() -> None:
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
+    # Outermost: after a message is delivered, private messages of Ustoz /
+    # Talaba / Ota-ona are mirrored once to every 👁 Kuzatuvchi (background).
+    bot.session.middleware(ObserverMirrorRequestMiddleware())
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
     bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
     bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
@@ -92,6 +98,9 @@ async def main() -> None:
 
     state_guard = StateGuardMiddleware()
     in_flight = InFlightLockMiddleware()
+    observer_guard = ObserverReadOnlyMiddleware()
+    # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
+    dp.message.outer_middleware(observer_guard)
     # Anti-double-click layer 1: an identical message sent again while the
     # first one is still being processed is ignored (all roles).
     dp.message.outer_middleware(in_flight)
@@ -100,6 +109,7 @@ async def main() -> None:
     # Buttons never spin: answered within 0.3 s even while Sheets is busy.
     dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
     dp.callback_query.outer_middleware(CallbackTokenResolverMiddleware())
+    dp.callback_query.outer_middleware(observer_guard)
     # Layer 1: one running button action per user, extra taps -> "⏳".
     dp.callback_query.outer_middleware(in_flight)
     dp.callback_query.outer_middleware(state_guard)
@@ -112,6 +122,8 @@ async def main() -> None:
     # everyone else falls through untouched (SkipHandler).
     dp.include_router(ai_media_router)
     dp.include_router(start_router)
+    # 👁 Kuzatuvchi: observer status + admin «👁 Kuzatuvchilar» panel.
+    dp.include_router(observers_router)
     # "Oxiriga 000 qo'shilsinmi?" answers of every money input (payments, fees, AI).
     dp.include_router(money_router)
     dp.include_router(menus_router)

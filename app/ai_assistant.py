@@ -187,6 +187,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "debt_notice_skipped": "ℹ️ Qarzi yo‘q, yuborilmadi: {names}",
         "done_admin_invite": "👑 Admin taklif havolasi (bir martalik):\n<code>{link}</code>",
         "done_admin_delete": "🗑 <b>{name}</b> adminlar ro‘yxatidan olib tashlandi.",
+        "done_observer_invite": "👁 Kuzatuvchi taklif havolasi (bir martalik):\n<code>{link}</code>",
+        "done_observer_assign": "👁 <b>{name}</b> (<code>{tg_id}</code>) kuzatuvchi etib tayinlandi.",
+        "done_observer_remove": "🗑 <b>{name}</b> kuzatuvchilar ro‘yxatidan olib tashlandi.",
         "lbl_group": "📚 Guruh",
         "lbl_student": "👤 Talaba",
         "lbl_cycle": "🗓 Sikl",
@@ -268,6 +271,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "debt_notice_skipped": "ℹ️ Қарзи йўқ, юборилмади: {names}",
         "done_admin_invite": "👑 Админ таклиф ҳаволаси (бир марталик):\n<code>{link}</code>",
         "done_admin_delete": "🗑 <b>{name}</b> админлар рўйхатидан олиб ташланди.",
+        "done_observer_invite": "👁 Кузатувчи таклиф ҳаволаси (бир марталик):\n<code>{link}</code>",
+        "done_observer_assign": "👁 <b>{name}</b> (<code>{tg_id}</code>) кузатувчи этиб тайинланди.",
+        "done_observer_remove": "🗑 <b>{name}</b> кузатувчилар рўйхатидан олиб ташланди.",
         "lbl_group": "📚 Гуруҳ",
         "lbl_student": "👤 Талаба",
         "lbl_cycle": "🗓 Цикл",
@@ -329,6 +335,13 @@ async def resolve_ai_role(user_id: int) -> Optional[str]:
     otherwise None (students, parents, guests, and staff who switched their
     active role to student / parent never reach Gemini).
     """
+    # 👁 Kuzatuvchi accounts are read-only and never reach the AI.
+    if user_id not in ADMIN_IDS:
+        try:
+            if await database.is_observer(user_id):
+                return None
+        except Exception:
+            logger.debug("[AI] observer check failed for %s", user_id, exc_info=True)
     db_user = await get_user(user_id)
     active = str((db_user or {}).get("active_role") or (db_user or {}).get("role") or "")
     if active in {"student", "parent"}:
@@ -2591,6 +2604,69 @@ async def tool_prepare_admin_delete(ctx: ToolContext, admin: str = "") -> dict[s
     )
 
 
+async def tool_list_observers(ctx: ToolContext) -> dict[str, Any]:
+    rows = await database.list_observers()
+    return {
+        "observers": [
+            {"telegram_id": r.get("telegram_id"), "name": r.get("full_name"), "since": str(r.get("created_at") or "")[:10]}
+            for r in rows
+        ],
+        "mirrored_roles": ["Ustoz", "Talaba", "Ota-ona"],
+        "never_mirrored": ["Admin", "group chats"],
+    }
+
+
+async def tool_prepare_observer_invite(ctx: ToolContext) -> dict[str, Any]:
+    return await _make_draft(ctx, "observer_invite", {"group": ""})
+
+
+async def tool_prepare_observer_assign(ctx: ToolContext, person: str = "") -> dict[str, Any]:
+    from app.services import observers as observer_service
+
+    query = str(person or "").strip()
+    if not query:
+        return {"error": "person_required"}
+    hits = await observer_service.find_assignable_users(query)
+    if not hits:
+        if query.isdigit() and await observer_service.is_admin_account(int(query)):
+            return {"error": "admin_cannot_be_observer"}
+        return {"error": "user_not_found", "hint": "The person must have pressed /start in the bot. Or use prepare_observer_invite."}
+    if len(hits) > 1:
+        return {"error": "ambiguous_person", "candidates": [f"{h.get('full_name')} ({h.get('telegram_id')})" for h in hits[:8]]}
+    target = hits[0]
+    return await _make_draft(
+        ctx,
+        "observer_assign",
+        {"group": "", "telegram_id": int(target["telegram_id"]), "name": str(target.get("full_name") or target["telegram_id"])},
+    )
+
+
+async def tool_prepare_observer_remove(ctx: ToolContext, observer: str = "") -> dict[str, Any]:
+    rows = await database.list_observers()
+    q = _norm(observer)
+    hits = [
+        r
+        for r in rows
+        if q
+        and (
+            q == _norm(r.get("telegram_id"))
+            or _name_match_score(q.split(), _norm(r.get("full_name")).split()) > 0
+        )
+    ]
+    if not hits and len(rows) == 1 and not q:
+        hits = rows
+    if not hits:
+        return {"error": "observer_not_found", "observers": [r.get("full_name") for r in rows]}
+    if len(hits) > 1:
+        return {"error": "ambiguous_observer", "candidates": [f"{r.get('full_name')} ({r.get('telegram_id')})" for r in hits]}
+    target = hits[0]
+    return await _make_draft(
+        ctx,
+        "observer_remove",
+        {"group": "", "telegram_id": int(target["telegram_id"]), "name": str(target.get("full_name") or target["telegram_id"])},
+    )
+
+
 async def tool_switch_language(ctx: ToolContext, script: str = "") -> dict[str, Any]:
     """Instant uz Latin <-> Cyrillic switch of the user's own bot language."""
     value = _norm(script)
@@ -3131,6 +3207,10 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "list_admins": (_ADMIN, "Main admins and added admins.", _schema({}), tool_list_admins),
     "prepare_admin_invite": (_ADMIN, "DRAFT creating a one-time admin invite link (?start=adm_...).", _schema({}), tool_prepare_admin_invite),
     "prepare_admin_delete": (_ADMIN, "DRAFT removing an added admin (name or Telegram id). Main admins cannot be removed.", _schema({"admin": _S}, ["admin"]), tool_prepare_admin_delete),
+    "list_observers": (_ADMIN, "👁 Kuzatuvchilar (observers): read-only accounts that receive a copy of every private message sent to Ustoz / Talaba / Ota-ona.", _schema({}), tool_list_observers),
+    "prepare_observer_invite": (_ADMIN, "DRAFT creating a one-time 👁 Kuzatuvchi (observer) invite link (?start=obs_...). 'Kuzatuvchi havolasi'.", _schema({}), tool_prepare_observer_invite),
+    "prepare_observer_assign": (_ADMIN, "DRAFT making an existing bot user a 👁 Kuzatuvchi (observer) by name, @username or Telegram id ('Alini kuzatuvchi qil'). Admins cannot be observers.", _schema({"person": _S}, ["person"]), tool_prepare_observer_assign),
+    "prepare_observer_remove": (_ADMIN, "DRAFT removing a 👁 Kuzatuvchi (observer) by name or Telegram id ('Alini kuzatuvchilikdan ol').", _schema({"observer": _S}, ["observer"]), tool_prepare_observer_remove),
     "prepare_lead_contacted": (_ADMIN, "DRAFT marking a lead as \"Bog'lanildi\" (lead id, name or phone).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_contacted),
     # ---------------- button parity (voice)
     "prepare_add_student": (
@@ -3204,7 +3284,12 @@ def _get_client() -> Any:
 def _system_prompt(ctx: ToolContext) -> str:
     now = now_tashkent()
     if ctx.role == "admin":
-        scope = "ADMIN: full read access to the whole center; write actions only as drafts."
+        scope = (
+            "ADMIN: full read access to the whole center; write actions only as drafts. "
+            "👁 Kuzatuvchi (observer) management: list_observers, prepare_observer_invite "
+            "('Kuzatuvchi havolasi'), prepare_observer_assign ('Alini kuzatuvchi qil'), "
+            "prepare_observer_remove."
+        )
     elif ctx.role == "teacher":
         scope = (
             "TEACHER: only the teacher's OWN assigned groups. Never reveal or change other "
@@ -3698,6 +3783,9 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "debt_notice": ("🔔 <b>Shaxsiy qarz eslatmasi</b>", "🔔 <b>Шахсий қарз эслатмаси</b>"),
     "admin_invite": ("👑 <b>Admin taklif havolasi</b>", "👑 <b>Админ таклиф ҳаволаси</b>"),
     "admin_delete": ("🗑 <b>Adminni o‘chirish</b>", "🗑 <b>Админни ўчириш</b>"),
+    "observer_invite": ("👁 <b>Kuzatuvchi taklif havolasi</b>", "👁 <b>Кузатувчи таклиф ҳаволаси</b>"),
+    "observer_assign": ("👁 <b>Kuzatuvchi tayinlash</b>", "👁 <b>Кузатувчи тайинлаш</b>"),
+    "observer_remove": ("🗑 <b>Kuzatuvchini olib tashlash</b>", "🗑 <b>Кузатувчини олиб ташлаш</b>"),
     "add_student": ("➕ <b>Yangi talaba qo‘shish</b>", "➕ <b>Янги талаба қўшиш</b>"),
     "cancel_today": ("🚫 <b>Bugungi dars bo‘lmaydi</b>", "🚫 <b>Бугунги дарс бўлмайди</b>"),
     "extra_lesson": ("➕ <b>Qo‘shimcha dars</b>", "➕ <b>Қўшимча дарс</b>"),
@@ -4095,6 +4183,22 @@ def _extra_card_lines(action: str, payload: dict[str, Any], lang: str, group_lin
     if action == "profile_edit":
         label = L("Ism", "Исм") if payload.get("field") == "name" else L("Telefon", "Телефон")
         return [f"✏️ {label} ➡️ <b>{esc(str(payload.get('value') or ''))}</b>"]
+    if action in {"observer_assign", "observer_remove"}:
+        who = f"👤 <b>{esc(str(payload.get('name') or ''))}</b> — <code>{esc(str(payload.get('telegram_id') or ''))}</code>"
+        note = (
+            L(
+                "➡️ Ustoz, talaba va ota-onalarga yuboriladigan shaxsiy xabarlar nusxasi unga keladi (faqat o‘qish).",
+                "➡️ Устоз, талаба ва ота-оналарга юбориладиган шахсий хабарлар нусхаси унга келади (фақат ўқиш).",
+            )
+            if action == "observer_assign"
+            else L("➡️ Xabarlar nusxasi endi unga yuborilmaydi.", "➡️ Хабарлар нусхаси энди унга юборилмайди.")
+        )
+        return [who, note]
+    if action == "observer_invite":
+        return [L(
+            "➡️ Bir martalik havola yaratiladi: uni ochgan kishi 👁 Kuzatuvchi bo‘ladi.",
+            "➡️ Бир марталик ҳавола яратилади: уни очган киши 👁 Кузатувчи бўлади.",
+        )]
     return []
 
 
@@ -4132,6 +4236,9 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "debt_notice": _BOTH,
     "admin_invite": _ADMIN,
     "admin_delete": _ADMIN,
+    "observer_invite": _ADMIN,
+    "observer_assign": _ADMIN,
+    "observer_remove": _ADMIN,
     "add_student": _ADMIN,
     "cancel_today": _BOTH,
     "extra_lesson": _BOTH,
@@ -4155,6 +4262,9 @@ _EXTRA_EXECUTORS: dict[str, str] = {
     "role_toggle": "exec_main_role_switch",
     "year_rollover": "exec_year_rollover",
     "profile_edit": "exec_profile_edit",
+    "observer_invite": "exec_observer_invite",
+    "observer_assign": "exec_observer_assign",
+    "observer_remove": "exec_observer_remove",
 }
 
 _STUDENT_ACTIONS = {

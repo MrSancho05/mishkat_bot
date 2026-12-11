@@ -374,7 +374,10 @@ def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         KeyboardButton(text=t("menu_admin_courses", lang)),
         KeyboardButton(text=t("menu_profile", lang)),
     )
-    builder.row(KeyboardButton(text=t("menu_year_rollover", lang)))
+    builder.row(
+        KeyboardButton(text=t("btn_admin_observers", lang)),
+        KeyboardButton(text=t("menu_year_rollover", lang)),
+    )
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 
@@ -480,6 +483,32 @@ def guest_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     return builder.as_markup(resize_keyboard=True)
 
 
+def observer_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
+    """👁 Kuzatuvchi: minimal read-only menu (📊 Kuzatuv holati / 🌐 Til)."""
+    builder = ReplyKeyboardBuilder()
+    builder.row(
+        KeyboardButton(text=t("menu_observer_status", lang)),
+        KeyboardButton(text=t("btn_change_lang", lang)),
+    )
+    return builder.as_markup(resize_keyboard=True)
+
+
+def observers_panel_kb(observers: list[dict], lang: str = "latn") -> InlineKeyboardMarkup:
+    """Admin «👁 Kuzatuvchilar» panel: invite link, assign by ID, remove each."""
+    builder = InlineKeyboardBuilder()
+    builder.row(_btn(t("btn_observer_invite", lang), "obs_adm:invite"))
+    builder.row(_btn(t("btn_observer_assign", lang), "obs_adm:assign"))
+    for obs in observers:
+        name = str(obs.get("full_name") or obs.get("telegram_id") or "")[:40]
+        builder.row(
+            _btn(
+                t("btn_observer_remove", lang, name=name),
+                f"obs_adm:del:{int(obs['telegram_id'])}",
+            )
+        )
+    return builder.as_markup()
+
+
 MAIN_ROLE_CHOICES: tuple[str, ...] = ("admin", "teacher", "student", "parent")
 
 
@@ -505,6 +534,8 @@ def get_main_menu_kb(
 ) -> ReplyKeyboardMarkup:
     if role == "guest":
         return guest_menu_kb(lang)
+    if role == "observer":
+        return observer_menu_kb(lang)
     if role == "admin":
         return admin_menu_kb(lang)
     if role == "teacher":
