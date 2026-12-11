@@ -12,13 +12,17 @@ Two routers:
 * ``router`` is included LAST: it only gets private TEXT that no command, menu
   button or active FSM state handled.
 
-Voice turns are two-step: (1) transcribe -> echo "🎙 Eshitdim: «...»" in the
-user's saved script, (2) the transcript runs through the normal Gemini tool
-loop and is stored in the short conversation memory (follow-ups such as
-"Vali ham" / "Ha, o'sha" resolve). 1-2 word answers ("Tasdiq", "Bekor",
+Voice turns send the audio DIRECTLY to Gemini (no intermediate
+"🎙 Eshitdim: «...»" message): one thinking bubble, then the answer / draft
+cards. The whole turn is capped at MEDIA_TURN_TIMEOUT_SECONDS with a clean
+retry prompt. Each voice turn is stored in the short conversation memory as a
+structured summary (intent, group, student, draft ids), so follow-ups such as
+"Vali ham" / "Ha, o'sha" resolve. Spoken "Ha / Tasdiq / Bekor / Hammasini
+tasdiqla" reach the decide_pending_drafts tool and run here with the same
+atomic claim as the card buttons; typed 1-2 word answers ("Tasdiq", "Bekor",
 "Hammasini tasdiqla", "Kirill", "Lotin") are handled locally without an API
 call. Two or more draft cards get a "✅ Hammasini tasdiqlash (N ta)" keyboard.
-Guests are ignored silently (zero API calls).
+Guests and Kuzatuvchi (observers) are ignored silently (zero API calls).
 """
 
 import asyncio
@@ -303,52 +307,19 @@ async def _run_media_turn(
     if len(audio) > ai.MAX_VOICE_BYTES:
         await message.answer(ai.tr("voice_too_big", lang))
         return
-    await _typing(message)
-    echo: Optional[Message] = None
-    try:
-        echo = await message.answer(ai.tr("think_1", lang), parse_mode=None)
-    except Exception:
-        logger.debug("could not send transcription bubble", exc_info=True)
-
-    # Step 1: transcription (capped, clean retry prompt on timeout).
-    transcript = ""
-    transcription_failed = False
-    try:
-        transcript = await asyncio.wait_for(
-            ai.transcribe(audio, info["mime"], lang), timeout=ai.MEDIA_TURN_TIMEOUT_SECONDS
-        )
-    except asyncio.TimeoutError:
-        logger.warning("[AI] transcription timeout user=%s", user_id)
-        await _replace_or_send(message, echo, ai.tr("media_timeout", lang))
-        return
-    except Exception:
-        logger.exception("[AI] transcription failed user=%s, falling back to direct audio", user_id)
-        transcription_failed = True
     logger.info(
-        "[AI] transcript user=%s kind=%s mime=%s chars=%d", user_id, info["kind"], info["mime"], len(transcript)
+        "[AI] direct audio user=%s kind=%s mime=%s bytes=%d", user_id, info["kind"], info["mime"], len(audio)
     )
-    if not transcription_failed and not transcript:
-        await _replace_or_send(message, echo, ai.tr("transcribe_failed", lang))
-        return
-    if transcript:
-        # Echo in the user's saved script: the user sees what was understood.
-        await _replace_or_send(
-            message, echo, html.escape(ai.tr("heard", lang, text=transcript)), parse_mode="HTML"
-        )
-        if await handle_quick_command(message, state, role, lang, transcript):
-            return
-        if ai.looks_off_topic(transcript):
-            await message.answer(ai.OFF_TOPIC_REPLY[lang], parse_mode=None)
-            return
-        await _run_ai_turn(message, state, role, lang, text=transcript)
-        return
-    # Transcription service failed: let the main model listen to the audio itself.
-    if echo is not None:
-        try:
-            await echo.delete()
-        except Exception:
-            logger.debug("could not delete transcription bubble", exc_info=True)
-    await _run_ai_turn(message, state, role, lang, audio=audio, audio_mime=info["mime"])
+    # The audio itself goes to Gemini: no transcription echo in the chat.
+    await _run_ai_turn(
+        message,
+        state,
+        role,
+        lang,
+        audio=audio,
+        audio_mime=info["mime"],
+        timeout=ai.MEDIA_TURN_TIMEOUT_SECONDS,
+    )
 
 
 async def _replace_or_send(
@@ -371,6 +342,7 @@ async def _run_ai_turn(
     text: str = "",
     audio: Optional[bytes] = None,
     audio_mime: str = "audio/ogg",
+    timeout: Optional[float] = None,
 ) -> None:
     user_id = message.from_user.id
     await _typing(message)
@@ -400,7 +372,7 @@ async def _run_ai_turn(
         len(text),
         len(audio or b""),
     )
-    reply = await ai.ask(
+    ask_call = ai.ask(
         user_id=user_id,
         role=role,
         actor_name=message.from_user.full_name or str(user_id),
@@ -411,6 +383,16 @@ async def _run_ai_turn(
         progress=_progress,
         audio_mime=audio_mime,
     )
+    if timeout is None:
+        reply = await ask_call
+    else:
+        try:
+            # Only the model turn is capped; delivery / execution is never cut.
+            reply = await asyncio.wait_for(ask_call, timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("[AI] media turn timeout user=%s after %ss", user_id, timeout)
+            await _replace_or_send(message, bubble, ai.tr("media_timeout", lang))
+            return
     logger.info(
         "[AI] <- reply user=%s chars=%d drafts=%s contacts=%d cards=%d",
         user_id,
@@ -447,6 +429,11 @@ async def deliver_reply(
             logger.debug("could not delete thinking bubble", exc_info=True)
     if reply.menu_lang:
         await _send_lang_menu(message, role, reply.menu_lang)
+    decision = getattr(reply, "pending_decision", None)
+    if decision:
+        await apply_draft_decision(
+            message, reply.lang, confirm=bool(decision.get("confirm")), all_cards=bool(decision.get("all"))
+        )
     for section in reply.menu_sections:
         try:
             await open_menu_section(message, state, role, section)
@@ -523,27 +510,45 @@ async def handle_quick_command(
         logger.info("[AI] quick script switch user=%s -> %s", user_id, kind)
         await _send_lang_menu(message, role, kind)
         return True
+    if await get_latest_pending_ai_draft(user_id) is None and ai._norm(text).strip(" .!?") in _SOFT_YES_NO:
+        # A plain "Ha" / "Yo'q" may answer the assistant's question.
+        return False
+    await apply_draft_decision(
+        message,
+        lang,
+        confirm=kind in {"confirm", "confirm_all"},
+        all_cards=kind in {"confirm_all", "cancel_all"},
+        full_name=full_name,
+    )
+    return True
+
+
+async def apply_draft_decision(
+    message: Message, lang: str, confirm: bool, all_cards: bool, full_name: Optional[str] = None
+) -> None:
+    """
+    Shared by typed quick commands and the voice decide_pending_drafts tool:
+    confirms / cancels the newest open draft (or its whole batch) with the same
+    atomic claim as the ✅ / ❌ card buttons.
+    """
+    user_id = message.from_user.id
+    full_name = full_name or message.from_user.full_name or str(user_id)
     latest = await get_latest_pending_ai_draft(user_id)
     if latest is None:
-        if ai._norm(text).strip(" .!?") in _SOFT_YES_NO:
-            # A plain "Ha" / "Yo'q" may answer the assistant's question.
-            return False
         await message.answer(ai.tr("no_pending_draft", lang))
-        return True
-    if kind in {"confirm_all", "cancel_all"} and latest.get("batch_id"):
+        return
+    if all_cards and latest.get("batch_id"):
         ok, failed, total = await run_batch(
-            message.bot, user_id, full_name, str(latest["batch_id"]), lang, confirm=kind == "confirm_all"
+            message.bot, user_id, full_name, str(latest["batch_id"]), lang, confirm=confirm
         )
-        if kind == "confirm_all":
+        if confirm:
             await message.answer(ai.tr("batch_result", lang, ok=ok, failed=failed))
         else:
             await message.answer(ai.tr("batch_cancelled", lang, n=total))
-        return True
-    confirm = kind in {"confirm", "confirm_all"}
+        return
     logger.info("[AI] voice %s of draft %s by user=%s", "confirm" if confirm else "cancel", latest["draft_id"], user_id)
-    ok, text_out = await decide_draft(message.bot, user_id, full_name, latest, lang, confirm)
+    _ok, text_out = await decide_draft(message.bot, user_id, full_name, latest, lang, confirm)
     await message.answer(text_out, disable_web_page_preview=True)
-    return True
 
 
 def _outcome_failed(outcome: str) -> bool:

@@ -1,7 +1,7 @@
 """
 Voice AI agent upgrades: button-to-voice parity across Admin, Ustoz, Talaba
-and Ota-ona (Guest stays non-AI), ultra-short commands, FSM escape, two-step
-transcription with echo + memory, saved-script anchoring (zero Russian), slot
+and Ota-ona (Guest stays non-AI), ultra-short commands, FSM escape, direct audio
+to Gemini (no transcription echo) + structured memory, saved-script anchoring (zero Russian), slot
 defaults, batch / voice confirmation, limits and every new parity tool.
 
 Nothing here talks to Telegram, Google Sheets or Gemini.
@@ -172,13 +172,9 @@ def _other_abbr():
 # ----------------------------------------------------------------------
 
 
-def test_voice_mid_fsm_clears_state_echoes_and_executes(monkeypatch):
+def test_voice_mid_fsm_clears_state_and_sends_audio_directly(monkeypatch):
     _setup(monkeypatch, "teacher")
     calls = {}
-
-    async def fake_transcribe(audio, mime, lang):
-        calls["transcribe"] = (audio, mime, lang)
-        return "Kids 2 hamma keldi"
 
     async def fake_ask(**kw):
         calls["ask"] = kw
@@ -191,7 +187,6 @@ def test_voice_mid_fsm_clears_state_echoes_and_executes(monkeypatch):
             "latn",
         )
 
-    monkeypatch.setattr(ai, "transcribe", fake_transcribe)
     monkeypatch.setattr(ai, "ask", fake_ask)
     bot = FakeBot()
     state = FakeState("ProfileEditStates:entering_full_name")
@@ -199,11 +194,12 @@ def test_voice_mid_fsm_clears_state_echoes_and_executes(monkeypatch):
     run(ai_handlers.ai_media_message(msg, state))
 
     assert state.cleared is True and state.state is None
-    assert calls["transcribe"][1] == "audio/ogg"
-    assert calls["ask"]["text"] == "Kids 2 hamma keldi"
-    assert calls["ask"]["audio"] is None
+    # The audio itself goes to Gemini: no local transcript, no echo message.
+    assert calls["ask"]["audio"] == b"OggS-fake-voice"
+    assert calls["ask"]["audio_mime"] == "audio/ogg"
+    assert calls["ask"]["text"] == ""
     texts = [t for (_k, _i, t) in bot.log]
-    assert "🎙 Eshitdim: «Kids 2 hamma keldi»" in texts
+    assert not any("Eshitdim" in t or "Эшитдим" in t for t in texts)
     assert any("Yo‘qlama" in t and "(qoralama)" in t for t in bot.texts())
 
 
@@ -267,22 +263,22 @@ def test_media_over_35_seconds_gets_clean_retry_prompt(monkeypatch):
     assert "35 soniyadan oshmasin" in bot.texts()[-1]
 
 
-def test_transcription_timeout_gets_clean_retry_prompt(monkeypatch):
+def test_media_turn_timeout_gets_clean_retry_prompt(monkeypatch):
     _setup(monkeypatch, "teacher")
     monkeypatch.setattr(ai, "MEDIA_TURN_TIMEOUT_SECONDS", 0.05)
 
-    async def slow_transcribe(*_a):
+    async def slow_ask(**_kw):
         await asyncio.sleep(1)
-        return "x"
+        return ai.AiReply("x")
 
-    monkeypatch.setattr(ai, "transcribe", slow_transcribe)
+    monkeypatch.setattr(ai, "ask", slow_ask)
     bot = FakeBot()
     run(ai_handlers.ai_media_message(FakeMessage(bot, 503, voice=_voice()), FakeState()))
     assert any("qisqaroq" in t for (_k, _i, t) in bot.log)
 
 
 # ----------------------------------------------------------------------
-# 2. Echo, history storage, Latin / Cyrillic anchoring, zero Russian
+# 2. No echo, history storage, Latin / Cyrillic anchoring, zero Russian
 # ----------------------------------------------------------------------
 
 
@@ -349,26 +345,26 @@ def test_prompt_rules_numbered_1_to_12_with_signatures():
     assert "Мишкат НТМ Маъмурияти" in cyr_prompt and "ў қ ғ ҳ" in cyr_prompt
 
 
-def test_echo_is_in_saved_script(monkeypatch):
+def test_voice_reply_in_saved_script_without_echo(monkeypatch):
     _setup(monkeypatch, "parent")
 
     async def fake_lang(_uid):
         return "cyrl"
 
     monkeypatch.setattr(ai_handlers, "get_user_lang", fake_lang)
-
-    async def fake_transcribe(audio, mime, lang):
-        assert lang == "cyrl"
-        return enforce_script("To'lovlarim", lang)
+    seen = {}
 
     async def fake_ask(**kw):
+        seen.update(kw)
         return ai.AiReply("Мана тўловларингиз.", lang="cyrl")
 
-    monkeypatch.setattr(ai, "transcribe", fake_transcribe)
     monkeypatch.setattr(ai, "ask", fake_ask)
     bot = FakeBot()
     run(ai_handlers.ai_media_message(FakeMessage(bot, 604, voice=_voice()), FakeState()))
-    assert "🎙 Эшитдим: «Тўловларим»" in [t for (_k, _i, t) in bot.log]
+    assert seen["lang_hint"] == "cyrl"
+    log = [t for (_k, _i, t) in bot.log]
+    assert "Мана тўловларингиз." in log
+    assert not any("Эшитдим" in t or "Eshitdim" in t for t in log)
 
 
 # ----------------------------------------------------------------------
@@ -502,15 +498,13 @@ def test_voice_tasdiq_confirms_latest_pending_draft(monkeypatch):
         executed.append(draft["draft_id"])
         return "✅ Yo‘qlama saqlandi"
 
-    async def no_ask(**_kw):
-        raise AssertionError("Gemini must not be called for 'Tasdiq'")
-
-    async def fake_transcribe(*_a):
-        return "Tasdiq"
+    async def fake_ask(**kw):
+        # Gemini heard "Tasdiq" and called decide_pending_drafts(decision='confirm').
+        assert kw["audio"] == b"OggS-fake-voice"
+        return ai.AiReply("", lang="latn", pending_decision={"confirm": True, "all": False})
 
     monkeypatch.setattr(ai, "execute_draft", fake_execute)
-    monkeypatch.setattr(ai, "ask", no_ask)
-    monkeypatch.setattr(ai, "transcribe", fake_transcribe)
+    monkeypatch.setattr(ai, "ask", fake_ask)
     ctx = _make_drafts(803, n=1)
     bot = FakeBot()
     run(ai_handlers.ai_media_message(FakeMessage(bot, 803, voice=_voice()), FakeState()))

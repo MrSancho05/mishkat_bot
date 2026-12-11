@@ -103,6 +103,7 @@ def test_role_gate_students_get_read_only_tools(monkeypatch):
         "prepare_edit_own_profile",
         "get_courses_info",
         "prepare_role_toggle",
+        "decide_pending_drafts",
     }
 
 

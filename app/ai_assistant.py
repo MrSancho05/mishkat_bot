@@ -4,9 +4,10 @@ Mishkat AI assistant (Google Gemini via the google-genai SDK).
 * Serves the ``admin``, ``teacher``, ``student`` and ``parent`` roles (current
   active role) with full button-to-voice parity. Guests never reach Gemini,
   so no API quota is spent on them.
-* Voice / audio / video notes are transcribed first (``transcribe``), the
-  transcript is echoed back ("🎙 Eshitdim: «...»") and stored in the short
-  memory, then the transcript runs through the normal tool loop.
+* Voice / audio / video notes go DIRECTLY to Gemini as audio parts (no
+  intermediate "Eshitdim" echo in the chat). The conversation memory stores a
+  structured summary of each voice turn (intent, group, student, draft ids)
+  so short follow-ups ("Vali ham", "Ha", "Tasdiq") resolve.
 * Replies are forced into the user's SAVED script (Lotin / Кирилл) with
   app.services.uz_script — never Russian.
 * Strictly limited to Mishkat NTM operations; anything
@@ -121,10 +122,8 @@ OFF_TOPIC_REPLY = {
 TEXTS: dict[str, dict[str, str]] = {
     "latn": {
         "busy_wait": "⏳ Iltimos, 1 soniya kutib qayta yozing.",
-        "heard": "🎙 Eshitdim: «{text}»",
         "media_too_long": "⚠️ Ovozli xabar {limit} soniyadan oshmasin. Qisqaroq qilib qayta yuboring (masalan: «Kids 2 hamma keldi»).",
         "media_timeout": "⏳ Javob o‘z vaqtida tayyor bo‘lmadi. Iltimos, buyruqni qisqaroq qilib qayta yuboring.",
-        "transcribe_failed": "⚠️ Ovozni tushunib bo‘lmadi. Iltimos, aniqroq qilib qayta yuboring.",
         "btn_confirm_all": "✅ Hammasini tasdiqlash ({n} ta)",
         "btn_cancel_all": "❌ Hammasini bekor qilish",
         "batch_prompt": "🧾 <b>{n} ta qoralama</b> tayyor. Hammasini bir tugma bilan tasdiqlashingiz yoki har birini alohida ko‘rib chiqishingiz mumkin.",
@@ -205,10 +204,8 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "cyrl": {
         "busy_wait": "⏳ Илтимос, 1 сония кутиб қайта ёзинг.",
-        "heard": "🎙 Эшитдим: «{text}»",
         "media_too_long": "⚠️ Овозли хабар {limit} сониядан ошмасин. Қисқароқ қилиб қайта юборинг (масалан: «Кидс 2 ҳамма келди»).",
         "media_timeout": "⏳ Жавоб ўз вақтида тайёр бўлмади. Илтимос, буйруқни қисқароқ қилиб қайта юборинг.",
-        "transcribe_failed": "⚠️ Овозни тушуниб бўлмади. Илтимос, аниқроқ қилиб қайта юборинг.",
         "btn_confirm_all": "✅ Ҳаммасини тасдиқлаш ({n} та)",
         "btn_cancel_all": "❌ Ҳаммасини бекор қилиш",
         "batch_prompt": "🧾 <b>{n} та қоралама</b> тайёр. Ҳаммасини бир тугма билан тасдиқлашингиз ёки ҳар бирини алоҳида кўриб чиқишингиз мумкин.",
@@ -498,6 +495,57 @@ def last_group(user_id: int) -> str:
     return entry[1]
 
 
+_TURN_SLOT_KEYS: tuple[tuple[str, str], ...] = (
+    ("group", "guruh"),
+    ("group_name", "guruh"),
+    ("student", "talaba"),
+    ("student_name", "talaba"),
+    ("name", "shaxs"),
+    ("person", "shaxs"),
+    ("query", "so‘rov"),
+    ("date", "sana"),
+    ("section", "bo‘lim"),
+    ("script", "yozuv"),
+    ("decision", "qaror"),
+)
+
+
+def summarize_turn(
+    tool_calls: list[tuple[str, dict[str, Any]]], drafts: list[dict[str, Any]], voice: bool = True
+) -> str:
+    """
+    Structured memory line of one turn (stored instead of a bare
+    '[ovozli xabar]' placeholder), e.g.
+    '[ovozli buyruq] niyat: prepare_attendance; guruh: Kids 2; talaba: Ali; qoralama: 3f2a1b'.
+    """
+    intents: list[str] = []
+    slots: dict[str, list[str]] = {}
+
+    def _add(label: str, value: Any) -> None:
+        text = " ".join(str(value or "").split())[:60]
+        if text and text not in slots.setdefault(label, []):
+            slots[label].append(text)
+
+    for name, args in tool_calls:
+        if name and name not in intents:
+            intents.append(name)
+        for key, label in _TURN_SLOT_KEYS:
+            _add(label, (args or {}).get(key))
+    for d in drafts:
+        payload = d.get("payload") or {}
+        _add("guruh", payload.get("group"))
+        _add("talaba", payload.get("student_name"))
+    parts = ["niyat: " + (", ".join(intents[:6]) if intents else "suhbat")]
+    for label in ("guruh", "talaba", "shaxs", "so‘rov", "sana", "bo‘lim", "yozuv", "qaror"):
+        if slots.get(label):
+            parts.append(f"{label}: " + ", ".join(slots[label][:5]))
+    draft_ids = [str(d.get("draft_id")) for d in drafts if d.get("draft_id")]
+    if draft_ids:
+        parts.append("qoralama: " + ", ".join(draft_ids[:6]))
+    head = "[ovozli buyruq]" if voice else "[buyruq]"
+    return f"{head} " + "; ".join(parts)
+
+
 def summarize_drafts(drafts: list[dict[str, Any]]) -> str:
     """Compact memory line of the drafts of one turn: '[qoralama: attendance Kids 2 (Vali ❌)]'."""
     parts: list[str] = []
@@ -540,6 +588,12 @@ class ToolContext:
         # Button sections ("📅 Dars jadvali", "💳 To‘lovlarim"...) the handler
         # opens with the SAME code as the reply-keyboard buttons.
         self.menu_sections: list[str] = []
+        # Voice/text "Ha / Tasdiq / Bekor / Hammasini tasdiqla" for an open
+        # draft card: {"confirm": bool, "all": bool}; the handler runs it with
+        # the same atomic claim as the card buttons.
+        self.pending_decision: Optional[dict[str, bool]] = None
+        # Every tool dispatched this turn (name + key args) -> structured memory.
+        self.turn_log: list[tuple[str, dict[str, Any]]] = []
         self._groups: Optional[list[dict[str, Any]]] = None
         self._students: Optional[list[dict[str, Any]]] = None
 
@@ -2681,6 +2735,37 @@ async def tool_switch_language(ctx: ToolContext, script: str = "") -> dict[str, 
     return {"language_switched": lang}
 
 
+async def tool_decide_pending_drafts(
+    ctx: ToolContext, decision: str = "", scope: str = "latest"
+) -> dict[str, Any]:
+    """
+    Voice "Ha / Tasdiq / Bekor / Hammasini tasdiqla" for an OPEN draft card.
+    Nothing runs here: the handler executes the decision after the reply with
+    the same atomic claim as the ✅ / ❌ card buttons (no double execution).
+    """
+    value = _norm(decision)
+    if value in {"confirm", "tasdiq", "tasdiqla", "ha", "тасдиқ", "ҳа"}:
+        confirm = True
+    elif value in {"cancel", "bekor", "bekor qil", "yo'q", "бекор", "йўқ"}:
+        confirm = False
+    else:
+        return {"error": "decision_must_be_confirm_or_cancel"}
+    if ctx.drafts:
+        # A card created in THIS turn is never auto-confirmed: the user decides.
+        return {"error": "user_must_confirm_new_card", "note": "Ask the user to press ✅ Tasdiqlash or say 'Tasdiq'."}
+    latest = await database.get_latest_pending_ai_draft(ctx.user_id)
+    if latest is None:
+        return {"error": "no_pending_draft", "note": "Tell the user in ONE short line that there is no open card."}
+    all_cards = _norm(scope) in {"all", "hammasi", "hammasini", "хаммаси", "ҳаммаси"}
+    ctx.pending_decision = {"confirm": confirm, "all": all_cards}
+    return {
+        "queued": "confirm" if confirm else "cancel",
+        "scope": "all" if all_cards else "latest",
+        "latest_action": str(latest.get("action") or ""),
+        "note": "The bot applies it and shows the result card itself. Reply with nothing or ONE short line.",
+    }
+
+
 # role -> sections the user can open by voice/text (same handlers as buttons)
 MENU_SECTIONS: dict[str, tuple[str, ...]] = {
     "student": ("my_group", "schedule", "payments", "profile", "switch_role"),
@@ -3154,6 +3239,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _schema({"section": {"type": "string", "enum": ["my_group", "schedule", "payments", "profile", "switch_role", "my_lessons", "my_groups"]}}, ["section"]),
         tool_open_menu_section,
     ),
+    "decide_pending_drafts": (_ALL, "Confirm or cancel the user's OPEN draft card(s) by voice: 'Ha' / 'Tasdiq' / 'Tasdiqla' -> decision='confirm'; 'Bekor' / 'Yo‘q, bekor' -> 'cancel'; 'Hammasini tasdiqla' / 'Hammasini bekor qil' -> scope='all'. Only when a draft card is waiting.", _schema({"decision": {"type": "string", "enum": ["confirm", "cancel"]}, "scope": {"type": "string", "enum": ["latest", "all"]}}, ["decision"]), tool_decide_pending_drafts),
     "switch_language": (_ALL, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
     "call_person": (_BOTH, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
     "get_student_info": (_BOTH, "User wants GENERAL / FULL info about a student: sends an info card (group, status, debt, clickable +998 numbers, Telegram links of student, father, mother).", _schema({"student": _S}, ["student"]), tool_get_student_info),
@@ -3377,7 +3463,10 @@ def _system_prompt(ctx: ToolContext) -> str:
         "prepare_year_rollover; 'Ustoz rejimi' / 'Admin rejimi' = prepare_role_toggle; "
         "'Kurslar' / 'narx' / 'manzil' = get_courses_info; 'Telefonim ...' / 'Ismim ...' = "
         "prepare_edit_own_profile; 'telefon qil' = call_person; 'ma'lumot ber' = "
-        "get_student_info; 'Kirill' / 'Lotin' = switch_language.\n"
+        "get_student_info; 'Kirill' / 'Lotin' = switch_language; 'Ha' / 'Tasdiq' / 'Bekor' / "
+        "'Hammasini tasdiqla' while a draft card is open = decide_pending_drafts (scope='all' "
+        "for 'Hammasini'). VOICE: you hear the audio itself; never repeat or transcribe it back "
+        "('Eshitdim ...' is forbidden) — just act.\n"
         "11. Compound commands: call several tools in one turn, one per action, in the order "
         "spoken (e.g. attendance, then topic, then homework — topic -> send_lesson_topic and "
         "homework -> send_homework are separate tools). Each prepare_* makes its own card; the "
@@ -3490,50 +3579,6 @@ def parse_quick_command(text: str) -> Optional[str]:
     return None
 
 
-async def transcribe(audio: bytes, mime_type: str, lang: str) -> str:
-    """
-    Step 1 of a voice turn: verbatim Uzbek transcript in the user's SAVED
-    script (primary -> fallback model, no tools). '' when nothing was heard.
-    """
-    from google.genai import errors, types
-
-    script = (
-        "Uzbek Cyrillic script (ўзбек кирилл: ў қ ғ ҳ)" if lang == "cyrl" else "Uzbek Latin script (o‘ g‘ sh ch)"
-    )
-    instruction = (
-        "Transcribe this voice message of a Mishkat NTM education-center user VERBATIM. "
-        f"Write it in {script}. Keep names of people and groups exactly as heard "
-        "(e.g. 'Kids 2', 'IELTS 1'), digits as digits. Never translate and never use "
-        "Russian. Output ONLY the transcript text, nothing else. If nothing is audible, "
-        "output an empty string."
-    )
-    contents = [
-        types.Content(
-            role="user",
-            parts=[
-                types.Part.from_text(text=instruction),
-                types.Part.from_bytes(data=audio, mime_type=mime_type or "audio/ogg"),
-            ],
-        )
-    ]
-    config = types.GenerateContentConfig(temperature=0.0, max_output_tokens=400)
-    client = _get_client()
-
-    async def _call(model: str) -> Any:
-        return await client.aio.models.generate_content(model=model, contents=contents, config=config)
-
-    async with _get_semaphore():
-        try:
-            resp = await _call(GEMINI_PRIMARY_MODEL)
-        except errors.APIError as exc:
-            code = int(getattr(exc, "code", 0) or 0)
-            if code not in FALLBACK_STATUS_CODES or GEMINI_FALLBACK_MODEL == GEMINI_PRIMARY_MODEL:
-                raise
-            resp = await _call(GEMINI_FALLBACK_MODEL)
-    text = _response_text(resp).strip().strip('"').strip("«»").strip()
-    return enforce_script(" ".join(text.split()), lang)[:1500]
-
-
 async def _generate(contents: list[Any], ctx: ToolContext) -> Any:
     """
     One generate_content call with primary -> fallback routing. Used for the
@@ -3609,7 +3654,9 @@ class AiReply:
         info_cards: Optional[list[str]] = None,
         menu_lang: Optional[str] = None,
         menu_sections: Optional[list[str]] = None,
+        pending_decision: Optional[dict[str, bool]] = None,
     ) -> None:
+        self.pending_decision = pending_decision
         self.menu_lang = menu_lang
         self.menu_sections = menu_sections or []
         self.text = text
@@ -3704,7 +3751,9 @@ async def ask(
             await _show("think_2" if _round == 0 else "think_3")
             response_parts = []
             for call in calls:
-                result = await dispatch_tool(ctx, str(call.name or ""), dict(call.args or {}))
+                call_args = dict(call.args or {})
+                ctx.turn_log.append((str(call.name or ""), call_args))
+                result = await dispatch_tool(ctx, str(call.name or ""), call_args)
                 result = compact_tool_result(result)
                 response_parts.append(
                     types.Part.from_function_response(name=str(call.name or ""), response={"result": result})
@@ -3722,14 +3771,24 @@ async def ask(
         logger.exception("Gemini call failed for user %s", user_id)
         return AiReply(tr("api_error", lang), ctx.drafts, lang)
 
-    if not final_text and not ctx.drafts and not ctx.menu_sections and not ctx.info_cards:
+    if (
+        not final_text
+        and not ctx.drafts
+        and not ctx.menu_sections
+        and not ctx.info_cards
+        and not ctx.pending_decision
+        and not ctx.menu_lang
+    ):
         final_text = tr("empty_answer", lang)
     # Zero Russian, one script: the saved script wins (deterministic).
     final_text = enforce_script(final_text, ctx.lang)
     draft_note = summarize_drafts(ctx.drafts)
+    # Text turns keep the real words; voice turns store a structured summary
+    # (intent, group, student, draft ids) instead of a bare placeholder.
+    user_memory = text if text else summarize_turn(ctx.turn_log, ctx.drafts, voice=True)
     _remember(
         user_id,
-        text or "[ovozli xabar]",
+        user_memory,
         " ".join(x for x in (final_text, draft_note) if x) or "[javob kartada]",
     )
     return AiReply(
@@ -3740,6 +3799,7 @@ async def ask(
         ctx.info_cards,
         ctx.menu_lang,
         ctx.menu_sections,
+        ctx.pending_decision,
     )
 
 

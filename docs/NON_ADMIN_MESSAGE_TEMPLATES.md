@@ -6,7 +6,7 @@ Manbalar: `app/locales.py` (TEXTS), `app/handlers/*.py` (LOCAL_TEXTS va boshqala
 
 👁 **Kuzatuvchi**: «Ustoz», «Talaba», «Ota-ona» bo‘limlaridagi har bir shaxsiy xabar faol kuzatuvchilarga `👁 Kuzatuvchi nusxasi | {Rol}: {Ism} ({chat_id})` sarlavhasi bilan bir martadan nusxalanadi (Admin xabarlari, guruh chatlari va Guest xabarlari bundan mustasno).
 
-Jami shablonlar: **362**.
+Jami shablonlar: **360**.
 
 ## Mundarija
 
@@ -63,27 +63,25 @@ Jami shablonlar: **362**.
 | 1 | `think_1` (app/ai_assistant.py) | Savol/ovozli buyruq qabul qilinganda (pufakcha) | 🧠 Tahlil qilyapman... | 🧠 Таҳлил қиляпман... |
 | 2 | `think_2` (app/ai_assistant.py) | AI ma'lumot tekshirayotganda | 🔍 Ma'lumotlarni tekshiryapman... | 🔍 Маълумотларни текширяпман... |
 | 3 | `think_3` (app/ai_assistant.py) | AI javob tayyorlayotganda | ⚙️ Tayyorlayapman... | ⚙️ Тайёрлаяпман... |
-| 4 | `heard` (app/ai_assistant.py) | Ovozli xabar matnga aylantirilgach (echo) | 🎙 Eshitdim: «{text}» | 🎙 Эшитдим: «{text}» |
-| 5 | `transcribe_failed` (app/ai_assistant.py) | Ovoz tushunilmasa | ⚠️ Ovozni tushunib bo‘lmadi. Iltimos, aniqroq qilib qayta yuboring. | ⚠️ Овозни тушуниб бўлмади. Илтимос, аниқроқ қилиб қайта юборинг. |
-| 6 | `voice_too_big` (app/ai_assistant.py) | Ovozli fayl juda katta | ⚠️ Ovozli xabar juda katta (15 MB dan oshmasin). | ⚠️ Овозли хабар жуда катта (15 MB дан ошмасин). |
-| 7 | `media_too_long` (app/ai_assistant.py) | Audio/video juda uzun | ⚠️ Ovozli xabar {limit} soniyadan oshmasin. Qisqaroq qilib qayta yuboring (masalan: «Kids 2 hamma keldi»). | ⚠️ Овозли хабар {limit} сониядан ошмасин. Қисқароқ қилиб қайта юборинг (масалан: «Кидс 2 ҳамма келди»). |
-| 8 | `media_timeout` (app/ai_assistant.py) | Audio yuklab olish vaqti tugasa | ⏳ Javob o‘z vaqtida tayyor bo‘lmadi. Iltimos, buyruqni qisqaroq qilib qayta yuboring. | ⏳ Жавоб ўз вақтида тайёр бўлмади. Илтимос, буйруқни қисқароқ қилиб қайта юборинг. |
-| 9 | `api_busy` (app/ai_assistant.py) | AI xizmati band (limit) | ⏳ AI yordamchi hozir band. Birozdan so‘ng qayta urinib ko‘ring. | ⏳ AI ёрдамчи ҳозир банд. Бироздан сўнг қайта уриниб кўринг. |
-| 10 | `api_error` (app/ai_assistant.py) | AI xizmatida xato | ⚠️ AI yordamchi vaqtincha ishlamayapti. Bot menyusidan foydalaning. | ⚠️ AI ёрдамчи вақтинча ишламаяпти. Бот менюсидан фойдаланинг. |
-| 11 | `empty_answer` (app/ai_assistant.py) | AI bo‘sh javob qaytarsa | ℹ️ Savolni aniqroq yozib ko‘ring (masalan: guruh yoki talaba nomi bilan). | ℹ️ Саволни аниқроқ ёзиб кўринг (масалан: гуруҳ ёки талаба номи билан). |
-| 12 | `lang_switched` (app/ai_assistant.py) | «Kirillga o‘t» / «Lotinga o‘t» buyrug‘i | ✅ Til o‘zgartirildi: Lotin yozuvi. | ✅ Тил ўзгартирилди: Кирилл ёзуви. |
-| 13 | `no_pending_draft` (app/ai_assistant.py) | «Ha/Tasdiqlayman» deyilganda kutilayotgan amal yo‘q bo‘lsa | ℹ️ Tasdiqlanadigan qoralama yo‘q. | ℹ️ Тасдиқланадиган қоралама йўқ. |
-| 14 | `batch_prompt` (app/ai_assistant.py) | Bir nechta qoralama (draft) yaratilganda | 🧾 <b>{n} ta qoralama</b> tayyor. Hammasini bir tugma bilan tasdiqlashingiz yoki har birini alohida ko‘rib chiqishingiz mumkin. | 🧾 <b>{n} та қоралама</b> тайёр. Ҳаммасини бир тугма билан тасдиқлашингиз ёки ҳар бирини алоҳида кўриб чиқишингиз мумкин. |
-| 15 | `batch_result` (app/ai_assistant.py) | «Hammasini tasdiqlash» natijasi | ✅ Bajarildi: <b>{ok}</b> ta \| ⚠️ Xato: <b>{failed}</b> ta | ✅ Бажарилди: <b>{ok}</b> та \| ⚠️ Хато: <b>{failed}</b> та |
-| 16 | `batch_cancelled` (app/ai_assistant.py) | «Hammasini bekor qilish» | ❌ {n} ta qoralama bekor qilindi. Hech narsa o‘zgartirilmadi. | ❌ {n} та қоралама бекор қилинди. Ҳеч нарса ўзгартирилмади. |
-| 17 | `batch_empty` (app/ai_assistant.py) | Partiyada amal qolmagan bo‘lsa | ℹ️ Tasdiqlanmagan qoralama qolmadi. | ℹ️ Тасдиқланмаган қоралама қолмади. |
-| 18 | `draft_expired` (app/ai_assistant.py) | Qoralama muddati o‘tgan | ⌛️ Bu qoralama eskirgan (10 daqiqa). So‘rovni qayta yuboring. | ⌛️ Бу қоралама эскирган (10 дақиқа). Сўровни қайта юборинг. |
-| 19 | `draft_done` (app/ai_assistant.py) | Qoralama allaqachon bajarilgan | ℹ️ Bu qoralama allaqachon ko‘rib chiqilgan. | ℹ️ Бу қоралама аллақачон кўриб чиқилган. |
-| 20 | `draft_forbidden` (app/ai_assistant.py) | Boshqa foydalanuvchining qoralamasi | ⛔️ Bu qoralama sizga tegishli emas. | ⛔️ Бу қоралама сизга тегишли эмас. |
-| 21 | `draft_not_found` (app/ai_assistant.py) | Qoralama topilmadi | ℹ️ Qoralama topilmadi. | ℹ️ Қоралама топилмади. |
-| 22 | `draft_cancelled` (app/ai_assistant.py) | Qoralama bekor qilinganda | ❌ Bekor qilindi. Hech narsa o‘zgartirilmadi. | ❌ Бекор қилинди. Ҳеч нарса ўзгартирилмади. |
-| 23 | `no_permission` (app/ai_assistant.py) | Rolga ruxsat etilmagan amal | ⛔️ Bu amal uchun ruxsatingiz yo‘q. | ⛔️ Бу амал учун рухсатингиз йўқ. |
-| 24 | `exec_failed` (app/ai_assistant.py) | Tasdiqlangan amal bajarilmasa | ⚠️ Amalni bajarib bo‘lmadi: {reason} | ⚠️ Амални бажариб бўлмади: {reason} |
+| 4 | `voice_too_big` (app/ai_assistant.py) | Ovozli fayl juda katta | ⚠️ Ovozli xabar juda katta (15 MB dan oshmasin). | ⚠️ Овозли хабар жуда катта (15 MB дан ошмасин). |
+| 5 | `media_too_long` (app/ai_assistant.py) | Audio/video juda uzun | ⚠️ Ovozli xabar {limit} soniyadan oshmasin. Qisqaroq qilib qayta yuboring (masalan: «Kids 2 hamma keldi»). | ⚠️ Овозли хабар {limit} сониядан ошмасин. Қисқароқ қилиб қайта юборинг (масалан: «Кидс 2 ҳамма келди»). |
+| 6 | `media_timeout` (app/ai_assistant.py) | Ovozli buyruq 35 soniyada bajarilmasa | ⏳ Javob o‘z vaqtida tayyor bo‘lmadi. Iltimos, buyruqni qisqaroq qilib qayta yuboring. | ⏳ Жавоб ўз вақтида тайёр бўлмади. Илтимос, буйруқни қисқароқ қилиб қайта юборинг. |
+| 7 | `api_busy` (app/ai_assistant.py) | AI xizmati band (limit) | ⏳ AI yordamchi hozir band. Birozdan so‘ng qayta urinib ko‘ring. | ⏳ AI ёрдамчи ҳозир банд. Бироздан сўнг қайта уриниб кўринг. |
+| 8 | `api_error` (app/ai_assistant.py) | AI xizmatida xato | ⚠️ AI yordamchi vaqtincha ishlamayapti. Bot menyusidan foydalaning. | ⚠️ AI ёрдамчи вақтинча ишламаяпти. Бот менюсидан фойдаланинг. |
+| 9 | `empty_answer` (app/ai_assistant.py) | AI bo‘sh javob qaytarsa | ℹ️ Savolni aniqroq yozib ko‘ring (masalan: guruh yoki talaba nomi bilan). | ℹ️ Саволни аниқроқ ёзиб кўринг (масалан: гуруҳ ёки талаба номи билан). |
+| 10 | `lang_switched` (app/ai_assistant.py) | «Kirillga o‘t» / «Lotinga o‘t» buyrug‘i | ✅ Til o‘zgartirildi: Lotin yozuvi. | ✅ Тил ўзгартирилди: Кирилл ёзуви. |
+| 11 | `no_pending_draft` (app/ai_assistant.py) | «Ha/Tasdiqlayman» deyilganda kutilayotgan amal yo‘q bo‘lsa | ℹ️ Tasdiqlanadigan qoralama yo‘q. | ℹ️ Тасдиқланадиган қоралама йўқ. |
+| 12 | `batch_prompt` (app/ai_assistant.py) | Bir nechta qoralama (draft) yaratilganda | 🧾 <b>{n} ta qoralama</b> tayyor. Hammasini bir tugma bilan tasdiqlashingiz yoki har birini alohida ko‘rib chiqishingiz mumkin. | 🧾 <b>{n} та қоралама</b> тайёр. Ҳаммасини бир тугма билан тасдиқлашингиз ёки ҳар бирини алоҳида кўриб чиқишингиз мумкин. |
+| 13 | `batch_result` (app/ai_assistant.py) | «Hammasini tasdiqlash» natijasi | ✅ Bajarildi: <b>{ok}</b> ta \| ⚠️ Xato: <b>{failed}</b> ta | ✅ Бажарилди: <b>{ok}</b> та \| ⚠️ Хато: <b>{failed}</b> та |
+| 14 | `batch_cancelled` (app/ai_assistant.py) | «Hammasini bekor qilish» | ❌ {n} ta qoralama bekor qilindi. Hech narsa o‘zgartirilmadi. | ❌ {n} та қоралама бекор қилинди. Ҳеч нарса ўзгартирилмади. |
+| 15 | `batch_empty` (app/ai_assistant.py) | Partiyada amal qolmagan bo‘lsa | ℹ️ Tasdiqlanmagan qoralama qolmadi. | ℹ️ Тасдиқланмаган қоралама қолмади. |
+| 16 | `draft_expired` (app/ai_assistant.py) | Qoralama muddati o‘tgan | ⌛️ Bu qoralama eskirgan (10 daqiqa). So‘rovni qayta yuboring. | ⌛️ Бу қоралама эскирган (10 дақиқа). Сўровни қайта юборинг. |
+| 17 | `draft_done` (app/ai_assistant.py) | Qoralama allaqachon bajarilgan | ℹ️ Bu qoralama allaqachon ko‘rib chiqilgan. | ℹ️ Бу қоралама аллақачон кўриб чиқилган. |
+| 18 | `draft_forbidden` (app/ai_assistant.py) | Boshqa foydalanuvchining qoralamasi | ⛔️ Bu qoralama sizga tegishli emas. | ⛔️ Бу қоралама сизга тегишли эмас. |
+| 19 | `draft_not_found` (app/ai_assistant.py) | Qoralama topilmadi | ℹ️ Qoralama topilmadi. | ℹ️ Қоралама топилмади. |
+| 20 | `draft_cancelled` (app/ai_assistant.py) | Qoralama bekor qilinganda | ❌ Bekor qilindi. Hech narsa o‘zgartirilmadi. | ❌ Бекор қилинди. Ҳеч нарса ўзгартирилмади. |
+| 21 | `no_permission` (app/ai_assistant.py) | Rolga ruxsat etilmagan amal | ⛔️ Bu amal uchun ruxsatingiz yo‘q. | ⛔️ Бу амал учун рухсатингиз йўқ. |
+| 22 | `exec_failed` (app/ai_assistant.py) | Tasdiqlangan amal bajarilmasa | ⚠️ Amalni bajarib bo‘lmadi: {reason} | ⚠️ Амални бажариб бўлмади: {reason} |
 
 ## Ustoz
 

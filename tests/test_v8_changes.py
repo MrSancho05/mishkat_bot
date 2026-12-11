@@ -66,6 +66,7 @@ def test_role_tool_matrix():
         "prepare_edit_own_profile",
         "get_courses_info",
         "prepare_role_toggle",
+        "decide_pending_drafts",
     }
     assert ai.AI_ROLES == {"admin", "teacher", "student", "parent"}
 
