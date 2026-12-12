@@ -303,6 +303,19 @@ def _is_explicit_attendance_mark(mark: Any) -> bool:
     return str(mark or "").strip().lstrip("'").strip().lower() in EXPLICIT_ATTENDANCE_MARKS
 
 
+def cycle_has_started(cycle: dict[str, Any]) -> bool:
+    """
+    True once at least one lesson of the cycle has an explicit attendance mark
+    (normally its 1st lesson). A freshly created next cycle is NOT started, so
+    it is never shown or reminded as debt before its 1-dars yo'qlama.
+    """
+    for row in cycle.get("student_rows") or []:
+        for mark in (row.get("marks") or {}).values():
+            if _is_explicit_attendance_mark(mark):
+                return True
+    return False
+
+
 def column_has_attendance(cycle: dict[str, Any], col_idx: int) -> bool:
     """True only when a STUDENT row has an explicit mark in exactly this column."""
     return any(
@@ -2524,6 +2537,9 @@ class SheetsManager:
         fio_key = _normalize_fio_key(student_fio)
         unpaid: list[dict[str, Any]] = []
         for cycle in cycles:
+            if not cycle_has_started(cycle):
+                # The new month is owed only from its 1st lesson's attendance.
+                continue
             s_row = None
             if sid_key:
                 s_row = next(
@@ -2560,6 +2576,43 @@ class SheetsManager:
                 }
             )
         return unpaid
+
+    def get_cycle_fee_snapshot(
+        self, group_name: str, cycle_title: str
+    ) -> dict[str, Any]:
+        """
+        ONE cycle block for the new-month fee: {"found", "marked_columns"
+        (lesson columns with at least one explicit mark), "rows": [{student_id,
+        full_name, payment_status, paid}]}.
+        """
+        with self._lock:
+            title = str(cycle_title or "").strip()
+            empty = {"found": False, "marked_columns": 0, "rows": []}
+            if not group_name or not title:
+                return empty
+            for cycle in self._load_all_group_cycles(group_name):
+                if str(cycle.get("title") or "").strip() != title:
+                    continue
+                marked = {
+                    col
+                    for r in cycle.get("student_rows", [])
+                    for col, mark in (r.get("marks") or {}).items()
+                    if _is_explicit_attendance_mark(mark)
+                }
+                return {
+                    "found": True,
+                    "marked_columns": len(marked),
+                    "rows": [
+                        {
+                            "student_id": str(r.get("student_id") or "").strip(),
+                            "full_name": str(r.get("full_name") or "").strip(),
+                            "payment_status": str(r.get("payment_status") or "").strip(),
+                            "paid": _is_paid_status(r.get("payment_status", "")),
+                        }
+                        for r in cycle.get("student_rows", [])
+                    ],
+                }
+            return empty
 
     def get_student_unpaid_cycles(
         self, group_name: str, student_id: str, student_fio: str = ""
@@ -4573,8 +4626,8 @@ class SheetsManager:
     ) -> dict[str, Any]:
         """
         Creates a new group in Guruhlar and, when schedule days are configured,
-        immediately initializes its first cycle sheet with upfront unpaid red
-        formatting and Qarzdor_Oylar += 1 for any active students.
+        immediately initializes its first cycle sheet with unpaid red formatting
+        (the month's fee itself is charged when the 1st lesson is marked).
         """
         with self._lock:
             group = self.add_group(
@@ -5825,10 +5878,12 @@ class SheetsManager:
         year: Optional[int] = None,
     ) -> dict[str, Any]:
         """
-        Creates a new cycle block in {Group}_{Year}, immediately enforcing upfront
-        payment status: every active student gets Qarzdor_Oylar incremented by 1
-        (if not already charged for that cycle) and their cycle row initialized
-        with 'To'lanmagan' in RED_BG (#F4CCCC) right from before Lesson 1.
+        Creates a new cycle block in {Group}_{Year}. Every active student's
+        cycle row starts as 'To'lanmagan' in RED_BG (#F4CCCC), but the new
+        month's fee is NOT charged here: Qarzdor_Oylar is incremented only when
+        the cycle's 1st lesson (1-dars) attendance is completed (manual or the
+        stage 3 auto-attendance) — see app.services.cycle_fee. The cycle is
+        recorded in SQLite as "fee pending" for exactly that trigger.
         """
         with self._lock:
             group = self.get_group(group_name)
@@ -5985,9 +6040,19 @@ class SheetsManager:
 
             self._execute_with_retry(ss.batch_update, {"requests": requests})
 
-            # Upfront charge for the new cycle (cumulative 1 -> 2 -> 3 ...).
-            # Students who were added BEFORE the group's very first cycle already
-            # carry their upfront "1" month from enrollment — don't double-charge.
+            # No upfront charge any more: the new month's fee is charged when
+            # the 1st lesson of this cycle is marked (cycle_fee service).
+            try:
+                from app.database import mark_cycle_fee_pending_sync
+
+                mark_cycle_fee_pending_sync(group_name, cycle_title)
+            except Exception:
+                _sheets_logger.exception(
+                    "Could not record pending cycle fee for %s / %s", group_name, cycle_title
+                )
+            # Students who were added BEFORE the group's very first cycle carry
+            # their "1" month from enrollment: it becomes this cycle's title, so
+            # the 1st-lesson charge (title-deduped) never bills them twice.
             is_first_cycle = not existing_cycles and int(cycle_number) == 1
             if is_first_cycle:
                 try:
@@ -6007,8 +6072,6 @@ class SheetsManager:
                     self.update_student(
                         student["Talaba_ID"], {"Qarzdor_Oylar": cycle_title}
                     )
-                    continue
-                self._increment_debt_field(student["Talaba_ID"], cycle_title)
 
             return {
                 "sheet_title": ws.title,

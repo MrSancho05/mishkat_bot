@@ -11,6 +11,8 @@ Scenario 1: "Chor 13:30, Shan 13:30" (lesson end 15:00, Asia/Tashkent):
 Scenario 2: Dars_Vaqti 13:30 -> 16:00 moves the stages to 19:00 / 19:30 / 20:00
             without losing a reminder (button / AI edit and direct Sheets edit).
 Scenario 3: a manual attendance after stage 1 cancels stages 2 and 3.
+Stage 3 sends only the neutral "{N} / {Total}-dars o'tildi" progress to the
+group chat, students and parents; a manual attendance keeps 🟢 / 🔴 notices.
 """
 
 import asyncio
@@ -224,15 +226,24 @@ def test_scenario1_three_stages_end_to_end(monkeypatch):
     # 2. Teacher told the window expired.
     teacher_msgs = bot.to(TEACHER_CID)
     assert len(teacher_msgs) == 3 and "30 daqiqalik muhlat tugadi" in teacher_msgs[2].text
-    # 3. Group chat: standard summary signed with the REAL teacher name.
+    # 3. Group chat: neutral cycle progress signed with the REAL teacher name.
     group_msgs = bot.to(GROUP_CHAT)
     assert len(group_msgs) == 1
-    assert "Dars yakunlandi" in group_msgs[0].text
-    assert "Guruh ustozi: Aziza Karimova" in group_msgs[0].text
+    assert "📘 <b>Dars yakunlandi</b> | <b>Esc Full 1</b>" in group_msgs[0].text
+    assert "📅 Sana: <b>09.12.2026</b>" in group_msgs[0].text
+    assert "📊 Sikl holati: 3 / 8-dars o'tildi" in group_msgs[0].text
+    assert "👨‍🏫 Guruh ustozi: Aziza Karimova" in group_msgs[0].text
     assert "Hurmat bilan" not in group_msgs[0].text
     assert "Mishkat tizimi" not in group_msgs[0].text
-    #    ... and the students / parents got their attendance notices.
-    assert bot.to(7001) and bot.to(7002) and bot.to(7101)
+    #    ... and students / parents got the SAME neutral progress (no Keldi /
+    #    Kelmadi claim: the timer cannot know who really came).
+    for cid in (7001, 7002, 7101):
+        msgs = bot.to(cid)
+        assert len(msgs) == 1, cid
+        assert "3 / 8-dars o'tildi" in msgs[0].text
+    for m in group_msgs + bot.to(7001) + bot.to(7002) + bot.to(7101):
+        for word in ("Keldi", "Kelmadi", "keldi", "kelmadi", "qatnashdi", "qatnashmadi"):
+            assert word not in m.text, m.text
     # 4. Admin: "Avtomatik yo‘qlama".
     admin_msgs = bot.to(ADMIN)
     assert len(admin_msgs) == 1
@@ -332,6 +343,13 @@ def test_scenario3_manual_attendance_cancels_remaining_stages(monkeypatch):
     ))
     assert res.get("ok", True)
     assert _column_marks(env.cycle, 4) == ["✅", "❌"]
+    # Manual attendance keeps the personal Keldi / Kelmadi notices.
+    assert any("🟢" in m.text and "qatnashdingiz" in m.text for m in bot.to(7001))
+    assert any("🔴" in m.text and "qatnashmadingiz" in m.text for m in bot.to(7002))
+    assert any("qatnashdi" in m.text for m in bot.to(7101))
+    assert not [m for m in bot.sent if "dars o'tildi" in m.text]
+    group_msgs = bot.to(GROUP_CHAT)
+    assert len(group_msgs) == 1 and "📋 <b>Dars yakunlandi</b>" in group_msgs[0].text
     flags = run(database.get_attendance_escalation("Esc Full 3", "2026-12-09", 0))
     assert flags["marked_manually"] == 1
     teacher_before = len(bot.to(TEACHER_CID))

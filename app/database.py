@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -4553,3 +4554,178 @@ async def get_observer_stats(observer_id: int) -> dict[str, int]:
         ) as cursor:
             row = await cursor.fetchone()
     return {"today": int(row[0] or 0), "total": int(row[1] or 0)} if row else {"today": 0, "total": 0}
+
+
+# ----------------------------------------------------------------------
+# New-month (cycle) fee: charged ONLY when the cycle's 1st lesson is marked
+# ----------------------------------------------------------------------
+#
+# cycle_fee_cycles  : one row per cycle block. pending = 1 when the cycle was
+#                     created WITHOUT the old upfront charge (the fee is due on
+#                     its 1st lesson); activated_at = when the 1st lesson's
+#                     attendance charged it (set exactly once).
+# cycle_fee_charges : one row per (cycle, student) actually charged — the
+#                     idempotency ledger (a re-saved / edited 1st lesson never
+#                     charges or notifies twice).
+
+_CYCLE_FEE_TABLES_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS cycle_fee_cycles (
+        group_key TEXT NOT NULL,
+        cycle_title TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        activated_at TEXT,
+        PRIMARY KEY (group_key, cycle_title)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS cycle_fee_charges (
+        group_key TEXT NOT NULL,
+        cycle_title TEXT NOT NULL,
+        student_id TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        charged_at TEXT NOT NULL,
+        PRIMARY KEY (group_key, cycle_title, student_id)
+    );
+    """,
+)
+
+
+async def _ensure_cycle_fee_tables(db: aiosqlite.Connection) -> None:
+    for sql in _CYCLE_FEE_TABLES_SQL:
+        await db.execute(sql)
+
+
+def mark_cycle_fee_pending_sync(group_name: str, cycle_title: str) -> bool:
+    """
+    Blocking (worker-thread) marker written by SheetsManager.create_cycle_table:
+    this cycle's monthly fee is charged when its 1st lesson is marked.
+    """
+    import sqlite3
+
+    key = _lesson_key(group_name)
+    title = str(cycle_title or "").strip()
+    if not key or not title:
+        return False
+    try:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        try:
+            for sql in _CYCLE_FEE_TABLES_SQL:
+                conn.execute(sql)
+            conn.execute(
+                "INSERT OR IGNORE INTO cycle_fee_cycles (group_key, cycle_title, pending, created_at) "
+                "VALUES (?, ?, 1, ?);",
+                (key, title, now_tashkent().isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Could not mark cycle fee pending for %s / %s", group_name, cycle_title
+        )
+        return False
+
+
+async def claim_cycle_fee_activation(
+    group_name: str, cycle_title: str
+) -> Optional[dict[str, Any]]:
+    """
+    Atomically claims the one-time 1st-lesson activation of a cycle.
+    Returns {"pending": bool} for the single winning call, None when the cycle
+    was already activated (re-save / edit / concurrent submit).
+    pending=False means the cycle was created by the legacy upfront-charge code
+    (its fee is already on Qarzdor_Oylar) -> notice only, no second charge.
+    """
+    key = _lesson_key(group_name)
+    title = str(cycle_title or "").strip()
+    if not key or not title:
+        return None
+    now = now_tashkent().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        async with db.execute(
+            "SELECT pending, activated_at FROM cycle_fee_cycles WHERE group_key = ? AND cycle_title = ?;",
+            (key, title),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO cycle_fee_cycles "
+                "(group_key, cycle_title, pending, created_at, activated_at) VALUES (?, ?, 0, ?, ?);",
+                (key, title, now, now),
+            )
+            await db.commit()
+            return {"pending": False} if cursor.rowcount == 1 else None
+        if row[1]:
+            return None
+        cursor = await db.execute(
+            "UPDATE cycle_fee_cycles SET activated_at = ? "
+            "WHERE group_key = ? AND cycle_title = ? AND activated_at IS NULL;",
+            (now, key, title),
+        )
+        await db.commit()
+        return {"pending": bool(row[0])} if cursor.rowcount == 1 else None
+
+
+async def get_cycle_fee_state(group_name: str, cycle_title: str) -> Optional[dict[str, Any]]:
+    key = _lesson_key(group_name)
+    title = str(cycle_title or "").strip()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        async with db.execute(
+            "SELECT pending, created_at, activated_at FROM cycle_fee_cycles "
+            "WHERE group_key = ? AND cycle_title = ?;",
+            (key, title),
+        ) as cursor:
+            row = await cursor.fetchone()
+    if row is None:
+        return None
+    return {"pending": bool(row[0]), "created_at": row[1], "activated_at": row[2]}
+
+
+async def record_cycle_fee_charge(
+    group_name: str, cycle_title: str, student_id: str, amount: int
+) -> bool:
+    """True only the first time this student is charged for this cycle."""
+    key = _lesson_key(group_name)
+    title = str(cycle_title or "").strip()
+    sid = str(student_id or "").strip()
+    if not key or not title or not sid:
+        return False
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO cycle_fee_charges "
+            "(group_key, cycle_title, student_id, amount, charged_at) VALUES (?, ?, ?, ?, ?);",
+            (key, title, sid, int(amount or 0), now_tashkent().isoformat()),
+        )
+        await db.commit()
+        return cursor.rowcount == 1
+
+
+async def has_cycle_fee_charge(group_name: str, cycle_title: str, student_id: str) -> bool:
+    key = _lesson_key(group_name)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        async with db.execute(
+            "SELECT 1 FROM cycle_fee_charges WHERE group_key = ? AND cycle_title = ? AND student_id = ?;",
+            (key, str(cycle_title or "").strip(), str(student_id or "").strip()),
+        ) as cursor:
+            return (await cursor.fetchone()) is not None
+
+
+async def list_cycle_fee_charges(group_name: str, cycle_title: str) -> list[dict[str, Any]]:
+    key = _lesson_key(group_name)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        async with db.execute(
+            "SELECT student_id, amount, charged_at FROM cycle_fee_charges "
+            "WHERE group_key = ? AND cycle_title = ? ORDER BY student_id;",
+            (key, str(cycle_title or "").strip()),
+        ) as cursor:
+            rows = await cursor.fetchall()
+    return [{"student_id": r[0], "amount": int(r[1] or 0), "charged_at": r[2]} for r in rows]

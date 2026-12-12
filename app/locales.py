@@ -1387,6 +1387,38 @@ TEXTS: dict[str, dict[str, str]] = {
             "Guruh ustozi: {teacher_name}"
         ),
         "group_lesson_progress_topic_line": "📖 Mavzu: <b>{topic}</b>\n",
+        # Stage 3 auto-attendance: neutral cycle progress only (no Keldi/Kelmadi).
+        "auto_lesson_progress": (
+            "📘 <b>Dars yakunlandi</b> | <b>{group_name}</b>\n"
+            "📅 Sana: <b>{date_str}</b>\n"
+            "📊 Sikl holati: {lesson_num} / {total_lessons}-dars o'tildi\n"
+            "👨‍🏫 Guruh ustozi: {teacher_name}\n"
+            "— Mishkat NTM Ma'muriyati"
+        ),
+        # New month's fee: sent once, when the cycle's 1st lesson is marked.
+        "cycle_fee_notice_student": (
+            "🆕 <b>Yangi o‘quv oyi boshlandi</b>\n\n"
+            "Hurmatli <b>{talaba_ismi}</b>,\n"
+            "<b>{guruh_nomi}</b> guruhida yangi o‘quv oyining 1-darsi <b>{sana}</b> kuni o‘tkazildi.\n\n"
+            "🗓 O‘quv oyi: <b>{oquv_oyi}</b>\n"
+            "💰 Oylik to‘lov: <b>{summa} so'm</b>\n\n"
+            "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
+            "👤 Karta egasi: <b>{card_owner}</b>\n\n"
+            "To‘lovni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
+        "cycle_fee_notice_parent": (
+            "🆕 <b>Yangi o‘quv oyi boshlandi</b>\n\n"
+            "Assalomu alaykum, hurmatli <b>{ota_ona_ismi}</b>!\n"
+            "Farzandingiz <b>{talaba_ismi}</b> o‘qiyotgan <b>{guruh_nomi}</b> guruhida yangi o‘quv oyining "
+            "1-darsi <b>{sana}</b> kuni o‘tkazildi.\n\n"
+            "🗓 O‘quv oyi: <b>{oquv_oyi}</b>\n"
+            "💰 Oylik to‘lov: <b>{summa} so'm</b>\n\n"
+            "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
+            "👤 Karta egasi: <b>{card_owner}</b>\n\n"
+            "To‘lovni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
         "btn_change_start_date": "📅 Boshlanish sanasini o‘zgartirish",
         "add_group_start_date_lines": (
             "📅 Boshlanish sanasi: <b>{start_date}</b>\n"
@@ -3063,6 +3095,36 @@ TEXTS: dict[str, dict[str, str]] = {
             "Гуруҳ устози: {teacher_name}"
         ),
         "group_lesson_progress_topic_line": "📖 Мавзу: <b>{topic}</b>\n",
+        "auto_lesson_progress": (
+            "📘 <b>Дарс якунланди</b> | <b>{group_name}</b>\n"
+            "📅 Сана: <b>{date_str}</b>\n"
+            "📊 Сикл ҳолати: {lesson_num} / {total_lessons}-дарс ўтилди\n"
+            "👨‍🏫 Гуруҳ устози: {teacher_name}\n"
+            "— Мишкат НТМ Маъмурияти"
+        ),
+        "cycle_fee_notice_student": (
+            "🆕 <b>Янги ўқув ойи бошланди</b>\n\n"
+            "Ҳурматли <b>{talaba_ismi}</b>,\n"
+            "<b>{guruh_nomi}</b> гуруҳида янги ўқув ойининг 1-дарси <b>{sana}</b> куни ўтказилди.\n\n"
+            "🗓 Ўқув ойи: <b>{oquv_oyi}</b>\n"
+            "💰 Ойлик тўлов: <b>{summa} сўм</b>\n\n"
+            "💳 Тўлов учун карта: <code>{card_number}</code>\n"
+            "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
+            "Тўловни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
+        "cycle_fee_notice_parent": (
+            "🆕 <b>Янги ўқув ойи бошланди</b>\n\n"
+            "Ассалому алайкум, ҳурматли <b>{ota_ona_ismi}</b>!\n"
+            "Фарзандингиз <b>{talaba_ismi}</b> ўқиётган <b>{guruh_nomi}</b> гуруҳида янги ўқув ойининг "
+            "1-дарси <b>{sana}</b> куни ўтказилди.\n\n"
+            "🗓 Ўқув ойи: <b>{oquv_oyi}</b>\n"
+            "💰 Ойлик тўлов: <b>{summa} сўм</b>\n\n"
+            "💳 Тўлов учун карта: <code>{card_number}</code>\n"
+            "👤 Карта эгаси: <b>{card_owner}</b>\n\n"
+            "Тўловни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
         "btn_change_start_date": "📅 Бошланиш санасини ўзгартириш",
         "add_group_start_date_lines": (
             "📅 Бошланиш санаси: <b>{start_date}</b>\n"

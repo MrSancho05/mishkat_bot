@@ -77,6 +77,7 @@ from app.sheets import (
 )
 from app.states import AttendanceStates
 from app.notify_dedupe import send_once
+from app.services.cycle_fee import activate_cycle_fee_on_first_lesson
 
 logger = logging.getLogger(__name__)
 
@@ -933,6 +934,104 @@ def _format_admin_report_text(
     )
 
 
+def auto_lesson_progress_text(
+    lang: str,
+    group_name: str,
+    lesson_date: date,
+    lesson_num: int,
+    total_lessons: int,
+    teacher_name: str,
+) -> str:
+    """
+    Neutral stage 3 auto-attendance message (group chat, students, parents):
+    only "{N} / {Total}-dars o'tildi" — never "Keldi" / "Kelmadi", because the
+    timer marks every active student present.
+    """
+    return t(
+        "auto_lesson_progress",
+        lang,
+        group_name=html.escape(group_name),
+        date_str=lesson_date.strftime("%d.%m.%Y"),
+        lesson_num=int(lesson_num),
+        total_lessons=int(total_lessons),
+        teacher_name=html.escape(teacher_name or "—"),
+    )
+
+
+async def _send_cycle_fee_notices(
+    bot: Any,
+    group_name: str,
+    cycle_title: str,
+    lesson_date: date,
+    items: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """
+    New month's payment notice to every charged student and their parents
+    (saved script each), sent once per (cycle, student, chat). (students, parents).
+    """
+    from app.config import get_payment_card
+    from app.debt_view import format_cycle_title
+
+    card_number, card_owner = get_payment_card()
+    students_sent = parents_sent = 0
+    for item in items:
+        student = item["student"]
+        sid = str(student.get("Talaba_ID") or "").strip()
+        stu_name = str(student.get("F.I.O.") or "").strip() or sid
+        amount = format_uzs(int(item.get("amount") or 0))
+        stu_cid = _parse_int(student.get("Talaba_Chat_ID"))
+
+        def _common(lang: str) -> dict[str, Any]:
+            return {
+                "talaba_ismi": html.escape(stu_name),
+                "guruh_nomi": html.escape(group_name),
+                "sana": format_uz_date_long(lesson_date, lang),
+                "oquv_oyi": format_cycle_title(cycle_title, lang),
+                "summa": amount,
+                "card_number": html.escape(card_number or "—"),
+                "card_owner": html.escape(card_owner or "—"),
+            }
+
+        if stu_cid:
+            s_lang = await get_user_lang(stu_cid)
+            if await _safe_send(
+                bot,
+                stu_cid,
+                t("cycle_fee_notice_student", s_lang, **_common(s_lang)),
+                dedupe=("cycle_fee", group_name, sid, cycle_title),
+            ):
+                students_sent += 1
+        for p_cid, p_sheet_name in _collect_parent_targets(student, stu_cid):
+            p_lang = await get_user_lang(p_cid)
+            p_name = p_sheet_name
+            if not p_name:
+                db_p = await get_user(p_cid)
+                if db_p and db_p.get("full_name"):
+                    p_name = str(db_p["full_name"]).strip()
+            if not p_name:
+                p_name = _lt("default_parent_name", p_lang)
+            if await _safe_send(
+                bot,
+                p_cid,
+                t(
+                    "cycle_fee_notice_parent",
+                    p_lang,
+                    ota_ona_ismi=html.escape(p_name),
+                    **_common(p_lang),
+                ),
+                dedupe=("cycle_fee_parent", group_name, sid, cycle_title),
+            ):
+                parents_sent += 1
+    logger.info(
+        "[CYCLE_FEE] %s %r notices: students=%d parents=%d",
+        group_name,
+        cycle_title,
+        students_sent,
+        parents_sent,
+    )
+    return students_sent, parents_sent
+
+
 async def _broadcast_group_lesson_progress(
     bot: Any,
     group: Optional[dict[str, Any]],
@@ -944,33 +1043,41 @@ async def _broadcast_group_lesson_progress(
     topic: str,
     teacher_name: str,
     session: Optional[int] = None,
+    auto_marked: bool = False,
 ) -> bool:
     """
     Posts the clean "📋 Dars yakunlandi" progress summary to the linked group
     Telegram chat (Guruh_TG_Chat_ID). It never contains student names, absences
-    or debts. Returns True only when the message was delivered; never raises.
+    or debts. A stage 3 auto-attendance (`auto_marked`) posts the neutral
+    "📘 Dars yakunlandi | ..." cycle progress instead. Returns True only when
+    the message was delivered; never raises.
     """
     if not group:
         # The Sheets read failed: build a minimal record so the chat id can
         # still be resolved from SQLite (/link_group stores it there too).
         group = {"Guruh_Nomi": group_name, "Guruh_TG_Chat_ID": ""}
-    clean_topic = " ".join(str(topic or "").split())
-    topic_line = (
-        t("group_lesson_progress_topic_line", "latn", topic=html.escape(clean_topic))
-        if clean_topic
-        else ""
-    )
-    text = t(
-        "group_lesson_progress",
-        "latn",
-        group_name=html.escape(group_name),
-        cycle_title=html.escape(cycle_title or "—"),
-        lesson_num=int(lesson_num),
-        total_lessons=int(total_lessons),
-        date_str=lesson_date.strftime("%d.%m.%Y"),
-        optional_topic_line=topic_line,
-        teacher_name=html.escape(teacher_name or "—"),
-    )
+    if auto_marked:
+        text = auto_lesson_progress_text(
+            "latn", group_name, lesson_date, lesson_num, total_lessons, teacher_name
+        )
+    else:
+        clean_topic = " ".join(str(topic or "").split())
+        topic_line = (
+            t("group_lesson_progress_topic_line", "latn", topic=html.escape(clean_topic))
+            if clean_topic
+            else ""
+        )
+        text = t(
+            "group_lesson_progress",
+            "latn",
+            group_name=html.escape(group_name),
+            cycle_title=html.escape(cycle_title or "—"),
+            lesson_num=int(lesson_num),
+            total_lessons=int(total_lessons),
+            date_str=lesson_date.strftime("%d.%m.%Y"),
+            optional_topic_line=topic_line,
+            teacher_name=html.escape(teacher_name or "—"),
+        )
     session_key = lesson_date.isoformat() + (f"#{session}" if session else "")
     delivered = await send_group_chat_message(
         bot,
@@ -1803,6 +1910,21 @@ async def submit_attendance(
         )
         students_by_id = {s["Talaba_ID"].strip(): s for s in all_students}
 
+        # New month's fee: charged only now that the cycle's 1st lesson is
+        # marked (manual or stage 3), before the debt notes are computed.
+        cycle_fee_items: list[dict[str, Any]] = []
+        try:
+            cycle_fee_items = await activate_cycle_fee_on_first_lesson(
+                sheets,
+                group_name,
+                cycle_title,
+                dars_raqami,
+                bool(is_resubmit),
+                students_by_id,
+            )
+        except Exception:
+            logger.exception("[CYCLE_FEE] Activation failed for %s %r", group_name, cycle_title)
+
         present_count = sum(1 for m in marks_map.values() if m == "✅")
         absent_count = sum(1 for m in marks_map.values() if m == "❌")
 
@@ -1836,6 +1958,7 @@ async def submit_attendance(
                 topic=mavzu,
                 teacher_name=teacher_name,
                 session=lesson_session,
+                auto_marked=auto_marked,
             )
         except Exception:
             logger.exception("[GROUP_ATTENDANCE] Broadcast crashed for %s", group_name)
@@ -1879,6 +2002,22 @@ async def submit_attendance(
                 return ""
             return t("attendance_topic_line", l_code, mavzu=html.escape(mavzu))
 
+        auto_progress_sent: dict[int, bool] = {}
+
+        async def _send_auto_progress(chat_id: int) -> bool:
+            if chat_id in auto_progress_sent:
+                return auto_progress_sent[chat_id]
+            c_lang = await get_user_lang(chat_id)
+            auto_progress_sent[chat_id] = await _safe_send(
+                bot,
+                chat_id,
+                auto_lesson_progress_text(
+                    c_lang, group_name, lesson_date, dars_raqami, limit, teacher_name
+                ),
+                dedupe=("attendance_auto", group_name, str(chat_id), att_key),
+            )
+            return auto_progress_sent[chat_id]
+
         student_dm_ok: dict[str, bool] = {}
         parent_dm_ok_count: dict[str, int] = {}
         # parent_chat_id -> {"name": str, "children": [(sid, stu_name, mark, debt)]}
@@ -1896,6 +2035,21 @@ async def submit_attendance(
 
             student_dm_ok[sid] = False
             parent_dm_ok_count[sid] = 0
+
+            if auto_marked:
+                # Stage 3: neutral cycle progress only (the timer cannot know
+                # who really came), once per chat (siblings share a parent).
+                if stu_cid:
+                    student_dm_ok[sid] = await _send_auto_progress(stu_cid)
+                    if student_dm_ok[sid]:
+                        students_sent += 1
+                for p_cid, _p_name in parent_targets:
+                    first_time = p_cid not in auto_progress_sent
+                    if await _send_auto_progress(p_cid):
+                        parent_dm_ok_count[sid] += 1
+                        if first_time:
+                            parents_sent += 1
+                continue
 
             if stu_cid:
                 s_lang = await get_user_lang(stu_cid)
@@ -2076,6 +2230,14 @@ async def submit_attendance(
                 parents_sent += 1
                 for c_sid, _n, _m, _d in children_list:
                     parent_dm_ok_count[c_sid] = parent_dm_ok_count.get(c_sid, 0) + 1
+
+        if cycle_fee_items:
+            try:
+                await _send_cycle_fee_notices(
+                    bot, group_name, cycle_title, lesson_date, cycle_fee_items
+                )
+            except Exception:
+                logger.exception("[CYCLE_FEE] Notices failed for %s %r", group_name, cycle_title)
 
         for sid, mark in marks_map.items():
             student = students_by_id.get(sid)
