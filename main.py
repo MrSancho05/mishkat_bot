@@ -36,6 +36,7 @@ from app.middlewares import (
     ObserverMirrorRequestMiddleware,
     ObserverReadOnlyMiddleware,
     StateGuardMiddleware,
+    TeacherScopeMiddleware,
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
 from app.services import group_freeze
@@ -101,6 +102,9 @@ async def main() -> None:
     observer_guard = ObserverReadOnlyMiddleware()
     # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
     dp.message.outer_middleware(observer_guard)
+    # 👨‍🏫 Ustoz: only the 4 core sections (admins are never restricted).
+    teacher_scope = TeacherScopeMiddleware()
+    dp.message.outer_middleware(teacher_scope)
     # Anti-double-click layer 1: an identical message sent again while the
     # first one is still being processed is ignored (all roles).
     dp.message.outer_middleware(in_flight)
@@ -110,6 +114,7 @@ async def main() -> None:
     dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
     dp.callback_query.outer_middleware(CallbackTokenResolverMiddleware())
     dp.callback_query.outer_middleware(observer_guard)
+    dp.callback_query.outer_middleware(teacher_scope)
     # Layer 1: one running button action per user, extra taps -> "⏳".
     dp.callback_query.outer_middleware(in_flight)
     dp.callback_query.outer_middleware(state_guard)

@@ -2770,7 +2770,8 @@ async def tool_decide_pending_drafts(
 MENU_SECTIONS: dict[str, tuple[str, ...]] = {
     "student": ("my_group", "schedule", "payments", "profile", "switch_role"),
     "parent": ("schedule", "payments", "profile", "switch_role"),
-    "teacher": ("schedule", "my_lessons", "my_groups", "profile"),
+    # 👨‍🏫 Ustoz: no extra sections — only the 4 core buttons exist.
+    "teacher": (),
     "admin": ("my_groups", "profile"),
 }
 
@@ -3198,6 +3199,29 @@ ToolFn = Callable[..., Awaitable[dict[str, Any]]]
 _BOTH = {"admin", "teacher"}
 _ADMIN = {"admin"}
 _ALL = {"admin", "teacher", "student", "parent"}
+# Everyone except the Ustoz role (language / profile / courses / menu sections).
+_NON_TEACHER = {"admin", "student", "parent"}
+# 👨‍🏫 Ustoz: ONLY the 4 core domains — 📋 Yo‘qlama (attendance, its clear /
+# cancel-today / extra lesson), 📝 Dars mavzusi, 📚 Uyga vazifa and
+# 💳 To‘lovni tasdiqlash (confirm / partial edit / revert) + confirming the
+# teacher's own draft cards. Pinned by tests/test_teacher_four_buttons_only.py.
+TEACHER_TOOLS: frozenset[str] = frozenset(
+    {
+        "list_today_groups",
+        "prepare_attendance",
+        "prepare_attendance_clear",
+        "prepare_cancel_today_lesson",
+        "prepare_extra_lesson",
+        "list_lesson_topics",
+        "send_lesson_topic",
+        "prepare_topic_delete",
+        "send_homework",
+        "prepare_payment_confirmation",
+        "prepare_partial_payment_edit",
+        "prepare_payment_revert",
+        "decide_pending_drafts",
+    }
+)
 _OBJ = "object"
 
 
@@ -3218,19 +3242,19 @@ _LIST = {"type": "array", "items": {"type": "string"}}
 # Python (ToolContext.groups()/students()), never only by the prompt.
 TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     # ---------------- read (both roles; teacher = own groups only)
-    "list_groups": (_BOTH, "Groups with teacher, days, time, lessons done/monthly, fee, active students.", _schema({}), tool_list_groups),
+    "list_groups": (_ADMIN, "Groups with teacher, days, time, lessons done/monthly, fee, active students.", _schema({}), tool_list_groups),
     "list_today_groups": (_BOTH, "Groups that have a lesson TODAY.", _schema({}), tool_list_today_groups),
-    "group_details": (_BOTH, "One group's schedule, active roster and active-cycle lesson dates with status.", _schema({"group": _S}, ["group"]), tool_group_details),
-    "group_contacts": (_BOTH, "Clickable contacts of a group's students and their father/mother.", _schema({"group": _S}, ["group"]), tool_group_contacts),
-    "list_students": (_BOTH, "Students. status: active | zaxira | all. Optional group.", _schema({"status": {"type": "string", "enum": ["active", "zaxira", "all"]}, "group": _S}), tool_list_students),
-    "list_debtors": (_BOTH, "Debtors summary with exact debt in UZS (optional group).", _schema({"group": _S}), tool_list_debtors),
-    "debtor_lesson_dates": (_BOTH, "Detailed debtor view: unpaid cycles with every lesson date and attendance status.", _schema({"student": _S}, ["student"]), tool_debtor_lesson_dates),
+    "group_details": (_ADMIN, "One group's schedule, active roster and active-cycle lesson dates with status.", _schema({"group": _S}, ["group"]), tool_group_details),
+    "group_contacts": (_ADMIN, "Clickable contacts of a group's students and their father/mother.", _schema({"group": _S}, ["group"]), tool_group_contacts),
+    "list_students": (_ADMIN, "Students. status: active | zaxira | all. Optional group.", _schema({"status": {"type": "string", "enum": ["active", "zaxira", "all"]}, "group": _S}), tool_list_students),
+    "list_debtors": (_ADMIN, "Debtors summary with exact debt in UZS (optional group).", _schema({"group": _S}), tool_list_debtors),
+    "debtor_lesson_dates": (_ADMIN, "Detailed debtor view: unpaid cycles with every lesson date and attendance status.", _schema({"student": _S}, ["student"]), tool_debtor_lesson_dates),
     "list_lesson_topics": (_BOTH, "Saved lesson topics of a group.", _schema({"group": _S, "limit": _I}, ["group"]), tool_list_lesson_topics),
     "send_homework": (_BOTH, "DRAFT broadcasting HOMEWORK ('📚 Uyga vazifa:') to the group chat, students and parents. Separate from the lesson topic. Omit group when the user did not say it (the bot picks the single / current lesson group).", _schema({"group": _S, "text": _S, "date": _S}, ["text"]), tool_send_homework),
     "publish_group_announcement": (_ADMIN, "DRAFT announcement to group(s) (admin only; may use ['all']). mode 'general' = just broadcast; mode 'holiday' = the lesson on `date` is skipped (Bayram, not counted, no debt) and a makeup lesson is appended to the cycle end.", _schema({"groups": _LIST, "text": _S, "mode": {"type": "string", "enum": ["general", "holiday"]}, "date": _S}, ["groups", "text"]), tool_publish_group_announcement),
-    "send_individual_debt_notice": (_BOTH, "DRAFT private debt reminder ONLY to the named debtor student(s) and their parents (or all debtors of one group). Never posts to the group chat.", _schema({"students": _LIST, "group": _S, "all_debtors_in_group": _B}, []), tool_send_individual_debt_notice),
+    "send_individual_debt_notice": (_ADMIN, "DRAFT private debt reminder ONLY to the named debtor student(s) and their parents (or all debtors of one group). Never posts to the group chat.", _schema({"students": _LIST, "group": _S, "all_debtors_in_group": _B}, []), tool_send_individual_debt_notice),
     "open_menu_section": (
-        _ALL,
+        _NON_TEACHER,
         "Open the user's OWN menu section exactly like its button. section: "
         "my_group (student: my group, teacher, schedule), schedule (dars jadvali; parent = "
         "children's schedule), payments (student/parent: to'lovlarim / qarzlar), profile, "
@@ -3240,10 +3264,10 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         tool_open_menu_section,
     ),
     "decide_pending_drafts": (_ALL, "Confirm or cancel the user's OPEN draft card(s) by voice: 'Ha' / 'Tasdiq' / 'Tasdiqla' -> decision='confirm'; 'Bekor' / 'Yo‘q, bekor' -> 'cancel'; 'Hammasini tasdiqla' / 'Hammasini bekor qil' -> scope='all'. Only when a draft card is waiting.", _schema({"decision": {"type": "string", "enum": ["confirm", "cancel"]}, "scope": {"type": "string", "enum": ["latest", "all"]}}, ["decision"]), tool_decide_pending_drafts),
-    "switch_language": (_ALL, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
-    "call_person": (_BOTH, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
-    "get_student_info": (_BOTH, "User wants GENERAL / FULL info about a student: sends an info card (group, status, debt, clickable +998 numbers, Telegram links of student, father, mother).", _schema({"student": _S}, ["student"]), tool_get_student_info),
-    "student_invite_link": (_BOTH, "Student self-join invite link (?start=join_...) of a group.", _schema({"group": _S}, ["group"]), tool_student_invite_link),
+    "switch_language": (_NON_TEACHER, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
+    "call_person": (_ADMIN, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
+    "get_student_info": (_ADMIN, "User wants GENERAL / FULL info about a student: sends an info card (group, status, debt, clickable +998 numbers, Telegram links of student, father, mother).", _schema({"student": _S}, ["student"]), tool_get_student_info),
+    "student_invite_link": (_ADMIN, "Student self-join invite link (?start=join_...) of a group.", _schema({"group": _S}, ["group"]), tool_student_invite_link),
     # ---------------- drafts (both roles; teacher = own groups only)
     "prepare_attendance": (
         _BOTH,
@@ -3258,12 +3282,12 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["topic"]), tool_prepare_lesson_topic),
-    "prepare_student_status": (_BOTH, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
-    "prepare_student_edit": (_BOTH, "DRAFT editing one student field: F.I.O., Talaba_Tel, Talaba_TG, Otasi_FIO, Otasi_Tel, Onasi_FIO, Onasi_Tel.", _schema({"student": _S, "field": _S, "value": _S}, ["student", "field", "value"]), tool_prepare_student_edit),
-    "prepare_device_link": (_BOTH, "DRAFT generating the device-binding link (?start=stu_<ID>) for a student without the bot; optional phone.", _schema({"student": _S, "phone": _S}, ["student"]), tool_prepare_device_link),
+    "prepare_student_status": (_ADMIN, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
+    "prepare_student_edit": (_ADMIN, "DRAFT editing one student field: F.I.O., Talaba_Tel, Talaba_TG, Otasi_FIO, Otasi_Tel, Onasi_FIO, Onasi_Tel.", _schema({"student": _S, "field": _S, "value": _S}, ["student", "field", "value"]), tool_prepare_student_edit),
+    "prepare_device_link": (_ADMIN, "DRAFT generating the device-binding link (?start=stu_<ID>) for a student without the bot; optional phone.", _schema({"student": _S, "phone": _S}, ["student"]), tool_prepare_device_link),
     "prepare_attendance_clear": (_BOTH, "DRAFT clearing (deleting) a mistakenly entered attendance of today or a past lesson date back to unlogged (counter -1 if it was logged).", _schema({"group": _S, "date": _S, "session": _I}, ["group"]), tool_prepare_attendance_clear),
     "prepare_topic_delete": (_BOTH, "DRAFT deleting a saved lesson topic of a date (to EDIT a topic just call send_lesson_topic again).", _schema({"group": _S, "date": _S}, ["group", "date"]), tool_prepare_topic_delete),
-    "prepare_student_transfer": (_BOTH, "DRAFT moving a student to another group; keep_in_old_group=true keeps them in both groups.", _schema({"student": _S, "target_group": _S, "keep_in_old_group": _B}, ["student", "target_group"]), tool_prepare_student_transfer),
+    "prepare_student_transfer": (_ADMIN, "DRAFT moving a student to another group; keep_in_old_group=true keeps them in both groups.", _schema({"student": _S, "target_group": _S, "keep_in_old_group": _B}, ["student", "target_group"]), tool_prepare_student_transfer),
     # ---------------- admin only
     "list_leads": (_ADMIN, "Leads (Qiziquvchilar_Lidlar). only_new=true hides contacted ones.", _schema({"only_new": _B, "limit": _I}), tool_list_leads),
     "list_teachers": (_ADMIN, "All teachers with phone, username, status and their groups.", _schema({}), tool_list_teachers),
@@ -3300,7 +3324,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_lead_contacted": (_ADMIN, "DRAFT marking a lead as \"Bog'lanildi\" (lead id, name or phone).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_contacted),
     # ---------------- button parity (voice)
     "prepare_add_student": (
-        _BOTH,
+        _ADMIN,
         "➕ Add a NEW student ('Ali Valiyevni Kids 2 ga qo'sh'). Admin: DRAFT creating the student "
         "(student_name = full name, optional phone, parent_phone). If the cycle already had lessons "
         "the tool asks enroll_mode: 'full' (oy boshidan) or 'new' (bugundan). Teacher: returns the "
@@ -3310,19 +3334,19 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     ),
     "prepare_cancel_today_lesson": (_BOTH, "DRAFT '🚫 Bugungi dars bo'lmaydi' ('Bugun dars yo'q'): TODAY's lesson is cancelled (Qoldirildi), one replacement lesson is added at the cycle end, group chat + students are notified. Omit group to use the single / current lesson group. session 1/2 on double days.", _schema({"group": _S, "session": _I}), tool_prepare_cancel_today_lesson),
     "prepare_extra_lesson": (_BOTH, "DRAFT '➕ Qo'shimcha dars': adds an extra (makeup) lesson column for today or a past date so attendance can be taken.", _schema({"group": _S, "date": _S}), tool_prepare_extra_lesson),
-    "list_pending_requests": (_BOTH, "Pending requests: student join, parent join (teacher: own groups) and role change (admin).", _schema({}), tool_list_pending_requests),
+    "list_pending_requests": (_ADMIN, "Pending requests: student join, parent join (teacher: own groups) and role change (admin).", _schema({}), tool_list_pending_requests),
     "prepare_request_decision": (
-        _BOTH,
+        _ADMIN,
         "DRAFT approving / rejecting a pending request ('Alining so'rovini tasdiqla', 'Arizani rad et'). "
         "kind: join (student wants to join a group), parent_join, role_change (admin only). request = "
         "name or #id. decision approve | reject. Student join with past lessons needs enroll_mode full/new.",
         _schema({"kind": {"type": "string", "enum": ["join", "parent_join", "role_change"]}, "request": _S, "decision": {"type": "string", "enum": ["approve", "reject"]}, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["kind"]),
         tool_prepare_request_decision,
     ),
-    "prepare_remind_all_debtors": (_BOTH, "DRAFT '🔔 Barcha qarzdorlarga eslatma': private debt reminders to EVERY debtor (optional group) and their parents. Teacher: own groups only.", _schema({"group": _S}), tool_prepare_remind_all_debtors),
-    "prepare_role_toggle": (_ALL, "MAIN admin only: switch own active role ('Ustoz rejimi', 'Admin rejimi'). target_role admin | teacher | student | parent.", _schema({"target_role": {"type": "string", "enum": ["admin", "teacher", "student", "parent"]}}), tool_prepare_role_toggle),
-    "prepare_edit_own_profile": (_ALL, "DRAFT editing the user's OWN profile: field 'name' (Ism Familiya) or 'phone' (+998...). 'Telefonim 90 123 45 67', 'Ismimni Ali Valiyev qil'.", _schema({"field": {"type": "string", "enum": ["name", "phone"]}, "value": _S}, ["field", "value"]), tool_prepare_edit_own_profile),
-    "get_courses_info": (_ALL, "Courses with monthly tuition (narx), the center's address (manzil) and phones. Sends a card.", _schema({}), tool_get_courses_info),
+    "prepare_remind_all_debtors": (_ADMIN, "DRAFT '🔔 Barcha qarzdorlarga eslatma': private debt reminders to EVERY debtor (optional group) and their parents. Teacher: own groups only.", _schema({"group": _S}), tool_prepare_remind_all_debtors),
+    "prepare_role_toggle": (_NON_TEACHER, "MAIN admin only: switch own active role ('Ustoz rejimi', 'Admin rejimi'). target_role admin | teacher | student | parent.", _schema({"target_role": {"type": "string", "enum": ["admin", "teacher", "student", "parent"]}}), tool_prepare_role_toggle),
+    "prepare_edit_own_profile": (_NON_TEACHER, "DRAFT editing the user's OWN profile: field 'name' (Ism Familiya) or 'phone' (+998...). 'Telefonim 90 123 45 67', 'Ismimni Ali Valiyev qil'.", _schema({"field": {"type": "string", "enum": ["name", "phone"]}, "value": _S}, ["field", "value"]), tool_prepare_edit_own_profile),
+    "get_courses_info": (_NON_TEACHER, "Courses with monthly tuition (narx), the center's address (manzil) and phones. Sends a card.", _schema({}), tool_get_courses_info),
     "prepare_group_settings": (_ADMIN, "DRAFT admin group settings: tg_chat_id (Guruh_TG_Chat_ID, e.g. -1001234567890), start_date (Boshlanish_Sanasi DD.MM.YYYY, re-plans the cycle), lessons_per_day 1 | 2 (Kunlik_Dars_Soni / Juft dars). Only what changes.", _schema({"group": _S, "tg_chat_id": _S, "start_date": _S, "lessons_per_day": _I}, ["group"]), tool_prepare_group_settings),
     "prepare_mark_legacy_paid": (_ADMIN, "DRAFT marking a legacy (pre-system) debt as paid ('Alining eski qarzi to'landi'); paid=false reverts. Use list_legacy_debts first for debt_id.", _schema({"debt_id": _S, "paid": _B}, ["debt_id"]), tool_prepare_mark_legacy_paid),
     "prepare_year_rollover": (_ADMIN, "DRAFT '🗓 Yangi yil': create next year's {Group}_{Year} sheets (same as the button).", _schema({}), tool_prepare_year_rollover),
@@ -3330,9 +3354,31 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
 }
 
 
+def _main_admin_in_teacher_mode(ctx: ToolContext) -> bool:
+    from app.config import is_main_admin
+
+    return ctx.role == "teacher" and is_main_admin(ctx.user_id)
+
+
+def tool_allowed(ctx: ToolContext, name: str) -> bool:
+    """
+    Server-side role lock. The Ustoz role reaches ONLY TEACHER_TOOLS (the 4 core
+    domains); the main admin switched into Ustoz mode may also switch back
+    (prepare_role_toggle).
+    """
+    spec = TOOLS.get(name)
+    if spec is None:
+        return False
+    if ctx.role == "teacher":
+        if name == "prepare_role_toggle":
+            return _main_admin_in_teacher_mode(ctx)
+        return name in TEACHER_TOOLS and "teacher" in spec[0]
+    return ctx.role in spec[0]
+
+
 async def dispatch_tool(ctx: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
     spec = TOOLS.get(name)
-    if spec is None or ctx.role not in spec[0]:
+    if spec is None or not tool_allowed(ctx, name):
         # Role-locked server side: a teacher can never reach admin tools even
         # if the model tries to call them.
         return {"error": "tool_not_allowed_for_role", "role": ctx.role}
@@ -3378,11 +3424,18 @@ def _system_prompt(ctx: ToolContext) -> str:
         )
     elif ctx.role == "teacher":
         scope = (
-            "TEACHER: only the teacher's OWN assigned groups. Never reveal or change other "
-            "teachers' groups, leads, Zaxira moves, schedules or fees. The teacher CAN do "
-            "attendance (prepare_attendance), topics, homework, cancel today's lesson, extra "
-            "lessons, debt reminders and own-group join approvals by voice or text. "
-            "Group announcements are NOT available to teachers."
+            "TEACHER (Ustoz): only the teacher's OWN assigned groups and ONLY these 4 "
+            "sections: 📋 Yo'qlama (prepare_attendance, prepare_attendance_clear, "
+            "prepare_cancel_today_lesson, prepare_extra_lesson, list_today_groups), "
+            "📝 Dars mavzusi (send_lesson_topic, list_lesson_topics, prepare_topic_delete), "
+            "📚 Uyga vazifa (send_homework) and 💳 To'lovni tasdiqlash "
+            "(prepare_payment_confirmation, prepare_partial_payment_edit, "
+            "prepare_payment_revert). Anything else (salary / Oylik, schedule, groups list, "
+            "student add / edit / transfer / Zaxira / contacts / links, debtor lists or debt "
+            "reminders, profile, language, courses, requests) is NOT available: say briefly "
+            "that the Ustoz menu has only these 4 sections and the admin handles the rest. "
+            "Group announcements are NOT available to teachers. Never reveal or change other "
+            "teachers' groups."
         )
     elif ctx.role == "student":
         scope = (
@@ -3482,21 +3535,37 @@ def _system_prompt(ctx: ToolContext) -> str:
 _DECLARATION_CACHE: dict[str, list[Any]] = {}
 
 
-def _function_declarations(role: str) -> list[Any]:
+def _declared_tool_names(role: str, allow_role_switch: bool = False) -> list[str]:
+    """Tool names offered to Gemini for `role` (Ustoz: only TEACHER_TOOLS)."""
+    names: list[str] = []
+    for name, (roles, _desc, _schema, _fn) in TOOLS.items():
+        if role == "teacher":
+            if name == "prepare_role_toggle":
+                if allow_role_switch:
+                    names.append(name)
+                continue
+            if name in TEACHER_TOOLS and "teacher" in roles:
+                names.append(name)
+        elif role in roles:
+            names.append(name)
+    return names
+
+
+def _function_declarations(role: str, allow_role_switch: bool = False) -> list[Any]:
     """Built once per role and reused by every Gemini round (faster replies)."""
-    cached = _DECLARATION_CACHE.get(role)
+    key = f"{role}:switch" if allow_role_switch else role
+    cached = _DECLARATION_CACHE.get(key)
     if cached is not None:
         return cached
     from google.genai import types
 
     decls = [
         types.FunctionDeclaration(
-            name=name, description=desc, parameters_json_schema=schema
+            name=name, description=TOOLS[name][1], parameters_json_schema=TOOLS[name][2]
         )
-        for name, (roles, desc, schema, _fn) in TOOLS.items()
-        if role in roles
+        for name in _declared_tool_names(role, allow_role_switch)
     ]
-    _DECLARATION_CACHE[role] = decls
+    _DECLARATION_CACHE[key] = decls
     return decls
 
 
@@ -3592,7 +3661,13 @@ async def _generate(contents: list[Any], ctx: ToolContext) -> Any:
             system_instruction=_system_prompt(ctx),
             temperature=TEMPERATURE,
             max_output_tokens=MAX_OUTPUT_TOKENS,
-            tools=[types.Tool(function_declarations=_function_declarations(ctx.role))],
+            tools=[
+                types.Tool(
+                    function_declarations=_function_declarations(
+                        ctx.role, allow_role_switch=_main_admin_in_teacher_mode(ctx)
+                    )
+                )
+            ],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         if with_thinking:

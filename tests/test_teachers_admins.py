@@ -7,7 +7,6 @@ from app.keyboards import (
     get_main_menu_kb,
     main_admin_role_switch_kb,
     teacher_menu_kb,
-    teacher_more_menu_kb,
 )
 from app.locales import button_texts, t
 from tests.conftest import make_manager
@@ -31,21 +30,19 @@ def test_set_group_teacher_skips_noop_and_fills_missing(kids_group):
     assert sm._fake_state["group"]["Ustoz_Chat_ID"] == "777"
 
 
-def test_teacher_menu_primary_and_more():
+def test_teacher_menu_exactly_four_buttons():
     labels = _labels(teacher_menu_kb("latn"))
     assert labels == [
         t("menu_teacher_attendance", "latn"),
-        t("menu_teacher_payments", "latn"),
         t("menu_teacher_topic", "latn"),
         t("menu_homework", "latn"),
-        t("menu_more", "latn"),
+        t("menu_teacher_payments", "latn"),
     ]
+    assert t("menu_teacher_payments", "latn") == "💳 To‘lovni tasdiqlash"
     assert t("menu_announcement", "latn") not in labels
-    more = _labels(teacher_more_menu_kb("latn"))
+    assert t("menu_more", "latn") not in labels
     for key in ("menu_teacher_groups", "menu_teacher_salary", "btn_change_lang", "btn_home"):
-        assert t(key, "latn") in more
-    assert t("menu_announcement", "latn") not in more
-    assert t("menu_teacher_payments", "latn") not in more
+        assert t(key, "latn") not in labels
 
 
 def test_admin_menu_sections():

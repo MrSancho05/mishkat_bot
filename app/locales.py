@@ -982,6 +982,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
         "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash yoki qarzdorlar ro‘yxati:",
         "home_menu_title": "🏠 Asosiy menyu",
+        "teacher_scope_blocked": (
+            "🔒 Bu bo‘lim Ustoz menyusida mavjud emas.\n"
+            "Ustoz uchun faqat 4 ta bo‘lim ochiq: 📋 Yo‘qlama qilish, 📝 Dars mavzusi, "
+            "📚 Uyga vazifa, 💳 To‘lovni tasdiqlash.\n"
+            "Boshqa masalalar bo‘yicha administratorga murojaat qiling."
+        ),
+        "teacher_scope_blocked_short": "🔒 Bu bo‘lim Ustoz uchun yopiq.",
         "menu_year_rollover": "🔁 Yil almashuvi",
         "year_rollover_confirm": "🔁 <b>Yil almashuvi: {old} → {new}</b>\n\nNima bo‘ladi:\n• Har bir faol guruh uchun <b>_{new}</b> jadvali ochiladi\n• Faol talabalar, dars jadvali va qarzlar o‘tkaziladi\n• <b>_{old}</b> jadvallari yashiriladi (o‘chirilmaydi)\n\nBoshlaymizmi?",
         "year_rollover_yes": "✅ Ha, boshlash",
@@ -1149,7 +1156,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_teacher_add_student": "➕ Talaba qo‘shish",
         "menu_teacher_schedule": "📅 Dars jadvali",
         "menu_teacher_cancel_lesson": "🚫 Darsni bekor qilish",
-        "menu_teacher_payments": "💳 To‘lovlar",
+        "menu_teacher_payments": "💳 To‘lovni tasdiqlash",
         "menu_teacher_debtors": "⚠️ Qarzdorlar",
 
         # Teacher detailed group roster view
@@ -2690,6 +2697,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
         "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш ёки қарздорлар рўйхати:",
         "home_menu_title": "🏠 Асосий меню",
+        "teacher_scope_blocked": (
+            "🔒 Бу бўлим Устоз менюсида мавжуд эмас.\n"
+            "Устоз учун фақат 4 та бўлим очиқ: 📋 Йўқлама қилиш, 📝 Дарс мавзуси, "
+            "📚 Уйга вазифа, 💳 Тўловни тасдиқлаш.\n"
+            "Бошқа масалалар бўйича администраторга мурожаат қилинг."
+        ),
+        "teacher_scope_blocked_short": "🔒 Бу бўлим Устоз учун ёпиқ.",
         "menu_year_rollover": "🔁 Йил алмашуви",
         "year_rollover_confirm": "🔁 <b>Йил алмашуви: {old} → {new}</b>\n\nНима бўлади:\n• Ҳар бир фаол гуруҳ учун <b>_{new}</b> жадвали очилади\n• Фаол талабалар, дарс жадвали ва қарзлар ўтказилади\n• <b>_{old}</b> жадваллари яширилади (ўчирилмайди)\n\nБошлаймизми?",
         "year_rollover_yes": "✅ Ҳа, бошлаш",
@@ -2857,7 +2871,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_teacher_add_student": "➕ Талаба қўшиш",
         "menu_teacher_schedule": "📅 Дарс жадвали",
         "menu_teacher_cancel_lesson": "🚫 Дарсни бекор қилиш",
-        "menu_teacher_payments": "💳 Тўловлар",
+        "menu_teacher_payments": "💳 Тўловни тасдиқлаш",
         "menu_teacher_debtors": "⚠️ Қарздорлар",
 
         # Teacher detailed group roster view
@@ -3690,6 +3704,9 @@ LEGACY_BUTTON_TEXTS: dict[str, tuple[str, ...]] = {
     "menu_teacher_payments": (
         "💳 To'lovlarni tasdiqlash",
         "💳 Тўловларни тасдиқлаш",
+        "💳 To'lovni tasdiqlash",
+        "💳 To‘lovlar",
+        "💳 Тўловлар",
     ),
     "menu_teacher_topic": (
         "📝 Dars mavzusini kiritish",

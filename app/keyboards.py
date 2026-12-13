@@ -392,34 +392,28 @@ def admin_money_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     return builder.as_markup(resize_keyboard=True)
 
 
+TEACHER_MENU_KEYS: tuple[str, ...] = (
+    "menu_teacher_attendance",
+    "menu_teacher_topic",
+    "menu_homework",
+    "menu_teacher_payments",
+)
+
+
 def teacher_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """Teacher home: Yo'qlama, To'lovlar, Dars mavzusi, Uyga vazifa + ➕ Boshqa."""
+    """
+    Ustoz home: EXACTLY 4 buttons and nothing else (no ➕ Boshqa, no sub-menus):
+    📋 Yo‘qlama qilish · 📝 Dars mavzusi / 📚 Uyga vazifa · 💳 To‘lovni tasdiqlash.
+    """
     builder = ReplyKeyboardBuilder()
     builder.row(
         KeyboardButton(text=t("menu_teacher_attendance", lang)),
+        KeyboardButton(text=t("menu_teacher_topic", lang)),
+    )
+    builder.row(
+        KeyboardButton(text=t("menu_homework", lang)),
         KeyboardButton(text=t("menu_teacher_payments", lang)),
     )
-    builder.row(
-        KeyboardButton(text=t("menu_teacher_topic", lang)),
-        KeyboardButton(text=t("menu_homework", lang)),
-    )
-    builder.row(KeyboardButton(text=t("menu_more", lang)))
-    return builder.as_markup(resize_keyboard=True)
-
-
-def teacher_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """➕ Boshqa (teacher): my groups, salary / lessons, language (+ add student, profile)."""
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_teacher_groups", lang)),
-        KeyboardButton(text=t("menu_teacher_salary", lang)),
-    )
-    builder.row(KeyboardButton(text=t("btn_change_lang", lang)))
-    builder.row(
-        KeyboardButton(text=t("menu_teacher_add_student", lang)),
-        KeyboardButton(text=t("menu_profile", lang)),
-    )
-    builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 

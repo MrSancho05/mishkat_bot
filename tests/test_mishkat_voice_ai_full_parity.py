@@ -358,22 +358,25 @@ _ADMIN = {"admin"}
 _BOTH = {"admin", "teacher"}
 _ALL = {"admin", "teacher", "student", "parent"}
 
+_NON_TEACHER = {"admin", "student", "parent"}
+
+# 👨‍🏫 Ustoz keeps only the 4 core domains (yo'qlama / mavzu / vazifa / to'lov).
 PARITY_TOOLS = {
-    "prepare_add_student": _BOTH,
+    "prepare_add_student": _ADMIN,
     "prepare_cancel_today_lesson": _BOTH,
     "prepare_extra_lesson": _BOTH,
     "prepare_group_settings": _ADMIN,
     "prepare_mark_legacy_paid": _ADMIN,
-    "prepare_remind_all_debtors": _BOTH,
-    "list_pending_requests": _BOTH,
-    "prepare_request_decision": _BOTH,
-    "prepare_role_toggle": _ALL,
+    "prepare_remind_all_debtors": _ADMIN,
+    "list_pending_requests": _ADMIN,
+    "prepare_request_decision": _ADMIN,
+    "prepare_role_toggle": _NON_TEACHER,
     "prepare_year_rollover": _ADMIN,
     "today_report": _ADMIN,
-    "prepare_edit_own_profile": _ALL,
-    "get_courses_info": _ALL,
-    "open_menu_section": _ALL,
-    "switch_language": _ALL,
+    "prepare_edit_own_profile": _NON_TEACHER,
+    "get_courses_info": _NON_TEACHER,
+    "open_menu_section": _NON_TEACHER,
+    "switch_language": _NON_TEACHER,
     "decide_pending_drafts": _ALL,
 }
 
@@ -387,8 +390,11 @@ def test_parity_tool_matrix():
 
 
 def test_every_role_has_declarations_and_tool_results_are_capped(monkeypatch):
-    for role in ("admin", "teacher", "student", "parent"):
+    for role in ("admin", "student", "parent"):
         names = {n for n, spec in ai.TOOLS.items() if role in spec[0]}
         assert {"decide_pending_drafts", "switch_language", "get_courses_info"} <= names
+    teacher_names = set(ai._declared_tool_names("teacher"))
+    assert "decide_pending_drafts" in teacher_names
+    assert not {"switch_language", "get_courses_info"} & teacher_names
     big = {"rows": [{"x": "y" * 400} for _ in range(400)]}
     assert len(str(ai.compact_tool_result(big))) <= ai.TOOL_RESULT_CHAR_LIMIT + 500

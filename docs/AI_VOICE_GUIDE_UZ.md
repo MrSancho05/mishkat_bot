@@ -139,21 +139,21 @@ Har bir amal uchun alohida karta chiqadi — kerakligini ✅ tasdiqlang.
 
 ## 3. 👨‍🏫 Ustoz uchun
 
-Ustoz **faqat o‘ziga biriktirilgan guruhlar** va ularning talabalari bilan ishlaydi.
-Boshqa ustozlarning guruhlari, lidlar, guruh yaratish/o‘chirish, ustozlarni boshqarish,
-talabani butunlay o‘chirish va avvalgi qarzlar ustoz uchun **yopiq**.
+Ustoz menyusida **faqat 4 ta tugma** bor (➕ Boshqa yo‘q):
+📋 **Yo‘qlama qilish** · 📝 **Dars mavzusi** · 📚 **Uyga vazifa** · 💳 **To‘lovni tasdiqlash**.
+AI yordamchi ham Ustoz uchun **faqat shu 4 bo‘lim** bilan ishlaydi va faqat o‘ziga
+biriktirilgan guruhlar doirasida.
 
 Ustoz uchun ruxsat etilgan buyruqlar:
-- Ko‘rish: «Mening guruhlarim», «Bugungi darslarim», «Frontend_1 talabalari va ota-onalari telefonlari», «Guruhimdagi qarzdorlar», «Ali ning to‘lanmagan dars sanalari», «Saqlangan mavzular»
-- Yo‘qlama: «Bugun hamma keldi, faqat Ali kelmadi», «Kecha Frontend_1 da Bobur kelmadi», «25.11 yo‘qlamasini o‘chir»
-- To‘lov: «Ali Valiyevning to‘lovini tasdiqla», «Ali ning Noyabr to‘lovini bekor qil»
-- Mavzu: «Bugungi mavzu: Loops, reja: amaliy mashq», «25.11 mavzusini o‘chir»
-- Talabalar: «Ali ning telefonini o‘zgartir», «Ali uchun ulash havolasi», «Ali ni zaxiraga o‘tkaz», «Ali ni Frontend_2 ga o‘tkaz» (ikkala guruh ham sizniki bo‘lishi kerak), «Guruh uchun taklif havolasi»
-- Qo‘ng‘iroq va ma’lumot: «Ali ga telefon qil», «Ali ning otasiga qo‘ng‘iroq», «Ali haqida to‘liq ma’lumot»
-- E’lon va bayram (faqat o‘z guruhlaringiz): «Guruhimga e’lon: ertaga test», «8-dekabr bayram, dars bo‘lmaydi»
+- Yo‘qlama: «Bugun hamma keldi, faqat Ali kelmadi», «Kecha Frontend_1 da Bobur kelmadi», «25.11 yo‘qlamasini o‘chir», «Bugungi dars bo‘lmaydi», «Qo‘shimcha dars qo‘sh», «Bugun qaysi guruhlarda dars bor?»
+- Dars mavzusi: «Bugungi mavzu: Loops, reja: amaliy mashq», «Saqlangan mavzular», «25.11 mavzusini o‘chir»
 - Uyga vazifa: «Uyga vazifa: 12-mashq»
-- Qarz eslatmasi: «Ali ga qarz eslatmasi yubor», «Guruhimdagi barcha qarzdorlarga eslatma»
-- Til: «Kirillchaga o‘t»
+- To‘lovni tasdiqlash: «Ali Valiyevning to‘lovini tasdiqla», «Ali qisman 200 ming to‘ladi», «Ali ning Noyabr to‘lovini bekor qil»
+- Kartani tasdiqlash: «Ha» / «Tasdiq» / «Bekor»
+
+Oylik / Darslarim, Jadval, Mening guruhlarim, talaba qo‘shish / tahrirlash / o‘tkazish /
+zaxira / havola, qo‘ng‘iroq va kontaktlar, qarzdorlar va qarz eslatmasi, Ma'lumotlarim,
+Til, e’lonlar va so‘rovlar Ustoz uchun **yopiq** — bu masalalarni administrator hal qiladi.
 
 ---
 

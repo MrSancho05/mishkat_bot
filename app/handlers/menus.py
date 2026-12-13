@@ -1,10 +1,11 @@
 """
 Simplified role menus (Admin / Ustoz) and their small report screens.
 
-Every older section is still reachable: the main reply keyboards only show the
-essential buttons, and "➕ Boshqa" / "💳 To‘lovlar & Qarzdorlar" open reply
-sub-menus whose buttons are the original menu buttons (handled by their own
-routers exactly as before). "🏠 Asosiy menyu" always returns home.
+Admin: the main reply keyboard shows the essential buttons, and "➕ Boshqa" /
+"💳 To‘lovlar & Qarzdorlar" open reply sub-menus whose buttons are the original
+menu buttons (handled by their own routers exactly as before).
+Ustoz: exactly 4 buttons (Yo‘qlama, Dars mavzusi, Uyga vazifa, To‘lovni
+tasdiqlash) — there is no teacher "➕ Boshqa". "🏠 Asosiy menyu" returns home.
 """
 
 import asyncio
@@ -32,7 +33,7 @@ from app.keyboards import (
     admin_money_menu_kb,
     admin_more_menu_kb,
     get_main_menu_kb,
-    teacher_more_menu_kb,
+    teacher_menu_kb,
     year_rollover_kb,
 )
 from app.locales import MONTHS_UZ, button_texts, t
@@ -292,10 +293,16 @@ async def cmd_more_menu(message: Message, state: FSMContext) -> None:
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
     role = await _active_role(user_id)
-    if role == "teacher":
-        markup = teacher_more_menu_kb(lang)
-    elif await _is_admin(user_id):
+    if await _is_admin(user_id):
         markup = admin_more_menu_kb(lang)
+    elif role == "teacher":
+        # Ustoz: no ➕ Boshqa at all — only the 4 core buttons exist.
+        await message.answer(
+            t("teacher_scope_blocked", lang),
+            reply_markup=teacher_menu_kb(lang),
+            parse_mode="HTML",
+        )
+        return
     else:
         return
     await message.answer(t("more_menu_title", lang), reply_markup=markup, parse_mode="HTML")

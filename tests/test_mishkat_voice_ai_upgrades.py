@@ -578,20 +578,21 @@ def test_tool_results_are_summarized():
 # ----------------------------------------------------------------------
 
 
+# 👨‍🏫 Ustoz keeps only the 4 core domains (yo'qlama / mavzu / vazifa / to'lov).
 NEW_TOOLS = {
-    "prepare_add_student": {"admin", "teacher"},
+    "prepare_add_student": {"admin"},
     "prepare_cancel_today_lesson": {"admin", "teacher"},
     "prepare_extra_lesson": {"admin", "teacher"},
     "prepare_group_settings": {"admin"},
     "prepare_mark_legacy_paid": {"admin"},
-    "prepare_remind_all_debtors": {"admin", "teacher"},
-    "list_pending_requests": {"admin", "teacher"},
-    "prepare_request_decision": {"admin", "teacher"},
-    "prepare_role_toggle": {"admin", "teacher", "student", "parent"},
+    "prepare_remind_all_debtors": {"admin"},
+    "list_pending_requests": {"admin"},
+    "prepare_request_decision": {"admin"},
+    "prepare_role_toggle": {"admin", "student", "parent"},
     "prepare_year_rollover": {"admin"},
     "today_report": {"admin"},
-    "prepare_edit_own_profile": {"admin", "teacher", "student", "parent"},
-    "get_courses_info": {"admin", "teacher", "student", "parent"},
+    "prepare_edit_own_profile": {"admin", "student", "parent"},
+    "get_courses_info": {"admin", "student", "parent"},
 }
 
 

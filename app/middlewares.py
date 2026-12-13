@@ -299,7 +299,10 @@ class CallbackTokenResolverMiddleware(BaseMiddleware):
 # ----------------------------------------------------------------------
 
 ROLE_SWITCH_TEXTS: set[str] = button_texts("btn_role_switch")
-_MAIN_MENU_MARKER_TEXTS: set[str] = button_texts("btn_change_lang", "btn_home")
+# The 4-button Ustoz menu has neither 🌐 nor 🏠, so its 📋 Yo‘qlama button marks it.
+_MAIN_MENU_MARKER_TEXTS: set[str] = button_texts(
+    "btn_change_lang", "btn_home", "menu_teacher_attendance"
+)
 
 
 class MainAdminRoleSwitchMenuMiddleware(BaseRequestMiddleware):
@@ -902,6 +905,82 @@ class ObserverReadOnlyMiddleware(BaseMiddleware):
                 await event.answer(_HTML_TAG_RE.sub("", t("observer_readonly", lang))[:190], show_alert=True)
             except Exception:
                 _mw_logger.debug("observer callback notice failed", exc_info=True)
+            return None
+
+        return await handler(event, data)
+
+
+# ----------------------------------------------------------------------
+# 👨‍🏫 Ustoz: only the 4 core sections (Yo‘qlama, Dars mavzusi, Uyga vazifa,
+# To‘lovni tasdiqlash). Admins (also in Ustoz mode) are never restricted.
+# ----------------------------------------------------------------------
+
+
+class TeacherScopeMiddleware(BaseMiddleware):
+    """
+    Blocks every removed teacher feature for plain teachers: reply buttons of
+    the old «➕ Boshqa» / admin / student sections, inline callbacks of the
+    student / group / profile / debt panels and their half-finished forms.
+    The 4 core flows, /start, 🏠 / ⬅️ / ❌ navigation and AI chat are untouched.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        from app.teacher_scope import (
+            is_restricted_teacher,
+            is_teacher_blocked_callback,
+            is_teacher_blocked_state,
+            is_teacher_blocked_text,
+        )
+
+        user = getattr(event, "from_user", None)
+        if user is None:
+            return await handler(event, data)
+
+        state: Optional[FSMContext] = data.get("state")
+        if isinstance(event, Message):
+            if event.chat.type != "private":
+                return await handler(event, data)
+            text = (event.text or "").strip()
+            blocked = is_teacher_blocked_text(text)
+            state_name = await state.get_state() if (state is not None and not blocked) else None
+            stale_form = bool(
+                not text.startswith("/") and is_teacher_blocked_state(state_name)
+            )
+            if not (blocked or stale_form) or not await is_restricted_teacher(user.id):
+                return await handler(event, data)
+            from app.keyboards import teacher_menu_kb
+
+            if state is not None:
+                await state.clear()
+            lang = await get_user_lang(user.id)
+            _mw_logger.info("Teacher scope: blocked message %r for user_id=%s", text[:40], user.id)
+            await event.answer(
+                t("teacher_scope_blocked", lang),
+                reply_markup=teacher_menu_kb(lang),
+                parse_mode="HTML",
+            )
+            return None
+
+        if isinstance(event, CallbackQuery):
+            if not is_teacher_blocked_callback(event.data) or not await is_restricted_teacher(user.id):
+                return await handler(event, data)
+            if state is not None:
+                state_name = await state.get_state()
+                if is_teacher_blocked_state(state_name):
+                    await state.clear()
+            lang = await get_user_lang(user.id)
+            _mw_logger.info(
+                "Teacher scope: blocked callback %r for user_id=%s", str(event.data)[:40], user.id
+            )
+            try:
+                await event.answer(t("teacher_scope_blocked_short", lang), show_alert=True)
+            except Exception:
+                _mw_logger.debug("teacher scope callback notice failed", exc_info=True)
             return None
 
         return await handler(event, data)

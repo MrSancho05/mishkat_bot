@@ -506,6 +506,20 @@ async def handle_quick_command(
     user_id = message.from_user.id
     full_name = message.from_user.full_name or str(user_id)
     if kind in {"cyrl", "latn"}:
+        if role == "teacher":
+            from app.teacher_scope import is_restricted_teacher
+
+            if await is_restricted_teacher(user_id):
+                # 👨‍🏫 Ustoz: language switching is not one of the 4 sections.
+                from app.keyboards import teacher_menu_kb
+                from app.locales import t as _lt
+
+                await message.answer(
+                    _lt("teacher_scope_blocked", lang),
+                    reply_markup=teacher_menu_kb(lang),
+                    parse_mode="HTML",
+                )
+                return True
         await set_user_lang(user_id, kind)
         logger.info("[AI] quick script switch user=%s -> %s", user_id, kind)
         await _send_lang_menu(message, role, kind)
