@@ -8868,6 +8868,87 @@ class SheetsManager:
             self._cycle_snapshot_cache.clear()
             return True
 
+    PAYMENT_HISTORY_SHEET = "Tolov_Tarixi"
+    PAYMENT_HISTORY_HEADERS = [
+        "ID", "Talaba_ID", "F.I.O.", "Guruh", "Summa", "Davr",
+        "Sana_Vaqt", "Tasdiqlagan", "Rol",
+    ]
+    LEGACY_QUEUE_SHEET = "Eski_Qarzlar"
+    LEGACY_QUEUE_HEADERS = [
+        "Talaba_ID", "F.I.O.", "Guruh", "Navbat", "Davr", "Qoldiq_Summa",
+        "Asl_Summa", "Yaratilgan",
+    ]
+
+    def append_payment_history_row(self, row: dict[str, Any]) -> bool:
+        """📜 To'lov tarixi: one ledger row appended to the Tolov_Tarixi sheet."""
+        with self._lock:
+            ws = self._get_or_create_worksheet(
+                self.PAYMENT_HISTORY_SHEET,
+                headers=self.PAYMENT_HISTORY_HEADERS,
+                rows=1000,
+                cols=len(self.PAYMENT_HISTORY_HEADERS),
+            )
+            self._retry_sheets_op(
+                ws.append_row,
+                [
+                    str(row.get("id") or ""),
+                    str(row.get("student_id") or ""),
+                    str(row.get("student_name") or ""),
+                    str(row.get("group_name") or ""),
+                    int(row.get("amount") or 0),
+                    str(row.get("target_period_label") or ""),
+                    "'" + str(row.get("confirmed_at") or ""),
+                    str(row.get("confirmed_by_name") or ""),
+                    str(row.get("confirmed_by_role") or ""),
+                ],
+                value_input_option="USER_ENTERED",
+            )
+            return True
+
+    def sync_legacy_debt_queue(
+        self, student_id: str, student_name: str, group_name: str, rows: list[dict[str, Any]]
+    ) -> bool:
+        """
+        FIFO old-debt queue mirror: the student's unpaid legacy months are
+        rewritten in chronological order ("1-eski oy", "2-eski oy" ...).
+        """
+        sid = str(student_id or "").strip()
+        if not sid:
+            return False
+        with self._lock:
+            ws = self._get_or_create_worksheet(
+                self.LEGACY_QUEUE_SHEET,
+                headers=self.LEGACY_QUEUE_HEADERS,
+                rows=500,
+                cols=len(self.LEGACY_QUEUE_HEADERS),
+            )
+            values = self._retry_sheets_op(ws.get_all_values) or []
+            kept = [
+                list(r) for r in values[1:]
+                if r and str(r[0]).strip() and str(r[0]).strip() != sid
+            ]
+            for idx, row in enumerate(rows, start=1):
+                kept.append([
+                    sid,
+                    student_name or str(row.get("student_name") or ""),
+                    group_name or str(row.get("group_name") or ""),
+                    f"{idx}-eski oy",
+                    str(row.get("cycle_label") or ""),
+                    int(row.get("amount") or 0),
+                    int(row.get("original_amount") or row.get("amount") or 0),
+                    str(row.get("created_at") or "")[:16].replace("T", " "),
+                ])
+            width = len(self.LEGACY_QUEUE_HEADERS)
+            body = [list(self.LEGACY_QUEUE_HEADERS)] + [
+                (r + [""] * width)[:width] for r in kept
+            ]
+            # Pad with blank rows so stale rows below the new end are erased.
+            body += [[""] * width for _ in range(max(0, len(values) - len(body)))]
+            self._retry_sheets_op(
+                ws.update, "A1", body, value_input_option="RAW"
+            )
+            return True
+
     async def a_record_partial_payment(
         self,
         student_id: str,

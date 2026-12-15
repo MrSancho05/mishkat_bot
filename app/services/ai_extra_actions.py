@@ -427,19 +427,26 @@ async def _exec_group_daily_lessons(bot: Any, actor_id: int, actor_name: str, pa
 async def exec_legacy_paid(bot: Any, actor_id: int, actor_name: str, payload: dict[str, Any], lang: str) -> str:
     if not await _is_admin(actor_id):
         return _l(lang, "⛔️ Bu amal uchun ruxsatingiz yo‘q.", "⛔️ Бу амал учун рухсатингиз йўқ.")
-    from app.handlers.students import _notify_legacy_paid
+    from app.handlers.students import _legacy_close_fifo, _legacy_unpaid_history
 
     debt_id = int(payload.get("debt_id") or 0)
     paid = bool(payload.get("paid", True))
     debt = await database.get_legacy_debt(debt_id)
     if not debt:
         return _fail(lang, "avvalgi qarz topilmadi", "аввалги қарз топилмади")
-    await database.set_legacy_debt_paid(debt_id, paid)
     if paid:
-        await _notify_legacy_paid(bot, debt)
+        # FIFO: the oldest unpaid legacy month is closed first.
+        res = await _legacy_close_fifo(bot, actor_id, actor_name, debt, debt_id)
+        if not res.get("ok"):
+            return _fail(lang, "avvalgi qarz topilmadi", "аввалги қарз топилмади")
+        closed = res.get("row") or debt
+        debt_id = int(closed.get("id") or debt_id)
+        label = html.escape(str(closed.get("cycle_label") or payload.get("label") or ""))
+        prefix = f"{res['lock_notice_' + lang]}\n" if res.get("rerouted") else ""
+        return prefix + _l(lang, f"✅ Avvalgi qarz #{debt_id} ({label}) to‘landi deb belgilandi.", f"✅ Аввалги қарз #{debt_id} ({label}) тўланди деб белгиланди.")
+    await database.set_legacy_debt_paid(debt_id, False)
+    await _legacy_unpaid_history(actor_id, actor_name, debt)
     label = html.escape(str(debt.get("cycle_label") or payload.get("label") or ""))
-    if paid:
-        return _l(lang, f"✅ Avvalgi qarz #{debt_id} ({label}) to‘landi deb belgilandi.", f"✅ Аввалги қарз #{debt_id} ({label}) тўланди деб белгиланди.")
     return _l(lang, f"↩️ Avvalgi qarz #{debt_id} ({label}) qayta to‘lanmagan qilindi.", f"↩️ Аввалги қарз #{debt_id} ({label}) қайта тўланмаган қилинди.")
 
 
@@ -675,3 +682,45 @@ async def exec_observer_remove(bot: Any, actor_id: int, actor_name: str, payload
     if not ok:
         return t(key, lang)
     return tr("done_observer_remove", lang, name=html.escape(str(payload.get("name") or name)))
+
+
+# ----------------------------------------------------------------------
+# 🔗 Ota–Bola family link (link / update relation / unlink)
+# ----------------------------------------------------------------------
+
+
+async def exec_family_link(bot: Any, actor_id: int, actor_name: str, payload: dict[str, Any], lang: str) -> str:
+    if not await _is_admin(actor_id):
+        return _l(lang, "⛔️ Bu amal uchun ruxsatingiz yo‘q.", "⛔️ Бу амал учун рухсатингиз йўқ.")
+    from app.handlers.family_history import _link_done_text, create_link
+    from app.services.fin_texts import ft as fin_ft
+
+    sid = str(payload.get("student_id") or "")
+    target_id = int(payload.get("target_id") or 0)
+    mode = str(payload.get("mode") or "link")
+    key = str(payload.get("relation_key") or "other")
+    custom = str(payload.get("relation_label") or "")
+    links = await database.get_family_links_for_student(sid)
+    link = next((lk for lk in links if int(lk["target_telegram_id"]) == target_id), None)
+    if mode == "unlink":
+        if not link:
+            return fin_ft("fam_not_found", lang)
+        await database.delete_family_link(int(link["id"]))
+        return fin_ft(
+            "fam_unlinked",
+            lang,
+            student_name=html.escape(str(link.get("student_name") or sid)),
+            target_name=html.escape(str(payload.get("target_name") or target_id)),
+        )
+    if mode == "update" and link:
+        from app.services.fin_texts import relation_label
+
+        await database.update_family_link_relation(
+            int(link["id"]), key, custom if key == "other" else relation_label(key, "", "latn")
+        )
+        fresh = await database.get_family_link(int(link["id"])) or link
+        return await _link_done_text(fresh, lang, "fam_updated")
+    created = await create_link(bot, actor_id, sid, target_id, key, custom)
+    if not created:
+        return fin_ft("fam_not_found", lang)
+    return await _link_done_text(created, lang)

@@ -1022,6 +1022,22 @@ async def _send_cycle_fee_notices(
                 dedupe=("cycle_fee_parent", group_name, sid, cycle_title),
             ):
                 parents_sent += 1
+        # 🔗 Linked family bot users: separate, clearly titled fee notice.
+        try:
+            from app.services import family_links
+
+            await family_links.notify_family_links(
+                bot,
+                sid,
+                "fee",
+                student_name=stu_name,
+                group=group_name,
+                period=format_cycle_title(cycle_title, "latn"),
+                amount=int(item.get("amount") or 0),
+                exclude=[stu_cid] + [c for c, _n in _collect_parent_targets(student, stu_cid)],
+            )
+        except Exception:
+            logger.exception("Family fee notice failed for %s", sid)
     logger.info(
         "[CYCLE_FEE] %s %r notices: students=%d parents=%d",
         group_name,

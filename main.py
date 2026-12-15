@@ -17,6 +17,7 @@ from app.handlers.groups_info import router as groups_info_router
 from app.handlers.guest import router as guest_router
 from app.handlers.menus import router as menus_router
 from app.handlers.money import router as money_router
+from app.handlers.family_history import router as family_history_router
 from app.handlers.observers import router as observers_router
 from app.handlers.parent_join import router as parent_join_router
 from app.handlers.payments import router as payments_router
@@ -131,6 +132,8 @@ async def main() -> None:
     dp.include_router(observers_router)
     # "Oxiriga 000 qo'shilsinmi?" answers of every money input (payments, fees, AI).
     dp.include_router(money_router)
+    # 📜 To'lov tarixi + 🔗 Ota–Bola family links (own callbacks / FSM states).
+    dp.include_router(family_history_router)
     dp.include_router(menus_router)
     dp.include_router(parent_join_router)
     dp.include_router(guest_router)

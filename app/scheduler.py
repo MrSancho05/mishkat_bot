@@ -1962,6 +1962,25 @@ async def weekly_debt_reminder(bot: Bot) -> None:
             ):
                 p_bucket.append(item)
 
+        # 🔗 Linked family bot users: separate, clearly titled weekly reminder.
+        try:
+            from app.announcements import family_debt_details
+            from app.services import family_links
+
+            if await family_links.links_for_student(stu_id):
+                await family_links.notify_family_links(
+                    bot,
+                    stu_id,
+                    "reminder",
+                    student_name=student_name,
+                    group=group_raw,
+                    amount=int(total),
+                    details=family_debt_details(child_debt or {}),
+                    exclude=[stu_chat_id, *parent_cids],
+                )
+        except Exception:
+            logger.exception("Family weekly reminder failed for %s", stu_id)
+
     # 1) Student DMs (one reminder per unpaid group, upfront Lesson-1 wording)
     for stu_cid, s_items in student_payloads.items():
         s_lang = await get_user_lang(stu_cid)

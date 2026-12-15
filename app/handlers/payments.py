@@ -19,6 +19,9 @@ from aiogram.types import (
 )
 
 from app.services import money_input
+from app.services import debt_queue, family_links, payment_history
+from app.services.fin_texts import ft as fin_ft
+from app.services.fin_texts import money as fin_money
 from app.services.money_input import currency as _money_currency
 from app.services.money_input import format_amount as _money_format_amount
 from app import config
@@ -633,7 +636,9 @@ def _fetch_full_cycle_history_sync(
             title = c["cycle_title"]
             if title not in seen_titles:
                 seen_titles.add(title)
-                cycles.append(_enrich_cycle_with_weekdays(c, yr))
+                enriched = _enrich_cycle_with_weekdays(c, yr)
+                enriched["cycle_year"] = yr
+                cycles.append(enriched)
 
     # Prorated ("🆕 Bugundan qo‘shildi") cycles of this student in this group.
     group_key = group_name.strip().lower()
@@ -1203,6 +1208,19 @@ async def _broadcast_payment_event(
             )
             failed_parents.append((p_cid, f"ota-ona: {_humanize_delivery_error(exc)}"))
 
+    if is_confirm and student_id:
+        # 🔗 Linked family bot users get their own clearly titled copy.
+        await family_links.notify_family_links(
+            bot,
+            student_id,
+            "payment",
+            student_name=stu_name,
+            group=group_name,
+            period=cycle_title,
+            amount=int(paid_amount or monthly_fee or 0),
+            exclude=[c for c in (stu_cid, actor_user_id, *notified_parents) if c],
+        )
+
     if failed_parents:
         await _notify_admins_delivery_failure(
             bot=bot,
@@ -1351,12 +1369,24 @@ async def cb_payment_select_student(callback: CallbackQuery, state: FSMContext) 
     cycles = await asyncio.to_thread(
         _fetch_full_cycle_history_sync, group_name, student_id
     )
+    debt_raw = str(student.get("Qarzdor_Oylar", "")).strip()
     if not cycles:
-        await callback.answer(t("error_generic", lang), show_alert=True)
+        # No cycle rows yet, but old (legacy) months may still be owed.
+        queue = await _fifo_queue_for([], student_id, data.get("monthly_fee"))
+        if not queue["items"]:
+            await callback.answer(t("error_generic", lang), show_alert=True)
+            return
+        await state.update_data(
+            student_id=student_id,
+            student_name=student["F.I.O."],
+            student_debts=debt_raw,
+            cycles=[],
+        )
+        await _show_fifo_card(callback.message, state, queue, lang, edit=True)
+        await callback.answer()
         return
 
     cycles.sort(key=lambda c: (c["is_paid"], c["cycle_number"]))
-    debt_raw = str(student.get("Qarzdor_Oylar", "")).strip()
 
     await state.set_state(PaymentStates.selecting_cycle)
     await state.update_data(
@@ -1365,10 +1395,8 @@ async def cb_payment_select_student(callback: CallbackQuery, state: FSMContext) 
         student_debts=debt_raw,
         cycles=cycles,
     )
-    await callback.message.edit_text(
-        t("payment_select_cycle", lang),
-        reply_markup=_cycles_selection_kb(cycles, lang),
-    )
+    text, markup = await _cycle_list_view(cycles, student_id, data.get("monthly_fee"), lang)
+    await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await callback.answer()
 
 
@@ -1417,6 +1445,14 @@ async def cb_payment_select_cycle(callback: CallbackQuery, state: FSMContext) ->
     debt_raw: str = data.get("student_debts", "")
     cycle = cycles[cycle_idx]
 
+    if not cycle.get("is_paid"):
+        queue = await _fifo_queue_for(cycles, student_id, monthly_fee)
+        if debt_queue.blocks(queue, str(cycle.get("cycle_title") or "")):
+            # 🔒 Newer month picked while an older one is unpaid -> oldest first.
+            await _show_fifo_card(callback.message, state, queue, lang, edit=True)
+            await callback.answer()
+            return
+
     await state.set_state(PaymentStates.confirming)
     await state.update_data(selected_cycle_idx=cycle_idx)
 
@@ -1454,10 +1490,10 @@ async def cb_payment_back_to_cycle(callback: CallbackQuery, state: FSMContext) -
     data = await state.get_data()
     cycles: list[dict[str, Any]] = data.get("cycles", [])
     await state.set_state(PaymentStates.selecting_cycle)
-    await callback.message.edit_text(
-        t("payment_select_cycle", lang),
-        reply_markup=_cycles_selection_kb(cycles, lang),
+    text, markup = await _cycle_list_view(
+        cycles, str(data.get("student_id") or ""), data.get("monthly_fee"), lang
     )
+    await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     await callback.answer()
 
 
@@ -1540,6 +1576,49 @@ async def cb_payment_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+async def _fifo_queue_for(
+    cycles: list[dict[str, Any]], student_id: str, monthly_fee: Optional[int]
+) -> dict[str, Any]:
+    """FIFO queue of a student from already loaded cycles + SQLite legacy rows."""
+    try:
+        legacy_rows = await get_legacy_debts(student_id)
+    except Exception:
+        logger.exception("Legacy debts lookup failed for %s", student_id)
+        legacy_rows = []
+    return debt_queue.build_queue(
+        cycles or [], legacy_rows, monthly_fee or None, _get_default_monthly_fee()
+    )
+
+
+async def _record_history(
+    actor_id: int,
+    actor_name: str,
+    student_id: str,
+    student_name: str,
+    group_name: str,
+    amount: int,
+    period_label: str,
+) -> None:
+    """📜 To'lov tarixi row (SQLite + Tolov_Tarixi sheet); never raises."""
+    if not amount:
+        return
+    try:
+        role = "Admin" if await _is_admin(actor_id) else "Ustoz"
+    except Exception:
+        role = "Ustoz"
+    await payment_history.record_payment(
+        student_id,
+        int(amount),
+        period_label,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        actor_role=role,
+        student_name=student_name,
+        group_name=group_name,
+        sheets=get_sheets_manager(),
+    )
+
+
 async def execute_payment_confirmation(
     bot: Any,
     actor_id: int,
@@ -1548,8 +1627,13 @@ async def execute_payment_confirmation(
     student_id: str,
     cycle_title: str,
     revert: bool = False,
+    enforce_fifo: bool = True,
+    period_label: Optional[str] = None,
 ) -> dict[str, Any]:
     """
+    FIFO: while the student has an older unpaid month (legacy debt or an
+    earlier cycle) the newer month cannot be confirmed directly ->
+    {"ok": False, "reason": "old_debt_first", "notice": "⚠️ ..."}.
     revert=False: the exact "✅ To'lovni tasdiqlash" flow; revert=True: the exact
     "↩️ To'lovni bekor qilish" flow (red cells back, debt restored,
     AUDIT_PAYMENT_REVERTED, revert notices). Without the inline UI (used by the
@@ -1580,6 +1664,19 @@ async def execute_payment_confirmation(
     fee_digits = re.sub(r"[^\d]", "", str(group.get("Oylik_Tolov_Summa") or ""))
     monthly_fee = int(fee_digits) if fee_digits else _get_default_monthly_fee()
     amount = int(cycle["prorated_amount"]) if cycle.get("prorated_amount") else monthly_fee
+    queue = await _fifo_queue_for(cycles, student_id, monthly_fee)
+    if not revert and enforce_fifo and debt_queue.blocks(queue, cycle_title):
+        return {
+            "ok": False,
+            "reason": "old_debt_first",
+            "amount": 0,
+            "notice": debt_queue.lock_notice(queue),
+            "old_count": queue["old_count"],
+            "old_sum": queue["old_sum"],
+        }
+    history_label = period_label or debt_queue.label_for_cycle(
+        queue, cycle_title, _format_cycle_display_title(cycle, "latn")
+    )
     partial = None if revert else await get_partial_payment(student_id, cycle_title)
     already_paid = int(partial["paid_amount"]) if partial else 0
 
@@ -1601,6 +1698,15 @@ async def execute_payment_confirmation(
         amount=amount,
         details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
         actor_name=actor_name,
+    )
+    await _record_history(
+        actor_id,
+        actor_name,
+        student_id,
+        student_name,
+        group_name,
+        -amount if revert else amount,
+        fin_ft("hist_revert_label", "latn", period=history_label) if revert else history_label,
     )
     fresh = await sheets.a_get_student_by_id(student_id) or student
     await _broadcast_payment_event(
@@ -1645,6 +1751,15 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
     if cycle.get("is_paid"):
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
+    queue = await _fifo_queue_for(cycles, student_id, monthly_fee)
+    if debt_queue.blocks(queue, cycle_title):
+        # 🔒 Current month locked: route to the oldest unpaid month first.
+        await _show_fifo_card(callback.message, state, queue, lang, edit=True)
+        await callback.answer(debt_queue.lock_notice(queue, lang), show_alert=True)
+        return
+    history_label = debt_queue.label_for_cycle(
+        queue, cycle_title, _format_cycle_display_title(cycle, "latn")
+    )
     partial = await get_partial_payment(student_id, cycle_title)
 
     ok = await sheets.a_confirm_student_payment(
@@ -1657,17 +1772,27 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
         return
     await clear_partial_payment(student_id, cycle_title)
 
+    confirmed_amount = max(
+        0,
+        _cycle_due_amount(cycle, monthly_fee)
+        - (int(partial["paid_amount"]) if partial else 0),
+    )
     await log_audit_event(
         actor_id=user_id,
         action=AUDIT_PAYMENT_CONFIRMED,
         target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
-        amount=max(
-            0,
-            _cycle_due_amount(cycle, monthly_fee)
-            - (int(partial["paid_amount"]) if partial else 0),
-        ),
+        amount=confirmed_amount,
         details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
         actor_name=callback.from_user.full_name or "",
+    )
+    await _record_history(
+        user_id,
+        callback.from_user.full_name or "",
+        student_id,
+        student_name,
+        group_name,
+        confirmed_amount,
+        history_label,
     )
 
     student = await sheets.a_get_student_by_id(student_id)
@@ -1765,6 +1890,17 @@ async def _notify_partial_payment(
             )
         except Exception:
             logger.exception("Partial payment notice failed for chat_id=%s", cid)
+    await family_links.notify_family_links(
+        bot,
+        str(student.get("Talaba_ID") or ""),
+        "payment",
+        student_name=stu_name,
+        group=group_name,
+        period=cycle_title,
+        amount=max(0, int(paid)),
+        details="",
+        exclude=recipients + [actor_user_id],
+    )
 
 
 async def _partial_context(
@@ -1793,6 +1929,8 @@ async def _partial_context(
     return {
         "sheets": sheets,
         "cycle": cycle,
+        "cycles": cycles,
+        "fee": _parse_group_fee(group) or None,
         "student": student,
         "due": due,
         "already": already,
@@ -1846,9 +1984,13 @@ async def execute_partial_payment(
     student_id: str,
     cycle_title: str,
     amount: int,
+    enforce_fifo: bool = True,
+    period_label: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Records a payment of `amount` UZS for one unpaid cycle (buttons + AI).
+    FIFO: refused with reason "old_debt_first" while an older month is unpaid
+    (use debt_queue.settle_fifo, which pays the oldest month first).
     amount < remaining  -> partial: the new cumulative paid_amount and
                            remaining_debt are written to the cycle's To'lov
                            cell in Google Sheets and to SQLite (atomically);
@@ -1872,14 +2014,28 @@ async def execute_partial_payment(
     due, already = ctx["due"], ctx["already"]
     remaining_before = max(0, due - already)
     result["due"] = due
+    queue = await _fifo_queue_for(ctx["cycles"], student_id, ctx["fee"])
+    if enforce_fifo and debt_queue.blocks(queue, cycle_title):
+        result["reason"] = "old_debt_first"
+        result["notice"] = debt_queue.lock_notice(queue)
+        return result
+    history_label = period_label or debt_queue.label_for_cycle(
+        queue, cycle_title, _format_cycle_display_title(ctx["cycle"], "latn")
+    )
 
     if amount >= remaining_before:
+        extra: dict[str, Any] = {}
+        if not enforce_fifo:
+            extra["enforce_fifo"] = False
+        if period_label:
+            extra["period_label"] = period_label
         full = await execute_payment_confirmation(
-            bot, actor_id, actor_name, group_name, student_id, cycle_title
+            bot, actor_id, actor_name, group_name, student_id, cycle_title, **extra
         )
         result.update(
             ok=bool(full.get("ok")),
             reason=str(full.get("reason") or ""),
+            notice=str(full.get("notice") or ""),
             full=True,
             paid_amount=due if full.get("ok") else already,
             remaining_debt=0 if full.get("ok") else remaining_before,
@@ -1905,6 +2061,9 @@ async def execute_partial_payment(
             f"To'langan: {saved['paid_amount']}; Qolgan qarz: {saved['remaining_debt']}"
         ),
         actor_name=actor_name,
+    )
+    await _record_history(
+        actor_id, actor_name, student_id, student_name, group_name, amount, history_label
     )
     await _notify_partial_payment(
         bot,
@@ -1965,6 +2124,7 @@ async def execute_partial_payment_edit(
         result.update(
             ok=bool(full.get("ok")),
             reason=str(full.get("reason") or ""),
+            notice=str(full.get("notice") or ""),
             full=True,
             paid_amount=due if full.get("ok") else old_paid,
             remaining_debt=0 if full.get("ok") else max(0, due - old_paid),
@@ -1989,6 +2149,15 @@ async def execute_partial_payment_edit(
             f"Guruh: {group_name}; Sikl: {cycle_title}; Qolgan qarz: {saved['remaining_debt']}"
         ),
         actor_name=actor_name,
+    )
+    await _record_history(
+        actor_id,
+        actor_name,
+        student_id,
+        student_name,
+        group_name,
+        new_paid - old_paid,
+        f"{_format_cycle_display_title(ctx['cycle'], 'latn')} (tuzatish)",
     )
     await _notify_partial_payment(
         bot,
@@ -2045,6 +2214,11 @@ async def cb_payment_partial_start(callback: CallbackQuery, state: FSMContext) -
     if picked is None:
         return
     student_id, cycle_idx, cycle, data = picked
+    queue = await _fifo_queue_for(data.get("cycles") or [], student_id, data.get("monthly_fee"))
+    if debt_queue.blocks(queue, str(cycle.get("cycle_title") or "")):
+        await _show_fifo_card(callback.message, state, queue, lang, edit=True)
+        await callback.answer(debt_queue.lock_notice(queue, lang), show_alert=True)
+        return
     due = _cycle_due_amount(cycle, data.get("monthly_fee"))
     existing = await get_partial_payment(student_id, cycle["cycle_title"])
     paid = int(existing["paid_amount"]) if existing else 0
@@ -2129,9 +2303,13 @@ async def _apply_partial_amount(
         str(cycle["cycle_title"]),
         amount,
     )
+    if not res["ok"] and res.get("reason") == "old_debt_first" and not edit:
+        # Older month unpaid: the amount goes to the oldest month first.
+        await _apply_fifo_amount(target, state, user_id, actor_name, lang, amount)
+        return
     if not res["ok"]:
         await state.set_state(PaymentStates.confirming)
-        await target.answer(t("error_generic", lang))
+        await target.answer(str(res.get("notice") or "") or t("error_generic", lang))
         return
     display_title = _format_cycle_display_title(cycle, lang)
     student_name = str(data.get("student_name") or "")
@@ -2234,6 +2412,253 @@ async def _resolve_pay_partial_edit(target, state, user, lang, amount, context) 
     )
 
 
+# ----------------------------------------------------------------------
+# 🔒 FIFO: oldest unpaid month first ("1-eski oy", "2-eski oy" ...)
+# ----------------------------------------------------------------------
+
+
+async def _cycle_list_view(
+    cycles: list[dict[str, Any]], student_id: str, monthly_fee: Optional[int], lang: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Cycle picker; with old debt the ⚠️ notice + a top "1-eski oy" button."""
+    markup = _cycles_selection_kb(cycles, lang)
+    text = t("payment_select_cycle", lang)
+    if not student_id:
+        return text, markup
+    queue = await _fifo_queue_for(cycles, student_id, monthly_fee)
+    if not queue["old_count"]:
+        return text, markup
+    head = queue["head"] or {}
+    top = InlineKeyboardButton(
+        text=fin_ft(
+            "fifo_btn_full",
+            lang,
+            label=fin_ft("fifo_old_label", lang, n=1),
+            due=fin_money(head.get("due"), lang),
+        ),
+        callback_data="pay_fifo:open",
+    )
+    markup = InlineKeyboardMarkup(inline_keyboard=[[top], *markup.inline_keyboard])
+    return f"{debt_queue.lock_notice(queue, lang)}\n\n{text}", markup
+
+
+@router.callback_query(PaymentStates.selecting_cycle, F.data == "pay_fifo:open")
+async def cb_payment_fifo_open(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    lang = await get_user_lang(callback.from_user.id)
+    data = await state.get_data()
+    if not await _can_manage_group(callback.from_user.id, str(data.get("group_name") or "")):
+        await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+    queue = await _fifo_queue_for(
+        data.get("cycles") or [], str(data.get("student_id") or ""), data.get("monthly_fee")
+    )
+    if not queue["items"]:
+        await callback.answer(fin_ft("fifo_no_debt", lang), show_alert=True)
+        return
+    await _show_fifo_card(callback.message, state, queue, lang, edit=True)
+    await callback.answer()
+
+
+def _fifo_kb(queue: dict[str, Any], lang: str) -> InlineKeyboardMarkup:
+    head = queue.get("head") or {}
+    label = head.get("label") or ""
+    if head.get("is_old"):
+        label = fin_ft("fifo_old_label", lang, n=head.get("old_index") or 1)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=fin_ft("fifo_btn_full", lang, label=label, due=fin_money(head.get("due"), lang)),
+                    callback_data="pay_fifo:full",
+                )
+            ],
+            [InlineKeyboardButton(text=fin_ft("fifo_btn_amount", lang), callback_data="pay_fifo:amt")],
+            [
+                InlineKeyboardButton(text=t("btn_back", lang), callback_data="pay_back:cycle"),
+                InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="pay_cancel"),
+            ],
+        ]
+    )
+
+
+def _fifo_card_text(
+    queue: dict[str, Any], student_name: str, group_name: str, lang: str
+) -> str:
+    head = queue.get("head") or {}
+    label = head.get("label") or ""
+    if head.get("is_old"):
+        label = fin_ft("fifo_old_label", lang, n=head.get("old_index") or 1)
+    return fin_ft(
+        "fifo_head_card",
+        lang,
+        notice=debt_queue.lock_notice(queue, lang),
+        student_name=html.escape(student_name),
+        group=html.escape(group_name),
+        label=label,
+        source=html.escape(str(head.get("source") or "")),
+        due=fin_money(head.get("due"), lang),
+        queue=debt_queue.queue_lines(queue, lang),
+    )
+
+
+async def _show_fifo_card(
+    message: Any, state: FSMContext, queue: dict[str, Any], lang: str, edit: bool = True
+) -> None:
+    """Locked current month -> card of the oldest unpaid month with settle buttons."""
+    data = await state.get_data()
+    text = _fifo_card_text(
+        queue, str(data.get("student_name") or ""), str(data.get("group_name") or ""), lang
+    )
+    await state.set_state(PaymentStates.confirming)
+    await state.update_data(fifo_old_sum=int(queue.get("old_sum") or 0))
+    kb = _fifo_kb(queue, lang)
+    if edit:
+        try:
+            await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+            return
+        except Exception:
+            logger.debug("FIFO card edit failed; sending a new message", exc_info=True)
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+async def _refresh_payment_cycles(state: FSMContext) -> None:
+    data = await state.get_data()
+    group_name = str(data.get("group_name") or "")
+    student_id = str(data.get("student_id") or "")
+    if not group_name or not student_id:
+        return
+    try:
+        cycles = await asyncio.to_thread(_fetch_full_cycle_history_sync, group_name, student_id)
+    except Exception:
+        logger.exception("Cycle refresh failed after FIFO settlement")
+        return
+    cycles.sort(key=lambda c: (c["is_paid"], c["cycle_number"]))
+    await state.update_data(cycles=cycles)
+
+
+def _fifo_result_kb(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=t("btn_back", lang), callback_data="pay_back:cycle"),
+                InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="pay_cancel"),
+            ]
+        ]
+    )
+
+
+async def _apply_fifo_amount(
+    target: Any,
+    state: FSMContext,
+    user_id: int,
+    actor_name: str,
+    lang: str,
+    amount: Optional[int],
+    edit: bool = False,
+) -> dict[str, Any]:
+    """Runs the FIFO settlement of the student in the FSM and shows the result."""
+    data = await state.get_data()
+    group_name = str(data.get("group_name") or "")
+    student_id = str(data.get("student_id") or data.get("partial_student_id") or "")
+    if not group_name or not student_id:
+        await state.clear()
+        await target.answer(t("error_generic", lang))
+        return {"ok": False, "reason": "no_context"}
+    res = await debt_queue.settle_fifo(
+        target.bot, user_id, actor_name, group_name, student_id, amount
+    )
+    await _refresh_payment_cycles(state)
+    await state.set_state(PaymentStates.confirming)
+    text = debt_queue.render_settlement(res, lang)
+    if edit:
+        try:
+            await target.edit_text(text, reply_markup=_fifo_result_kb(lang), parse_mode="HTML")
+            return res
+        except Exception:
+            logger.debug("FIFO result edit failed; sending a new message", exc_info=True)
+    await target.answer(text, reply_markup=_fifo_result_kb(lang), parse_mode="HTML")
+    return res
+
+
+@router.callback_query(PaymentStates.confirming, F.data == "pay_fifo:full")
+async def cb_payment_fifo_full(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    lang = await get_user_lang(callback.from_user.id)
+    data = await state.get_data()
+    if not await _can_manage_group(callback.from_user.id, str(data.get("group_name") or "")):
+        await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+    await callback.answer()
+    await _apply_fifo_amount(
+        callback.message,
+        state,
+        callback.from_user.id,
+        callback.from_user.full_name or "",
+        lang,
+        None,
+        edit=True,
+    )
+
+
+@router.callback_query(PaymentStates.confirming, F.data == "pay_fifo:amt")
+async def cb_payment_fifo_amount(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    lang = await get_user_lang(callback.from_user.id)
+    data = await state.get_data()
+    if not await _can_manage_group(callback.from_user.id, str(data.get("group_name") or "")):
+        await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+    await state.set_state(PaymentStates.entering_fifo_amount)
+    await callback.message.answer(
+        fin_ft(
+            "fifo_ask_amount",
+            lang,
+            student_name=html.escape(str(data.get("student_name") or "")),
+            old_sum=fin_money(data.get("fifo_old_sum") or 0, lang),
+        ),
+        reply_markup=_cancel_only_kb(lang),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(PaymentStates.entering_fifo_amount, F.text)
+async def msg_payment_fifo_amount(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    lang = await get_user_lang(user_id)
+    actor_name = message.from_user.full_name or ""
+    current = await state.get_state()
+
+    async def _apply(amount: int) -> None:
+        await _apply_fifo_amount(message, state, user_id, actor_name, lang, amount)
+
+    outcome = await money_input.handle_amount_input(
+        message,
+        user_id,
+        lang,
+        message.text,
+        "pay_fifo",
+        _apply,
+        context={"actor_name": actor_name},
+        state=current,
+    )
+    if outcome == "invalid":
+        await message.answer(t("payment_partial_invalid", lang), parse_mode="HTML")
+
+
+@money_input.register_money_resolver("pay_fifo")
+async def _resolve_pay_fifo(target, state, user, lang, amount, context) -> None:
+    await _apply_fifo_amount(
+        target, state, user.id, str(context.get("actor_name") or user.full_name or ""), lang, amount
+    )
+
+
 @router.callback_query(PaymentStates.confirming, F.data.startswith("pay_revert:"))
 async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
@@ -2282,6 +2707,19 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         ),
         details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
         actor_name=callback.from_user.full_name or "",
+    )
+    await _record_history(
+        user_id,
+        callback.from_user.full_name or "",
+        student_id,
+        student_name,
+        group_name,
+        -(
+            int(cycle["prorated_amount"])
+            if cycle.get("prorated_amount")
+            else (int(monthly_fee) if monthly_fee is not None else _get_default_monthly_fee())
+        ),
+        fin_ft("hist_revert_label", "latn", period=_format_cycle_display_title(cycle, "latn")),
     )
 
     student = await sheets.a_get_student_by_id(student_id)
@@ -2549,10 +2987,15 @@ async def cmd_student_parent_payments(message: Message) -> None:
                 await message.answer(t("unregistered_user", lang))
                 return
             await _send_parent_payments_single_message(message, target_children, lang)
+            await _send_family_block(message, user_id, target_children, lang)
             return
 
         students = self_students or parent_children
         if not students:
+            if await family_links.links_for_target(user_id):
+                # Only linked relatives (no own record): family view alone.
+                await _send_family_block(message, user_id, [], lang)
+                return
             await message.answer(t("unregistered_user", lang))
             return
         await _send_combined_debt_view(
@@ -2562,9 +3005,19 @@ async def cmd_student_parent_payments(message: Message) -> None:
             audience="student",
             recipient_name=str(students[0].get("F.I.O.") or "").strip(),
         )
+        await _send_family_block(message, user_id, students, lang)
     except Exception:
         logger.exception("Failed building payments view for user_id=%s", user_id)
         await message.answer(t("error_generic", lang))
+
+
+async def _send_family_block(
+    message: Message, user_id: int, own_students: list[dict[str, Any]], lang: str
+) -> None:
+    """📜 history buttons + 👨‍👩‍👦 separate family debts (linked relatives)."""
+    from app.handlers.family_history import send_family_payments_block
+
+    await send_family_payments_block(message, user_id, own_students, lang)
 
 
 @router.callback_query(F.data.startswith("stu_pay_toggle:"))
@@ -3461,6 +3914,24 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
 
         if stu_cid is not None and stu_cid not in parent_cids_by_student.get(stu_id, set()):
             student_entries.setdefault(stu_cid, []).append(item)
+
+        # 🔗 Linked family bot users: separate, clearly titled debt reminder.
+        try:
+            from app.announcements import family_debt_details
+
+            if await family_links.links_for_student(stu_id):
+                await family_links.notify_family_links(
+                    callback.bot,
+                    stu_id,
+                    "reminder",
+                    student_name=stu_name,
+                    group=group_name,
+                    amount=int(total),
+                    details=family_debt_details(child_by_sid.get(stu_id) or {}),
+                    exclude=[stu_cid, user_id, *parent_cids_by_student.get(stu_id, set())],
+                )
+        except Exception:
+            logger.exception("Family debt reminder failed for %s", stu_id)
 
     notified_students_lines: list[str] = []
     notified_parents_lines: list[str] = []

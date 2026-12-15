@@ -67,6 +67,8 @@ def test_role_tool_matrix():
         "get_courses_info",
         "prepare_role_toggle",
         "decide_pending_drafts",
+        # 📜 To'lov tarixi: own / children / linked relatives only (Python-gated).
+        "get_student_payment_history",
     }
     assert ai.AI_ROLES == {"admin", "teacher", "student", "parent"}
 

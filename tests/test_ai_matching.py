@@ -104,6 +104,8 @@ def test_role_gate_students_get_read_only_tools(monkeypatch):
         "get_courses_info",
         "prepare_role_toggle",
         "decide_pending_drafts",
+        # 📜 To'lov tarixi: own / children / linked relatives only (Python-gated).
+        "get_student_payment_history",
     }
 
 

@@ -294,6 +294,44 @@ async def execute_announcement(
     return {"groups": report, "delivered": _sum_counts(report), "skipped": skipped}
 
 
+async def _family_debt_reminder(
+    bot: Any, stu: dict[str, Any], child: dict[str, Any], exclude: list[Any]
+) -> int:
+    """🔗 Linked family bot users get their own titled debt reminder (once a day)."""
+    try:
+        from app.services import family_links
+
+        sid = str(stu.get("Talaba_ID") or "")
+        if not await family_links.links_for_student(sid):
+            return 0
+        return await family_links.notify_family_links(
+            bot,
+            sid,
+            "reminder",
+            student_name=str(stu.get("F.I.O.") or sid),
+            group=str(stu.get("Guruh") or ""),
+            amount=int(child.get("total_sum") or 0),
+            details=family_debt_details(child),
+            exclude=[c for c in exclude if c],
+        )
+    except Exception:
+        logger.exception("Family debt reminder failed for %s", stu.get("Talaba_ID"))
+        return 0
+
+
+def family_debt_details(child: dict[str, Any]) -> str:
+    """'🗓 Dekabr 2026; 1-eski oy: Sentyabr 2026' style one-liner (may be empty)."""
+    parts: list[str] = []
+    for row in child.get("legacy") or []:
+        parts.append(html.escape(str(row.get("label") or "")))
+    for cyc in child.get("cycles") or []:
+        parts.append(html.escape(str(cyc.get("title") or cyc.get("cycle_title") or "")))
+    for title in child.get("extra_titles") or []:
+        parts.append(html.escape(str(title)))
+    parts = [p for p in parts if p]
+    return ("🗓 " + "; ".join(parts[:6]) + "\n") if parts else ""
+
+
 async def send_targeted_debt_notices(
     bot: Any,
     actor_id: int,
@@ -343,8 +381,10 @@ async def send_targeted_debt_notices(
                 lambda: send_expandable_notice(bot, stu_cid, short, detailed, s_lang),
             ):
                 result["students_notified"] += 1
-        for p_cid in _collect_parent_chat_ids(stu, stu_cid):
+        parent_ids = list(_collect_parent_chat_ids(stu, stu_cid))
+        for p_cid in parent_ids:
             parent_children.setdefault(p_cid, []).append(child)
+        await _family_debt_reminder(bot, stu, child, [stu_cid, actor_id, *parent_ids])
     for p_cid, children in parent_children.items():
         p_lang = await get_user_lang(p_cid)
         short, detailed = build_debt_notice(

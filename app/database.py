@@ -799,6 +799,64 @@ async def init_db() -> None:
             );
             """
         )
+        # FIFO legacy settlement: original_amount keeps the debt as created,
+        # paid_amount accumulates partial FIFO payments (amount = remaining).
+        async with db.execute("PRAGMA table_info(legacy_debts);") as cur:
+            legacy_cols = {r[1] for r in await cur.fetchall()}
+        if "original_amount" not in legacy_cols:
+            await db.execute(
+                "ALTER TABLE legacy_debts ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0;"
+            )
+            await db.execute(
+                "UPDATE legacy_debts SET original_amount = amount WHERE original_amount = 0;"
+            )
+        if "paid_amount" not in legacy_cols:
+            await db.execute(
+                "ALTER TABLE legacy_debts ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0;"
+            )
+        # 📜 To'lov tarixi: append-only ledger of every confirmed payment.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payment_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id TEXT NOT NULL,
+                student_name TEXT NOT NULL DEFAULT '',
+                group_name TEXT NOT NULL DEFAULT '',
+                amount INTEGER NOT NULL DEFAULT 0,
+                target_period_label TEXT NOT NULL DEFAULT '',
+                confirmed_at TEXT NOT NULL,
+                confirmed_by_name TEXT NOT NULL DEFAULT '',
+                confirmed_by_role TEXT NOT NULL DEFAULT '',
+                created_ts TEXT NOT NULL DEFAULT ''
+            );
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_payment_history_student "
+            "ON payment_history(student_id);"
+        )
+        # 🔗 Ota–Bola: a student record (often without a bot account) linked
+        # to an active bot user who sees / is notified about its debts.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS student_family_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id TEXT NOT NULL,
+                student_name TEXT NOT NULL DEFAULT '',
+                group_name TEXT NOT NULL DEFAULT '',
+                target_telegram_id INTEGER NOT NULL,
+                relation_key TEXT NOT NULL DEFAULT 'other',
+                relation_label TEXT NOT NULL DEFAULT '',
+                created_by INTEGER,
+                created_at TEXT NOT NULL,
+                UNIQUE (student_id, target_telegram_id)
+            );
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_family_links_target "
+            "ON student_family_links(target_telegram_id);"
+        )
         await db.execute(
             """
             CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
@@ -1928,6 +1986,10 @@ async def purge_student_and_orphaned_parents(
             if await _table_exists(db, "legacy_debts"):
                 await db.execute(
                     "DELETE FROM legacy_debts WHERE student_id = ?;", (clean_sid,)
+                )
+            if await _table_exists(db, "student_family_links"):
+                await db.execute(
+                    "DELETE FROM student_family_links WHERE student_id = ?;", (clean_sid,)
                 )
             await _delete_requests_for_person(db, None, clean_sid)
 
@@ -3855,9 +3917,10 @@ async def add_legacy_debt(
             """
             INSERT INTO legacy_debts (
                 student_id, student_name, group_name, cycle_label, lesson_dates,
-                months, amount, note, is_paid, paid_at, created_by, created_at
+                months, amount, note, is_paid, paid_at, created_by, created_at,
+                original_amount, paid_amount
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?, 0);
             """,
             (
                 str(student_id).strip(),
@@ -3870,6 +3933,7 @@ async def add_legacy_debt(
                 (note or "").strip(),
                 created_by,
                 created_at,
+                max(0, _clean_int(amount)),
             ),
         )
         await db.commit()
@@ -3929,11 +3993,279 @@ async def get_unpaid_legacy_debts_map(
 
 
 async def set_legacy_debt_paid(debt_id: int, paid: bool = True) -> bool:
+    """Marks a legacy debt fully paid, or reverts it to its original amount."""
     paid_at = now_tashkent().isoformat() if paid else ""
     async with aiosqlite.connect(DB_PATH) as db:
+        if paid:
+            cursor = await db.execute(
+                "UPDATE legacy_debts SET is_paid = 1, paid_at = ?, "
+                "paid_amount = CASE WHEN COALESCE(original_amount, 0) > 0 "
+                "THEN original_amount ELSE amount END, "
+                "amount = CASE WHEN COALESCE(original_amount, 0) > 0 "
+                "THEN original_amount ELSE amount END WHERE id = ?;",
+                (paid_at, int(debt_id)),
+            )
+        else:
+            cursor = await db.execute(
+                "UPDATE legacy_debts SET is_paid = 0, paid_at = '', paid_amount = 0, "
+                "amount = CASE WHEN COALESCE(original_amount, 0) > 0 "
+                "THEN original_amount ELSE amount END WHERE id = ?;",
+                (int(debt_id),),
+            )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def apply_legacy_debt_payment(debt_id: int, pay: int) -> Optional[dict[str, Any]]:
+    """
+    FIFO settlement of ONE legacy row: deducts ``pay`` from its remaining
+    amount. The row is closed (is_paid=1) once nothing remains. Returns
+    {applied, remaining, closed, row} or None when the row does not exist /
+    is already paid.
+    """
+    pay = max(0, int(pay or 0))
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row or int(row["is_paid"] or 0):
+            return None
+        remaining_before = max(0, int(row["amount"] or 0))
+        original = int(row["original_amount"] or 0) or remaining_before
+        applied = min(pay, remaining_before)
+        remaining = remaining_before - applied
+        paid_total = int(row["paid_amount"] or 0) + applied
+        if remaining <= 0:
+            await db.execute(
+                "UPDATE legacy_debts SET is_paid = 1, paid_at = ?, amount = ?, "
+                "original_amount = ?, paid_amount = ? WHERE id = ?;",
+                (now_tashkent().isoformat(), original, original, paid_total, int(debt_id)),
+            )
+        else:
+            await db.execute(
+                "UPDATE legacy_debts SET amount = ?, original_amount = ?, "
+                "paid_amount = ? WHERE id = ?;",
+                (remaining, original, paid_total, int(debt_id)),
+            )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)
+        ) as cur:
+            fresh = await cur.fetchone()
+    return {
+        "applied": applied,
+        "remaining": remaining,
+        "closed": remaining <= 0,
+        "row": dict(fresh) if fresh else dict(row),
+    }
+
+
+async def add_legacy_debts_split(
+    student_id: str,
+    cycle_label: str,
+    total_amount: int,
+    months: int = 1,
+    lesson_dates: str = "",
+    student_name: str = "",
+    group_name: str = "",
+    note: str = "",
+    created_by: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """
+    A multi-month old debt becomes N chronological one-month rows so FIFO can
+    close them one by one ("1-eski oy", "2-eski oy" ...). The total is split
+    evenly; any remainder goes to the first (oldest) month.
+    """
+    n = max(1, int(months or 1))
+    total = max(0, _clean_int(total_amount))
+    if n == 1:
+        return [await add_legacy_debt(
+            student_id, cycle_label, total, 1, lesson_dates,
+            student_name, group_name, note, created_by,
+        )]
+    base, rest = divmod(total, n)
+    label = (cycle_label or "").strip()
+    rows: list[dict[str, Any]] = []
+    for i in range(n):
+        part = base + (rest if i == 0 else 0)
+        part_label = f"{label} ({i + 1}/{n})" if label else f"{i + 1}/{n}"
+        rows.append(await add_legacy_debt(
+            student_id, part_label, part, 1, lesson_dates if i == 0 else "",
+            student_name, group_name, note, created_by,
+        ))
+    return rows
+
+
+# ----------------------------------------------------------------------
+# 📜 Payment history ledger
+# ----------------------------------------------------------------------
+
+PAYMENT_HISTORY_FMT = "%d.%m.%Y %H:%M"
+
+
+async def add_payment_history(
+    student_id: str,
+    amount: int,
+    target_period_label: str,
+    confirmed_by_name: str = "",
+    confirmed_by_role: str = "",
+    student_name: str = "",
+    group_name: str = "",
+    confirmed_at: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Appends one ledger row; confirmed_at is DD.MM.YYYY HH:MM (Asia/Tashkent)."""
+    when = to_tashkent(confirmed_at) if confirmed_at else now_tashkent()
+    stamp = when.strftime(PAYMENT_HISTORY_FMT)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         cursor = await db.execute(
-            "UPDATE legacy_debts SET is_paid = ?, paid_at = ? WHERE id = ?;",
-            (1 if paid else 0, paid_at, int(debt_id)),
+            """
+            INSERT INTO payment_history (
+                student_id, student_name, group_name, amount, target_period_label,
+                confirmed_at, confirmed_by_name, confirmed_by_role, created_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                str(student_id).strip(),
+                (student_name or "").strip(),
+                (group_name or "").strip(),
+                int(amount or 0),
+                (target_period_label or "").strip(),
+                stamp,
+                (confirmed_by_name or "").strip(),
+                (confirmed_by_role or "").strip(),
+                when.isoformat(),
+            ),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM payment_history WHERE id = ?;", (cursor.lastrowid,)
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else {}
+
+
+async def list_payment_history(
+    student_id: str, limit: Optional[int] = None, offset: int = 0
+) -> list[dict[str, Any]]:
+    """Chronological (oldest first) ledger rows of one student."""
+    sql = "SELECT * FROM payment_history WHERE student_id = ? ORDER BY created_ts ASC, id ASC"
+    params: list[Any] = [str(student_id).strip()]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params += [int(limit), max(0, int(offset))]
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(sql + ";", params) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def count_payment_history(student_id: str) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM payment_history WHERE student_id = ?;",
+            (str(student_id).strip(),),
+        ) as cur:
+            row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+# ----------------------------------------------------------------------
+# 🔗 Ota–Bola family links
+# ----------------------------------------------------------------------
+
+
+async def add_family_link(
+    student_id: str,
+    target_telegram_id: int,
+    relation_key: str,
+    relation_label: str = "",
+    student_name: str = "",
+    group_name: str = "",
+    created_by: Optional[int] = None,
+) -> dict[str, Any]:
+    """Creates (or re-labels) the link student → bot user."""
+    sid = str(student_id).strip()
+    tid = int(target_telegram_id)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """
+            INSERT INTO student_family_links (
+                student_id, student_name, group_name, target_telegram_id,
+                relation_key, relation_label, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id, target_telegram_id) DO UPDATE SET
+                relation_key = excluded.relation_key,
+                relation_label = excluded.relation_label,
+                student_name = CASE WHEN excluded.student_name != ''
+                    THEN excluded.student_name ELSE student_name END,
+                group_name = CASE WHEN excluded.group_name != ''
+                    THEN excluded.group_name ELSE group_name END;
+            """,
+            (
+                sid, (student_name or "").strip(), (group_name or "").strip(), tid,
+                (relation_key or "other").strip(), (relation_label or "").strip(),
+                created_by, now_tashkent().isoformat(),
+            ),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM student_family_links WHERE student_id = ? AND target_telegram_id = ?;",
+            (sid, tid),
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else {}
+
+
+async def get_family_link(link_id: int) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM student_family_links WHERE id = ?;", (int(link_id),)
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def get_family_links_for_student(student_id: str) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM student_family_links WHERE student_id = ? ORDER BY id ASC;",
+            (str(student_id).strip(),),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_family_links_for_target(target_telegram_id: int) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM student_family_links WHERE target_telegram_id = ? ORDER BY id ASC;",
+            (int(target_telegram_id),),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def update_family_link_relation(
+    link_id: int, relation_key: str, relation_label: str = ""
+) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE student_family_links SET relation_key = ?, relation_label = ? WHERE id = ?;",
+            ((relation_key or "other").strip(), (relation_label or "").strip(), int(link_id)),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def delete_family_link(link_id: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "DELETE FROM student_family_links WHERE id = ?;", (int(link_id),)
         )
         await db.commit()
         return cursor.rowcount > 0
@@ -3950,10 +4282,15 @@ async def update_legacy_debt(debt_id: int, **fields: Any) -> bool:
     if "amount" in clean:
         clean["amount"] = max(0, int(clean["amount"]))
     assignments = ", ".join(f"{k} = ?" for k in clean)
+    values = list(clean.values())
+    if "amount" in clean:
+        # A manual edit sets a fresh remaining amount: keep the original in step.
+        assignments += ", original_amount = ? + COALESCE(paid_amount, 0)"
+        values.append(clean["amount"])
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             f"UPDATE legacy_debts SET {assignments} WHERE id = ?;",
-            (*clean.values(), int(debt_id)),
+            (*values, int(debt_id)),
         )
         await db.commit()
         return cursor.rowcount > 0
@@ -4729,3 +5066,28 @@ async def list_cycle_fee_charges(group_name: str, cycle_title: str) -> list[dict
         ) as cursor:
             rows = await cursor.fetchall()
     return [{"student_id": r[0], "amount": int(r[1] or 0), "charged_at": r[2]} for r in rows]
+
+
+async def list_family_link_candidates() -> list[dict[str, Any]]:
+    """Registered Talaba / Ota-ona bot users (possible family-link targets)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT telegram_id, role, linked_student_id, full_name, roles, phone
+            FROM users
+            WHERE telegram_id > 0
+            ORDER BY full_name COLLATE NOCASE ASC;
+            """
+        ) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        raw_role = (row.get("role") or "").strip() or None
+        roles = set(_parse_roles_list(row.get("roles"), raw_role))
+        if raw_role:
+            roles.add(raw_role)
+        if roles & {"student", "parent"}:
+            row["roles"] = sorted(roles)
+            result.append(row)
+    return result

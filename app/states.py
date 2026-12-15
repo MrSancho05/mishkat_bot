@@ -162,6 +162,7 @@ class PaymentStates(StatesGroup):
     confirming = State()
     entering_partial_amount = State()
     entering_partial_edit_amount = State()
+    entering_fifo_amount = State()
 
 
 class ProfileEditStates(StatesGroup):
@@ -206,3 +207,10 @@ class ObserverManageStates(StatesGroup):
     """Admin «👁 Kuzatuvchilar» → «➕ ID orqali tayinlash»."""
 
     entering_telegram_id = State()
+
+
+class FamilyLinkStates(StatesGroup):
+    """🔗 Ota–Bola: link a student record to a family bot user."""
+
+    searching_target = State()
+    entering_custom_relation = State()

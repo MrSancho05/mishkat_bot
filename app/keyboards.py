@@ -1730,7 +1730,10 @@ def student_actions_kb(
     current_status: str,
     lang: str = "latn",
     has_device: bool = False,
+    has_family_links: bool = False,
 ) -> InlineKeyboardMarkup:
+    from app.services.fin_texts import ft as fin_ft
+
     builder = InlineKeyboardBuilder()
     toggle_label = (
         _lbl("toggle_status_to_inactive", lang)
@@ -1745,6 +1748,12 @@ def student_actions_kb(
         _btn(_lbl("legacy_add", lang), f"stu_act:legacy_add:{student_id}"),
         _btn(_lbl("legacy_list", lang), f"stu_act:legacy_list:{student_id}"),
     )
+    builder.row(
+        _btn(fin_ft("hist_btn_admin", lang), f"phist:{student_id}:0:c"),
+        _btn(fin_ft("fam_btn_link", lang), f"fam:start:{student_id}"),
+    )
+    if has_family_links:
+        builder.row(_btn(fin_ft("fam_btn_manage", lang), f"fam:manage:{student_id}"))
     tail = [_btn(_lbl("show_links", lang), f"stu_act:links:{student_id}")]
     if not has_device:
         tail.append(

@@ -33,7 +33,7 @@ from app.database import (
     AUDIT_STUDENT_DELETED,
     AUDIT_STUDENT_RESTORED,
     AUDIT_STUDENT_TO_RESERVE,
-    add_legacy_debt,
+    add_legacy_debts_split,
     create_parent_batch_invite,
     delete_legacy_debt,
     get_legacy_debt,
@@ -2370,6 +2370,24 @@ async def pb_enroll_choice_selected(
     await callback.answer()
 
 
+def _family_link_after_add_kb(
+    created: list[tuple[str, str]], lang: str
+) -> InlineKeyboardMarkup:
+    """[ 🔗 Qarindoshiga biriktirish ] | [ ✅ Tayyor (Keyinroq) ] after ➕ Talaba qo‘shish."""
+    from app.services.fin_texts import ft as fin_ft
+
+    rows: list[list[InlineKeyboardButton]] = []
+    for sid, name in created:
+        label = fin_ft("fam_btn_link", lang)
+        if len(created) > 1:
+            label = f"{label}: {name[:24]}"
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"fam:start:{sid}")])
+    rows.append([InlineKeyboardButton(text=fin_ft("fam_btn_later", lang), callback_data="fam:later")])
+    if len(created) == 1 and rows:
+        rows = [[rows[0][0], rows[1][0]]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def _pb_finish_creation(
     callback: CallbackQuery, state: FSMContext, lang: str
 ) -> None:
@@ -2470,6 +2488,11 @@ async def _pb_finish_creation(
             text,
             parse_mode="HTML",
             disable_web_page_preview=True,
+            reply_markup=_family_link_after_add_kb(
+                [(sid, str(children[i]["full_name"]) if i < len(children) else sid)
+                 for i, sid in enumerate(created_ids)],
+                lang,
+            ),
         )
     except Exception:
         logger.exception("Error finishing parent_batch student creation")
@@ -2553,7 +2576,7 @@ async def cb_attach_student_device_back(
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         await _format_student_card_full(student, lang, viewer_user_id=user_id),
-        reply_markup=student_actions_kb(
+        reply_markup=await _student_actions_kb_async(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
@@ -3125,7 +3148,7 @@ async def stu_mng_student_selected(
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         await _format_student_card_full(student, lang, viewer_user_id=user_id),
-        reply_markup=student_actions_kb(
+        reply_markup=await _student_actions_kb_async(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
@@ -3265,7 +3288,7 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
             card_text = f"{reserve_note}\n\n{card_text}"
         await callback.message.edit_text(
             card_text,
-            reply_markup=student_actions_kb(
+            reply_markup=await _student_actions_kb_async(
                 sid,
                 new_status,
                 lang,
@@ -3382,7 +3405,7 @@ async def stu_edit_field_back(callback: CallbackQuery, state: FSMContext) -> Non
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         _format_student_card(student, lang, viewer_user_id=user_id),
-        reply_markup=student_actions_kb(
+        reply_markup=await _student_actions_kb_async(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
@@ -3504,7 +3527,7 @@ async def stu_edit_new_group_selected(
         await state.set_state(StudentManageStates.viewing_student)
         await callback.message.edit_text(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=student_actions_kb(
+            reply_markup=await _student_actions_kb_async(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
@@ -3581,7 +3604,7 @@ async def stu_transfer_keep_confirmed(
     card_text = _format_student_card(updated_student, lang, viewer_user_id=user_id)
     await callback.message.edit_text(
         f"{admin_notice}\n\n{card_text}",
-        reply_markup=student_actions_kb(
+        reply_markup=await _student_actions_kb_async(
             new_student_id,
             updated_student.get("Status", "O'qiyapti"),
             lang,
@@ -3615,7 +3638,7 @@ async def stu_edit_new_value_entered(message: Message, state: FSMContext) -> Non
     if student:
         await message.answer(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=student_actions_kb(
+            reply_markup=await _student_actions_kb_async(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
@@ -3645,7 +3668,7 @@ async def stu_delete_cancelled(callback: CallbackQuery, state: FSMContext) -> No
     if student:
         await callback.message.edit_text(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=student_actions_kb(
+            reply_markup=await _student_actions_kb_async(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
@@ -3790,7 +3813,7 @@ async def _show_student_card_after_legacy(
     await state.update_data(student_id=sid)
     card = await _format_student_card_full(student, lang, viewer_user_id=viewer_user_id)
     text = f"{notice}\n\n{card}" if notice else card
-    kb = student_actions_kb(
+    kb = await _student_actions_kb_async(
         sid,
         student.get("Status", "O'qiyapti"),
         lang,
@@ -3804,6 +3827,15 @@ async def _show_student_card_after_legacy(
         await message.answer(
             text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True
         )
+
+
+async def _student_actions_kb_async(student_id: str, *args: Any, **kwargs: Any):
+    """student_actions_kb + the "✏️ Qarindoshlik rolini o‘zgartirish / Uzish"
+    row when the student is already linked to a family bot user."""
+    from app.services import family_links
+
+    links = await family_links.links_for_student(str(student_id))
+    return student_actions_kb(student_id, *args, has_family_links=bool(links), **kwargs)
 
 
 async def _show_legacy_list(
@@ -4105,16 +4137,20 @@ async def cb_legacy_save(callback: CallbackQuery, state: FSMContext) -> None:
     if group_name.lower() == RESERVE_GROUP_NAME.lower() and data.get("legacy_sobiq"):
         group_name = str(data.get("legacy_sobiq"))
     try:
-        await add_legacy_debt(
+        # N months -> N chronological one-month rows ("1-eski oy", "2-eski oy" ...).
+        await add_legacy_debts_split(
             student_id=sid,
             cycle_label=str(data.get("legacy_label") or ""),
-            amount=int(data.get("legacy_amount") or 0),
+            total_amount=int(data.get("legacy_amount") or 0),
             months=int(data.get("legacy_months") or 1),
             lesson_dates=str(data.get("legacy_dates") or ""),
             student_name=str(data.get("legacy_name") or ""),
             group_name=group_name,
             created_by=user_id,
         )
+        from app.services import debt_queue
+
+        await debt_queue.sync_legacy_sheet(sid, str(data.get("legacy_name") or ""), group_name)
     except Exception:
         logger.exception("Failed saving legacy debt for %s", sid)
         await callback.answer(t("error_generic", lang), show_alert=True)
@@ -4143,32 +4179,33 @@ async def cb_legacy_back_to_card(callback: CallbackQuery, state: FSMContext) -> 
     await callback.answer()
 
 
-async def _notify_legacy_paid(bot: Any, debt: dict[str, Any]) -> None:
+async def _notify_legacy_paid(bot: Any, debt: dict[str, Any], applied: Optional[int] = None) -> None:
+    """
+    🧾 FIFO receipt of a closed legacy month -> student, parents and linked
+    family bot users: amount deducted, which old month was closed, date/time
+    and the remaining old months / amount.
+    """
+    from app.services import debt_queue
+
     student = await get_sheets_manager().a_get_student_by_id(str(debt.get("student_id") or ""))
     if not student:
         return
-    full_name = str(student.get("F.I.O.") or debt.get("student_name") or "").strip()
-    recipients: list[int] = []
-    for col in ("Talaba_Chat_ID", "Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
-        cid = _norm_cid(student.get(col))
-        if cid is not None and cid not in recipients:
-            recipients.append(cid)
-    for cid in recipients:
-        try:
-            r_lang = await get_user_lang(cid)
-            await bot.send_message(
-                chat_id=cid,
-                text=_st(
-                    "legacy_paid_notify",
-                    r_lang,
-                    full_name=html.escape(full_name),
-                    label=html.escape(str(debt.get("cycle_label") or "—")),
-                    amount=_fmt_sum(int(debt.get("amount") or 0)),
-                ),
-                parse_mode="HTML",
-            )
-        except Exception as exc:
-            logger.warning("Legacy paid notice to %s failed: %s", cid, exc)
+    count, total = await debt_queue.remaining_old_after(student)
+    if applied is None:
+        applied = debt.get("fifo_applied")
+    amount = int(applied if applied is not None else (debt.get("original_amount") or debt.get("amount") or 0))
+    label = str(debt.get("fifo_label") or "") or debt_queue.ft("fifo_old_label", "latn", n=1)
+    settlement = {
+        "label": label,
+        "label_latn": label,
+        "label_cyrl": debt_queue.ft("fifo_old_label", "cyrl", n=int(debt.get("fifo_index") or 1)),
+        "source": str(debt.get("cycle_label") or "—"),
+        "applied": amount,
+        "remaining": 0,
+        "closed": True,
+    }
+    group_name = str(debt.get("group_name") or student.get("Guruh") or "")
+    await debt_queue.send_old_debt_receipt(bot, student, group_name, settlement, count, total)
 
 
 @router.callback_query(F.data.startswith("legacy:paid:"))
@@ -4192,17 +4229,70 @@ async def cb_legacy_toggle_paid(callback: CallbackQuery) -> None:
     if not debt:
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
-    await set_legacy_debt_paid(debt_id, paid)
+    notice = _st("legacy_paid_ok" if paid else "legacy_unpaid_ok", lang)
     if paid:
-        await _notify_legacy_paid(callback.bot, debt)
+        # FIFO: the oldest unpaid legacy month is always closed first.
+        res = await _legacy_close_fifo(
+            callback.bot, user_id, callback.from_user.full_name or "", debt, debt_id
+        )
+        if not res.get("ok"):
+            await callback.answer(t("error_generic", lang), show_alert=True)
+            return
+        if res.get("rerouted"):
+            notice = f"{res['lock_notice_' + lang]}\n{notice}"
+    else:
+        await set_legacy_debt_paid(debt_id, False)
+        await _legacy_unpaid_history(user_id, callback.from_user.full_name or "", debt)
     await _show_legacy_list(
         callback.message,
         str(debt.get("student_id") or ""),
         lang,
         edit=True,
-        notice=_st("legacy_paid_ok" if paid else "legacy_unpaid_ok", lang),
+        notice=notice,
     )
     await callback.answer()
+
+
+async def _legacy_close_fifo(
+    bot: Any, actor_id: int, actor_name: str, debt: dict[str, Any], requested_id: int
+) -> dict[str, Any]:
+    """Closes the OLDEST unpaid legacy month (FIFO) + history + receipt."""
+    from app.services import debt_queue
+
+    sid = str(debt.get("student_id") or "")
+    before = await get_legacy_debts(sid)
+    queue = debt_queue.build_queue([], before)
+    res = await debt_queue.close_legacy_head(actor_id, actor_name, sid, requested_id)
+    if not res.get("ok"):
+        return res
+    for lng in ("latn", "cyrl"):
+        res["lock_notice_" + lng] = debt_queue.lock_notice(queue, lng)
+    closed = dict(res["row"] or {})
+    closed["fifo_label"] = res.get("label") or ""
+    closed["fifo_index"] = 1
+    closed["fifo_applied"] = int(res.get("applied") or 0)
+    await _notify_legacy_paid(bot, closed)
+    return res
+
+
+async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str, Any]) -> None:
+    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row."""
+    if not int(debt.get("is_paid") or 0):
+        return
+    from app.services import payment_history
+    from app.services.fin_texts import ft as fin_ft
+
+    amount = int(debt.get("paid_amount") or debt.get("original_amount") or debt.get("amount") or 0)
+    await payment_history.record_payment(
+        str(debt.get("student_id") or ""),
+        -amount,
+        fin_ft("hist_revert_label", "latn", period=str(debt.get("cycle_label") or "")),
+        actor_id=actor_id,
+        actor_name=actor_name,
+        actor_role="Admin",
+        student_name=str(debt.get("student_name") or ""),
+        group_name=str(debt.get("group_name") or ""),
+    )
 
 
 @router.callback_query(F.data.startswith("legacy:del:"))

@@ -103,6 +103,9 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "debt_remind_all",
     "debt_rep_toggle:",
     "stu_pay_toggle:",
+    # 🔗 Ota–Bola family links and the 📜 To'lov tarixi viewer (admin / family only)
+    "fam:",
+    "phist:",
 )
 
 # Half-finished forms of the removed features.
@@ -112,6 +115,7 @@ TEACHER_BLOCKED_STATE_GROUPS: tuple[str, ...] = (
     "ProfileEditStates:",
     "LegacyDebtStates:",
     "_FallbackAttachDeviceStates:",
+    "FamilyLinkStates:",
 )
 
 

@@ -1303,6 +1303,84 @@ async def _schedule_plan(group_name: str, new: dict[str, Any]) -> dict[str, Any]
     }
 
 
+async def _fifo_payment_draft(
+    ctx: ToolContext,
+    stu: dict[str, Any],
+    grp_name: str,
+    cycles: list[dict[str, Any]],
+    amount_raw: Any,
+) -> Optional[dict[str, Any]]:
+    """
+    🔒 FIFO lock for the AI: while the student has an old unpaid month
+    ("1-eski oy" ...) the current month is never confirmed directly — a
+    "payment_fifo" draft settles the oldest month first (overpayment spills
+    into the next months). Returns None when there is no old debt.
+    """
+    from app.handlers.payments import _get_default_monthly_fee
+    from app.services import debt_queue
+
+    sid = str(stu["Talaba_ID"])
+    group_row = next(
+        (g for g in await ctx.groups() if g["Guruh_Nomi"].strip().lower() == grp_name.lower()),
+        {},
+    )
+    fee_digits = re.sub(r"\D", "", str(group_row.get("Oylik_Tolov_Summa") or ""))
+    try:
+        legacy_rows = await database.get_legacy_debts(sid)
+    except Exception:
+        legacy_rows = []
+    queue = debt_queue.build_queue(
+        cycles, legacy_rows, int(fee_digits) if fee_digits else None, _get_default_monthly_fee()
+    )
+    if not queue["old_count"]:
+        return None
+    pay: Optional[int] = None
+    if amount_raw not in (None, ""):
+        pay, early = await _ai_money(
+            ctx,
+            "prepare_payment_confirmation",
+            {"student": sid, "group": grp_name},
+            "amount",
+            amount_raw,
+            summary=f"👤 {stu.get('F.I.O.') or ''} — {grp_name}",
+        )
+        if early is not None:
+            return early
+    head = queue["head"]
+    total = int(pay) if pay else int(head["due"])
+    left = total
+    plan: list[dict[str, Any]] = []
+    for item in queue["items"]:
+        if left <= 0:
+            break
+        applied = min(left, int(item["due"]))
+        left -= applied
+        plan.append({
+            "old_index": item.get("old_index"),
+            "label": item["label"],
+            "source": item["source"],
+            "applied": applied,
+            "remaining": int(item["due"]) - applied,
+        })
+        if applied < int(item["due"]):
+            break
+    return await _make_draft(
+        ctx,
+        "payment_fifo",
+        {
+            "student_id": sid,
+            "student_name": str(stu.get("F.I.O.") or ""),
+            "group": grp_name,
+            "amount": total,
+            "old_count": queue["old_count"],
+            "old_sum": queue["old_sum"],
+            "head_due": int(head["due"]),
+            "plan": plan,
+            "leftover": max(0, left),
+        },
+    )
+
+
 async def tool_prepare_payment_confirmation(
     ctx: ToolContext, student: str = "", group: str = "", cycle: str = "", amount: Any = None
 ) -> dict[str, Any]:
@@ -1325,6 +1403,9 @@ async def tool_prepare_payment_confirmation(
     cycles = await asyncio.to_thread(
         _fetch_full_cycle_history_sync, grp_name, str(stu["Talaba_ID"])
     )
+    fifo = await _fifo_payment_draft(ctx, stu, grp_name, cycles, amount_raw)
+    if fifo is not None:
+        return fifo
     unpaid = [c for c in cycles if not c.get("is_paid")]
     if not unpaid:
         return {"error": "no_unpaid_cycle", "student": stu.get("F.I.O.")}
@@ -2234,7 +2315,17 @@ async def tool_prepare_legacy_debt_add(
     if not stu:
         return err
     if amount in (None, ""):
-        return {"error": "amount_required"}
+        # "Alisherning eski 3 oylik qarzini qo'sh" -> months x the group's fee.
+        from app.handlers.payments import _get_default_monthly_fee
+
+        fee_group = str(stu.get("Guruh") or "").strip().lower()
+        group_row = next(
+            (g for g in await ctx.groups() if str(g.get("Guruh_Nomi") or "").strip().lower() == fee_group),
+            {},
+        )
+        fee_digits = re.sub(r"\D", "", str(group_row.get("Oylik_Tolov_Summa") or ""))
+        fee = int(fee_digits) if fee_digits else _get_default_monthly_fee()
+        amount = str(max(1, int(months or 1)) * fee)
     value, early = await _ai_money(
         ctx,
         "prepare_legacy_debt_add",
@@ -2766,6 +2857,177 @@ async def tool_decide_pending_drafts(
     }
 
 
+# ----------------------------------------------------------------------
+# 📜 To'lov tarixi + 🔗 Ota–Bola family links
+# ----------------------------------------------------------------------
+
+
+async def _own_history_students(ctx: ToolContext) -> list[dict[str, Any]]:
+    """Talaba / Ota-ona: own record(s), children and linked relatives."""
+    from app.handlers.payments import _find_role_linked_students_sync
+    from app.services import family_links
+
+    user = await database.get_user(ctx.user_id)
+    fallback = (user or {}).get("linked_student_id")
+    self_students, children = await asyncio.to_thread(
+        _find_role_linked_students_sync, ctx.user_id, fallback
+    )
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for stu in [*self_students, *children]:
+        sid = str(stu.get("Talaba_ID") or "").strip()
+        if sid and sid not in seen:
+            seen.add(sid)
+            out.append({"Talaba_ID": sid, "F.I.O.": stu.get("F.I.O."), "Guruh": stu.get("Guruh"), "relation": ""})
+    for link in await family_links.links_for_target(ctx.user_id):
+        sid = str(link.get("student_id") or "").strip()
+        if sid and sid not in seen:
+            seen.add(sid)
+            out.append({
+                "Talaba_ID": sid,
+                "F.I.O.": link.get("student_name"),
+                "Guruh": link.get("group_name"),
+                "relation": family_links.link_title(link, ctx.lang),
+            })
+    return out
+
+
+async def tool_get_student_payment_history(
+    ctx: ToolContext, student: str = "", limit: int = 10
+) -> dict[str, Any]:
+    """
+    📜 To'lov tarixi: chronological confirmed payments (DD.MM.YYYY HH:MM,
+    amount, settled month, who confirmed). Admin: any student; Talaba /
+    Ota-ona: own record, children and linked relatives only.
+    """
+    from app.handlers.family_history import can_view_history
+    from app.services import payment_history
+
+    if ctx.role == "admin":
+        if not str(student or "").strip():
+            return {"error": "student_required"}
+        stu, err = await _match_student(ctx, student)
+        if not stu:
+            return err
+        targets = [{"Talaba_ID": stu["Talaba_ID"], "F.I.O.": stu.get("F.I.O."), "Guruh": stu.get("Guruh"), "relation": ""}]
+    else:
+        targets = await _own_history_students(ctx)
+        if student:
+            q = _norm(student)
+            picked = [x for x in targets if q and (q in _norm(x.get("F.I.O.")) or _norm(x.get("F.I.O.")) in q)]
+            targets = picked or targets
+    if not targets:
+        return {"error": "no_linked_student"}
+    limit = max(1, min(int(limit or 10), 50))
+    result: list[dict[str, Any]] = []
+    for target in targets:
+        sid = str(target["Talaba_ID"])
+        if not await can_view_history(ctx.user_id, sid):
+            continue
+        rows = await payment_history.history_rows(sid, limit)
+        all_rows = await database.list_payment_history(sid)
+        result.append({
+            "student": target.get("F.I.O."),
+            "student_id": sid,
+            "group": target.get("Guruh"),
+            "relation": target.get("relation") or "",
+            "payments": [
+                {
+                    "date_time": r.get("confirmed_at"),
+                    "amount": f"{_fmt_money(abs(int(r.get('amount') or 0)))} so'm"
+                    + (" (bekor qilindi)" if int(r.get("amount") or 0) < 0 else ""),
+                    "settled": r.get("target_period_label"),
+                    "confirmed_by": f"{r.get('confirmed_by_name') or ''} ({r.get('confirmed_by_role') or ''})",
+                }
+                for r in rows
+            ],
+            "total_paid": f"{_fmt_money(max(0, sum(int(r.get('amount') or 0) for r in all_rows)))} so'm",
+            "records": len(all_rows),
+        })
+    if not result:
+        return {"error": "history_not_allowed"}
+    return {"history": result, "note": "Chronological (oldest first); time is Asia/Tashkent."}
+
+
+async def tool_prepare_link_family_debt(
+    ctx: ToolContext,
+    student: str = "",
+    target: str = "",
+    relation: str = "",
+    action: str = "link",
+) -> dict[str, Any]:
+    """
+    🔗 DRAFT linking a (usually bot-less) student record to an active bot user
+    as a relative ('Otabek Karimovni Sanjarbekka otasi sifatida biriktir'),
+    changing the relation ('Otabek akaning rolini amakisi qil') or unlinking.
+    """
+    from app.services import family_links
+    from app.services.fin_texts import RELATION_ORDER, resolve_relation
+
+    stu, err = await _match_student(ctx, student)
+    if not stu:
+        return err
+    sid = str(stu["Talaba_ID"])
+    mode = str(action or "link").strip().lower()
+    if mode not in {"link", "update", "unlink"}:
+        mode = "link"
+    links = await database.get_family_links_for_student(sid)
+    target_user: Optional[dict[str, Any]] = None
+    if str(target or "").strip():
+        found = await family_links.search_bot_users(target)
+        if not found:
+            return {"error": "target_bot_user_not_found", "hint": "the relative must be a registered Talaba or Ota-ona bot user"}
+        exact = [u for u in found if _norm(u.get("full_name")) == _norm(target)]
+        linked_ids = {int(lk["target_telegram_id"]) for lk in links}
+        preferred = [u for u in found if int(u["telegram_id"]) in linked_ids]
+        pool = exact or (preferred if mode != "link" else []) or found
+        if len(pool) > 1:
+            return {"error": "ambiguous_target", "candidates": [f"{u.get('full_name')} ({u['telegram_id']})" for u in pool[:8]]}
+        target_user = pool[0]
+    link: Optional[dict[str, Any]] = None
+    if target_user is not None:
+        link = next((lk for lk in links if int(lk["target_telegram_id"]) == int(target_user["telegram_id"])), None)
+    elif mode in {"update", "unlink"} or links:
+        if not links:
+            return {"error": "no_family_link", "student": stu.get("F.I.O.")}
+        if len(links) > 1:
+            return {"error": "ambiguous_link", "links": [f"{lk['target_telegram_id']} ({lk.get('relation_label')})" for lk in links]}
+        link = links[0]
+        if mode == "link":
+            mode = "update"
+    if mode == "link" and target_user is None:
+        return {"error": "target_required"}
+    if mode in {"update", "unlink"} and link is None:
+        return {"error": "no_family_link", "student": stu.get("F.I.O.")}
+    target_id = int(target_user["telegram_id"]) if target_user else int(link["target_telegram_id"])
+    target_name = (
+        str(target_user.get("full_name") or target_id) if target_user
+        else await family_links.target_display_name(target_id)
+    )
+    key, custom = "", ""
+    if mode != "unlink":
+        if not str(relation or "").strip():
+            return {"error": "relation_required", "options": [*RELATION_ORDER, "custom text (Amakisi, Xolasi, Buvisi ...)"]}
+        key, custom = resolve_relation(relation)
+    elif link:
+        key, custom = str(link.get("relation_key") or ""), str(link.get("relation_label") or "")
+    return await _make_draft(
+        ctx,
+        "family_link",
+        {
+            "student_id": sid,
+            "student_name": str(stu.get("F.I.O.") or ""),
+            "group": str(stu.get("Guruh") or ""),
+            "target_id": target_id,
+            "target_name": target_name,
+            "relation_key": key,
+            "relation_label": custom,
+            "mode": mode,
+            "link_id": int(link["id"]) if link else None,
+        },
+    )
+
+
 # role -> sections the user can open by voice/text (same handlers as buttons)
 MENU_SECTIONS: dict[str, tuple[str, ...]] = {
     "student": ("my_group", "schedule", "payments", "profile", "switch_role"),
@@ -3278,7 +3540,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _schema({"group": _S, "date": _S, "absent": _LIST, "present": _LIST, "session": _I}),
         tool_prepare_attendance,
     ),
-    "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
+    "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). FIFO: when the student has old unpaid months (legacy / earlier cycles) the payment ALWAYS closes the oldest month first ('1-eski oy') and the current month stays locked until old debt is 0 — the tool then returns a payment_fifo draft. amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
     "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["topic"]), tool_prepare_lesson_topic),
@@ -3310,7 +3572,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_teacher_delete": (_ADMIN, "DRAFT permanently deleting a teacher.", _schema({"teacher": _S}, ["teacher"]), tool_prepare_teacher_delete),
     "prepare_student_delete": (_ADMIN, "DRAFT permanently deleting a student (Sheets + SQLite purge incl. orphaned parents).", _schema({"student": _S}, ["student"]), tool_prepare_student_delete),
     "list_legacy_debts": (_ADMIN, "A student's pre-system (legacy) debts with debt_id, label, months, amount.", _schema({"student": _S}, ["student"]), tool_list_legacy_debts),
-    "prepare_legacy_debt_add": (_ADMIN, "DRAFT adding a pre-system unpaid debt (amount UZS, months, label e.g. 'Sentyabr-Oktyabr 2026', optional lesson dates).", _schema({"student": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["student", "amount"]), tool_prepare_legacy_debt_add),
+    "prepare_legacy_debt_add": (_ADMIN, "DRAFT adding a pre-system unpaid debt (amount UZS, months, label e.g. 'Sentyabr-Oktyabr 2026', optional lesson dates). 'Alisherning eski 3 oylik qarzini qo'sh' -> months=3 (amount optional = months x group fee); N months become N separate chronological old months (1-eski oy, 2-eski oy ...) settled FIFO.", _schema({"student": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["student"]), tool_prepare_legacy_debt_add),
     "prepare_legacy_debt_edit": (_ADMIN, "DRAFT editing a legacy debt by debt_id (only the fields that change).", _schema({"debt_id": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["debt_id"]), tool_prepare_legacy_debt_edit),
     "prepare_legacy_debt_delete": (_ADMIN, "DRAFT permanently deleting a legacy debt by debt_id.", _schema({"debt_id": _S}, ["debt_id"]), tool_prepare_legacy_debt_delete),
     "prepare_lead_delete": (_ADMIN, "DRAFT deleting a spam/invalid lead (row in Qiziquvchilar_Lidlar + SQLite).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_delete),
@@ -3346,6 +3608,8 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_remind_all_debtors": (_ADMIN, "DRAFT '🔔 Barcha qarzdorlarga eslatma': private debt reminders to EVERY debtor (optional group) and their parents. Teacher: own groups only.", _schema({"group": _S}), tool_prepare_remind_all_debtors),
     "prepare_role_toggle": (_NON_TEACHER, "MAIN admin only: switch own active role ('Ustoz rejimi', 'Admin rejimi'). target_role admin | teacher | student | parent.", _schema({"target_role": {"type": "string", "enum": ["admin", "teacher", "student", "parent"]}}), tool_prepare_role_toggle),
     "prepare_edit_own_profile": (_NON_TEACHER, "DRAFT editing the user's OWN profile: field 'name' (Ism Familiya) or 'phone' (+998...). 'Telefonim 90 123 45 67', 'Ismimni Ali Valiyev qil'.", _schema({"field": {"type": "string", "enum": ["name", "phone"]}, "value": _S}, ["field", "value"]), tool_prepare_edit_own_profile),
+    "get_student_payment_history": (_NON_TEACHER, "📜 To'lov tarixi: chronological list of confirmed payments with DD.MM.YYYY HH:MM, amount, settled month ('1-eski oy qarzi', 'Dekabr 2026') and who confirmed. Admin: any student ('Alisher Karimovning to'lov tarixini ko'rsat'). Talaba / Ota-ona: own record, children and linked relatives ('To'lov tarixim', 'Oxirgi to'lovlarim', 'Otamning to'lov tarixi').", _schema({"student": _S, "limit": _I}), tool_get_student_payment_history),
+    "prepare_link_family_debt": (_ADMIN, "🔗 DRAFT Ota–Bola family link: student = the student record (often without its own bot account), target = the registered bot user (Talaba / Ota-ona) who will see and be notified about its debts, relation = Otasi / Onasi / Akasi / Ukasi / Opasi / Singlisi / Turmush o'rtog'i or any custom text (Amakisi, Xolasi, Buvisi). action: link | update | unlink. 'Otabek Karimovni Sanjarbekka otasi sifatida biriktir' -> student 'Otabek Karimov', target 'Sanjarbek', relation 'otasi'. 'Otabek akaning rolini amakisi qil' -> action update, relation 'amakisi'.", _schema({"student": _S, "target": _S, "relation": _S, "action": {"type": "string", "enum": ["link", "update", "unlink"]}}, ["student"]), tool_prepare_link_family_debt),
     "get_courses_info": (_NON_TEACHER, "Courses with monthly tuition (narx), the center's address (manzil) and phones. Sends a card.", _schema({}), tool_get_courses_info),
     "prepare_group_settings": (_ADMIN, "DRAFT admin group settings: tg_chat_id (Guruh_TG_Chat_ID, e.g. -1001234567890), start_date (Boshlanish_Sanasi DD.MM.YYYY, re-plans the cycle), lessons_per_day 1 | 2 (Kunlik_Dars_Soni / Juft dars). Only what changes.", _schema({"group": _S, "tg_chat_id": _S, "start_date": _S, "lessons_per_day": _I}, ["group"]), tool_prepare_group_settings),
     "prepare_mark_legacy_paid": (_ADMIN, "DRAFT marking a legacy (pre-system) debt as paid ('Alining eski qarzi to'landi'); paid=false reverts. Use list_legacy_debts first for debt_id.", _schema({"debt_id": _S, "paid": _B}, ["debt_id"]), tool_prepare_mark_legacy_paid),
@@ -3888,6 +4152,8 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "schedule": ("🗓 <b>Dars jadvalini o‘zgartirish</b>", "🗓 <b>Дарс жадвалини ўзгартириш</b>"),
     "payment": ("💳 <b>To‘lovni tasdiqlash</b>", "💳 <b>Тўловни тасдиқлаш</b>"),
     "payment_partial": ("🟡 <b>Qisman to‘lov</b>", "🟡 <b>Қисман тўлов</b>"),
+    "payment_fifo": ("🔒 <b>Eski qarzni navbat bilan yopish</b>", "🔒 <b>Эски қарзни навбат билан ёпиш</b>"),
+    "family_link": ("🔗 <b>Qarindoshiga biriktirish</b>", "🔗 <b>Қариндошига бириктириш</b>"),
     "payment_partial_edit": ("✏️ <b>Qisman to‘lovni o‘zgartirish</b>", "✏️ <b>Қисман тўловни ўзгартириш</b>"),
     "money_choice": ("💬 <b>Summani aniqlang</b>", "💬 <b>Суммани аниқланг</b>"),
     "payment_revert": ("↩️ <b>To‘lovni bekor qilish</b>", "↩️ <b>Тўловни бекор қилиш</b>"),
@@ -3995,6 +4261,48 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         lines += [student_line, group_line, f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>"]
         if int(payload.get("amount") or 0) > 0:
             lines.append(f"{tr('lbl_amount', lang)}: <b>{_fmt_money(payload['amount'])} so'm</b>")
+    elif action == "payment_fifo":
+        from app.services.fin_texts import ft as fin_ft
+        from app.services.fin_texts import money as fin_money
+
+        lines += [
+            fin_ft("fifo_lock_notice", lang, n=int(payload.get("old_count") or 0),
+                   summa=fin_money(payload.get("head_due"), lang)),
+            "",
+            student_line,
+            group_line,
+            f"{tr('lbl_amount', lang)}: <b>{fin_money(payload.get('amount'), lang)}</b>",
+        ]
+        for step in payload.get("plan") or []:
+            label = (
+                fin_ft("fifo_old_label", lang, n=step["old_index"])
+                if step.get("old_index") else esc(str(step.get("label") or ""))
+            )
+            state = (
+                fin_ft("fifo_state_closed", lang) if int(step.get("remaining") or 0) <= 0
+                else fin_ft("fifo_state_partial", lang, remaining=fin_money(step.get("remaining"), lang))
+            )
+            lines.append(
+                fin_ft("fifo_done_line", lang, label=label, source=esc(str(step.get("source") or "")),
+                       applied=fin_money(step.get("applied"), lang), state=state)
+            )
+        if int(payload.get("leftover") or 0) > 0:
+            lines.append(fin_ft("fifo_done_leftover", lang, summa=fin_money(payload["leftover"], lang)))
+    elif action == "family_link":
+        from app.services.fin_texts import ft as fin_ft
+        from app.services.fin_texts import relation_label
+
+        rel = relation_label(str(payload.get("relation_key") or ""), str(payload.get("relation_label") or ""), lang)
+        lines += [
+            student_line,
+            group_line,
+            f"🤝 <b>{esc(str(payload.get('target_name') or ''))}</b> ({esc(str(payload.get('target_id') or ''))})",
+            f"👨‍👩‍👦 <b>{esc(rel)}</b>",
+        ]
+        if payload.get("mode") == "update":
+            lines.append(fin_ft("fam_btn_change", lang))
+        elif payload.get("mode") == "unlink":
+            lines.append(fin_ft("fam_btn_unlink", lang))
     elif action == "payment_partial":
         cur = "сўм" if cy else "so'm"
         lines += [
@@ -4177,6 +4485,18 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             f"🏷 <b>{esc(payload['label'])}</b>" + (f" ({esc(payload['dates'])})" if payload.get("dates") else ""),
             f"{tr('lbl_amount', lang)}: <b>{_fmt_money(payload['amount'])} so'm</b> | {int(payload['months'])} oy",
         ]
+        n_months = int(payload.get("months") or 1)
+        if n_months > 1:
+            base, rest = divmod(int(payload["amount"]), n_months)
+            for i in range(n_months):
+                part = base + (rest if i == 0 else 0)
+                lines.append(
+                    f"  • {esc(str(payload['label']))} ({i + 1}/{n_months}): <b>{_fmt_money(part)} so'm</b>"
+                )
+            lines.append(
+                "🗂 " + ("Ҳар ой алоҳида эски ой бўлиб навбатга қўшилади." if cy
+                        else "Har oy alohida eski oy bo‘lib navbatga qo‘shiladi.")
+            )
     elif action == "legacy_edit":
         old, ch = payload["old"], payload["changes"]
         lines.append(student_line + f" | #{payload['debt_id']}")
@@ -4341,6 +4661,8 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "attendance": _BOTH,
     "payment": _BOTH,
     "payment_partial": _BOTH,
+    "payment_fifo": _BOTH,
+    "family_link": _ADMIN,
     "payment_partial_edit": _BOTH,
     "money_choice": _BOTH,
     "payment_revert": _BOTH,
@@ -4403,6 +4725,7 @@ _EXTRA_EXECUTORS: dict[str, str] = {
 }
 
 _STUDENT_ACTIONS = {
+    "payment_fifo", "family_link",
     "payment", "payment_partial", "payment_partial_edit", "payment_revert", "to_zaxira", "student_edit", "device_link",
     "student_transfer", "student_delete",
 }
@@ -4575,6 +4898,8 @@ async def _execute_draft_inner(
             revert=action == "payment_revert",
         )
         if not result["ok"]:
+            if result.get("notice"):
+                return str(result["notice"])
             return tr("exec_failed", lang, reason=esc(result["reason"]))
         key = "done_payment_revert" if action == "payment_revert" else "done_payment"
         return tr(
@@ -4621,6 +4946,24 @@ async def _execute_draft_inner(
             remaining=_fmt_money(result["remaining_debt"]),
         )
 
+    if action == "payment_fifo":
+        from app.services import debt_queue
+
+        result = await debt_queue.settle_fifo(
+            bot,
+            actor_id,
+            actor_name,
+            group_name,
+            str(payload["student_id"]),
+            int(payload.get("amount") or 0) or None,
+        )
+        return debt_queue.render_settlement(result, lang)
+
+    if action == "family_link":
+        from app.services.ai_extra_actions import exec_family_link
+
+        return await exec_family_link(bot, actor_id, actor_name, payload, lang)
+
     if action == "payment_partial":
         from app.handlers.payments import execute_partial_payment
 
@@ -4634,6 +4977,8 @@ async def _execute_draft_inner(
             int(payload.get("amount") or 0),
         )
         if not result["ok"]:
+            if result.get("notice"):
+                return str(result["notice"])
             return tr("exec_failed", lang, reason=esc(result["reason"]))
         if result["full"]:
             return tr(
@@ -5036,22 +5381,31 @@ async def _execute_draft_inner(
         return tr("done_topic_delete", lang, group=esc(group_name), date=esc(payload["date_full"]))
 
     if action == "legacy_add":
-        row = await database.add_legacy_debt(
+        # N months -> N chronological one-month rows (FIFO "1-eski oy" ...).
+        rows = await database.add_legacy_debts_split(
             student_id=str(payload["student_id"]),
             cycle_label=str(payload["label"]),
-            amount=int(payload["amount"]),
+            total_amount=int(payload["amount"]),
             months=int(payload["months"]),
             lesson_dates=str(payload.get("dates") or ""),
             student_name=str(payload.get("student_name") or ""),
             group_name=group_name,
             created_by=actor_id,
         )
+        from app.services import debt_queue
+
+        await debt_queue.sync_legacy_sheet(
+            str(payload["student_id"]), str(payload.get("student_name") or ""), group_name
+        )
         await log_audit_event(
             actor_id=actor_id,
             action=database.AUDIT_LEGACY_DEBT,
             target=f"{payload['student_name']} ({payload['student_id']})",
             amount=int(payload["amount"]),
-            details=f"Qo'shildi #{(row or {}).get('id')}: {payload['label']}; {payload['months']} oy",
+            details=(
+                "Qo'shildi #" + ", #".join(str(r.get("id")) for r in rows or [])
+                + f": {payload['label']}; {payload['months']} oy"
+            ),
             actor_name=actor_name,
         )
         return tr(
