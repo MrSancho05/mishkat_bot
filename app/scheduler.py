@@ -125,17 +125,10 @@ def _format_uzs(amount: int) -> str:
 
 
 def _count_debt_months(debt_raw: str) -> int:
-    cleaned = str(debt_raw or "").strip()
-    if not cleaned or cleaned == "0":
-        return 0
-    if cleaned.isdigit():
-        return int(cleaned)
-    items = [
-        x.strip()
-        for x in cleaned.split(";")
-        if x.strip() and x.strip() != "0"
-    ]
-    return len(items)
+    """Cycle months of Qarzdor_Oylar (the old-debt token is never counted)."""
+    from app.services.debt_raw import cycle_months
+
+    return cycle_months(debt_raw)
 
 
 def _parse_int_chat_id(raw: Any) -> Optional[int]:
@@ -691,6 +684,10 @@ async def handle_cycle_completion(
 
     for uid in unpaid_ids:
         await asyncio.to_thread(sheets.add_debt_cycle, uid, cycle_title)
+    if unpaid_ids:
+        from app.database import sync_students_debt_batch
+
+        await sync_students_debt_batch(list(unpaid_ids), sheets=sheets, reason="cycle charged")
 
     await asyncio.to_thread(sheets.reset_group_lesson_counter, group_name)
     await upsert_group_counter(group_name, lesson_count=0)
@@ -2080,12 +2077,16 @@ async def weekly_debt_reminder(bot: Bot) -> None:
 
 
 async def _count_unpaid_active_students(sheets: SheetsManager, group_name: str) -> int:
-    """Number of active ("O'qiyapti") students of the group with an unpaid cycle."""
+    """Number of active ("O'qiyapti") students of the group who owe anything:
+    unpaid cycles OR old (pre-system) months - the same rule as every
+    Qarzdorlar list (Qarzdor_Oylar mirrors both via the old-debt token)."""
+    from app.services.debt_raw import total_months
+
     students = await asyncio.to_thread(sheets.get_all_students, group_name, True)
     return sum(
         1
         for stu in students
-        if _count_debt_months(str(stu.get("Qarzdor_Oylar", "") or "")) > 0
+        if total_months(str(stu.get("Qarzdor_Oylar", "") or "")) > 0
     )
 
 

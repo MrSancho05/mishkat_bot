@@ -34,6 +34,8 @@ from app.database import (
     AUDIT_STUDENT_TO_RESERVE,
     add_legacy_debts_split,
     plan_debt_split,
+    compute_student_debt_summary,
+    sync_student_debt_everywhere,
     create_parent_batch_invite,
     delete_legacy_debt,
     get_legacy_debt,
@@ -59,7 +61,7 @@ from app.keyboards import (
     student_transfer_keep_kb,
     students_list_kb,
 )
-from app.debt_view import format_uzs, get_group_monthly_fee
+from app.debt_view import format_total_debt_from_summary, format_uzs, get_group_monthly_fee
 from app.services.debt_queue import legacy_fifo_head
 from app.locales import button_texts, format_full_weekdays, t
 from app.sheets import (
@@ -1216,8 +1218,19 @@ async def _format_student_card_full(
     lang: str,
     viewer_user_id: Optional[int] = None,
 ) -> str:
-    """Student card + pre-system (legacy) debt summary + previous group line."""
-    card = _format_student_card(student, lang, viewer_user_id=viewer_user_id)
+    """Student card + pre-system (legacy) debt summary + previous group line.
+    The debt line comes from the single debt engine (cycles + old months)."""
+    summary: Optional[dict[str, Any]] = None
+    try:
+        summary = await compute_student_debt_summary(
+            str(student.get("Talaba_ID") or ""), student=student
+        )
+    except Exception:
+        logger.exception("Debt summary failed for student card")
+        summary = None
+    card = _format_student_card(
+        student, lang, viewer_user_id=viewer_user_id, debt_summary=summary
+    )
     try:
         legacy_rows = await get_legacy_debts(str(student.get("Talaba_ID") or ""))
     except Exception:
@@ -1235,10 +1248,27 @@ async def _format_student_card_full(
     return f"{card}\n{extra}" if extra else card
 
 
+def _summary_debt_labels(summary: dict[str, Any], lang: str) -> str:
+    """'NOYABR 2026 (Sikl #1); Avvalgi qarz: 2 oy' from the debt engine."""
+    parts = [str(x) for x in summary.get("unpaid_cycle_labels") or [] if str(x).strip()]
+    cycle_months = int(summary.get("cycle_unpaid_months") or 0)
+    if not parts and cycle_months > 0:
+        parts.append(str(cycle_months))
+    legacy_months = int(summary.get("legacy_unpaid_months") or 0)
+    if legacy_months > 0:
+        parts.append(
+            f"Аввалги қарз: {legacy_months} ой"
+            if lang == "cyrl"
+            else f"Avvalgi qarz: {legacy_months} oy"
+        )
+    return "; ".join(parts) if parts else "0"
+
+
 def _format_student_card(
     student: dict[str, Any],
     lang: str,
     viewer_user_id: Optional[int] = None,
+    debt_summary: Optional[dict[str, Any]] = None,
 ) -> str:
     none_val = _st("none_val", lang)
     stu_cid = str(student.get("Talaba_Chat_ID") or "").strip()
@@ -1292,7 +1322,15 @@ def _format_student_card(
         stu_tg=stu_tg_html,
         father_info=father_info,
         mother_info=mother_info,
-        debts=html.escape(str(student.get("Qarzdor_Oylar") or none_val)),
+        debts=html.escape(
+            _summary_debt_labels(debt_summary, lang)
+            if debt_summary is not None
+            else str(student.get("Qarzdor_Oylar") or none_val)
+        ),
+    ) + (
+        "\n" + format_total_debt_from_summary(debt_summary, lang)
+        if debt_summary is not None and int(debt_summary.get("total_debt_amount") or 0) > 0
+        else ""
     )
 
 
@@ -4260,6 +4298,7 @@ async def cb_legacy_save(callback: CallbackQuery, state: FSMContext) -> None:
         from app.services import debt_queue
 
         await debt_queue.sync_legacy_sheet(sid, str(data.get("legacy_name") or ""), group_name)
+        await sync_student_debt_everywhere(sid, reason="old debt added")
     except Exception:
         logger.exception("Failed saving legacy debt for %s", sid)
         await callback.answer(t("error_generic", lang), show_alert=True)
@@ -4395,13 +4434,13 @@ async def _legacy_close_fifo(
 
 
 async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str, Any]) -> None:
-    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row and the
-    Qarzdor_Oylar month it released is put back."""
+    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row, then the
+    balance is re-synced everywhere (Qarzdor_Oylar, caches)."""
+    sid = str(debt.get("student_id") or "")
     if not int(debt.get("is_paid") or 0):
+        await sync_student_debt_everywhere(sid, reason="old month reverted")
         return
-    from app.services import debt_queue, payment_history
-
-    await debt_queue.restore_sheet_debt_month(debt)
+    from app.services import payment_history
     from app.services.fin_texts import ft as fin_ft
 
     amount = int(debt.get("paid_amount") or debt.get("original_amount") or debt.get("amount") or 0)
@@ -4415,6 +4454,7 @@ async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str,
         student_name=str(debt.get("student_name") or ""),
         group_name=str(debt.get("group_name") or ""),
     )
+    await sync_student_debt_everywhere(sid, reason="old month reverted")
 
 
 @router.callback_query(F.data.startswith("legacy:del:"))
@@ -4437,6 +4477,10 @@ async def cb_legacy_delete(callback: CallbackQuery) -> None:
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
     await delete_legacy_debt(debt_id)
+    from app.services import debt_queue
+
+    await debt_queue.sync_legacy_sheet(str(debt.get("student_id") or ""))
+    await sync_student_debt_everywhere(str(debt.get("student_id") or ""), reason="old debt deleted")
     await _show_legacy_list(
         callback.message,
         str(debt.get("student_id") or ""),

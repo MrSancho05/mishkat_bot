@@ -907,7 +907,7 @@ def _format_admin_report_text(
     if debtor_items:
         debtor_lines = "\n".join(
             f"• <b>{format_clickable_person(d['name'], d.get('chat_id'))}</b> — <i>{html.escape(d['debts'])}</i> "
-            f"({d['debt_count']} ta sikl) | 📞 {_format_clickable_phone(d.get('stu_tel', ''))}"
+            f"({d['debt_count']} oy) | 📞 {_format_clickable_phone(d.get('stu_tel', ''))}"
             + (
                 f" | 👨‍👩‍👧 {_format_clickable_phone(d.get('parent_tel', ''))}"
                 if d.get("parent_tel")
@@ -1131,6 +1131,10 @@ async def _trigger_cycle_completion(
 
     for uid in unpaid_ids:
         await asyncio.to_thread(sheets.add_debt_cycle, uid, cycle_title)
+    if unpaid_ids:
+        from app.database import sync_students_debt_batch
+
+        await sync_students_debt_batch(list(unpaid_ids), sheets=sheets, reason="cycle charged")
 
     await asyncio.to_thread(sheets.reset_group_lesson_counter, group_name)
     await upsert_group_counter(group_name, lesson_count=0)
@@ -2298,14 +2302,15 @@ async def submit_attendance(
                 initiating_teacher_id=user_id,
             )
 
+        from app.services.debt_raw import total_months as _debt_raw_total_months
+
         group_debtors = await asyncio.to_thread(sheets.get_debtors, group_name)
         debtor_items = [
             {
                 "name": str(d.get("F.I.O.") or "").strip() or str(d.get("Talaba_ID") or ""),
                 "debts": str(d.get("Qarzdor_Oylar") or "").strip(),
-                "debt_count": len(
-                    [x for x in str(d.get("Qarzdor_Oylar") or "").split(";") if x.strip()]
-                ),
+                # Cycle months + old-debt token months (one grammar for all).
+                "debt_count": _debt_raw_total_months(d.get("Qarzdor_Oylar")),
                 "chat_id": str(d.get("Talaba_Chat_ID") or "").strip(),
                 "stu_tel": str(d.get("Talaba_Tel") or "").strip(),
                 "parent_tel": (

@@ -14,6 +14,7 @@ import uuid
 from datetime import date
 from typing import Any, Optional
 
+from app.services import debt_raw as debt_raw_grammar
 from app.services.money_input import format_amount as _money_format_amount
 from app.database import (
     get_cycle_overrides_for_students,
@@ -150,24 +151,72 @@ def format_uzs(amount: int) -> str:
     return _money_format_amount(amount)
 
 
+_TOTAL_DEBT_TEXTS: dict[str, dict[str, str]] = {
+    "latn": {
+        "total": "💵 Jami qarz: <b>{total}</b>",
+        "legacy_only": "💵 Jami qarz: <b>{total}</b> (Avvalgi: {months} oy)",
+        "breakdown": "   └ Joriy: {current} | Avvalgi ({months} oy): {legacy}",
+    },
+    "cyrl": {
+        "total": "💵 Жами қарз: <b>{total}</b>",
+        "legacy_only": "💵 Жами қарз: <b>{total}</b> (Аввалги: {months} ой)",
+        "breakdown": "   └ Жорий: {current} | Аввалги ({months} ой): {legacy}",
+    },
+}
+
+
+def format_total_debt_lines(
+    current_sum: Any, legacy_sum: Any, legacy_months: Any, lang: str
+) -> str:
+    """
+    The ONE debt-amount line used by every list, card and report:
+      both      -> "💵 Jami qarz: 1,275,000 so'm"
+                   "   └ Joriy: 425,000 so'm | Avvalgi (2 oy): 850,000 so'm"
+      old only  -> "💵 Jami qarz: 850,000 so'm (Avvalgi: 2 oy)"
+      cycle only-> "💵 Jami qarz: 425,000 so'm"
+    """
+    from app.services.money_input import format_uzs as _uzs
+
+    texts = _TOTAL_DEBT_TEXTS.get(lang) or _TOTAL_DEBT_TEXTS["latn"]
+    current = max(0, int(current_sum or 0))
+    legacy = max(0, int(legacy_sum or 0))
+    months = max(0, int(legacy_months or 0))
+    total = _uzs(current + legacy, lang)
+    if legacy > 0 and current > 0:
+        return texts["total"].format(total=total) + "\n" + texts["breakdown"].format(
+            current=_uzs(current, lang), months=months, legacy=_uzs(legacy, lang)
+        )
+    if legacy > 0:
+        return texts["legacy_only"].format(total=total, months=months)
+    return texts["total"].format(total=total)
+
+
+def format_total_debt_from_summary(summary: dict[str, Any], lang: str) -> str:
+    """format_total_debt_lines for a compute_student_debt_summary() result or
+    a build_child_debt() dict."""
+    if "total_debt_amount" in summary:
+        return format_total_debt_lines(
+            summary.get("cycle_unpaid_amount"),
+            summary.get("legacy_unpaid_amount"),
+            summary.get("legacy_unpaid_months"),
+            lang,
+        )
+    return format_total_debt_lines(
+        summary.get("current_sum"),
+        summary.get("legacy_sum"),
+        summary.get("legacy_months"),
+        lang,
+    )
+
+
 def count_debt_months(debt_raw: Any) -> int:
-    cleaned = str(debt_raw or "").strip()
-    if not cleaned or cleaned == "0":
-        return 0
-    if cleaned.isdigit():
-        return int(cleaned)
-    return len([x for x in cleaned.split(";") if x.strip() and x.strip() != "0"])
+    """Unpaid CYCLE months of a Qarzdor_Oylar cell (old-debt token excluded:
+    old debts always come from SQLite legacy_debts)."""
+    return debt_raw_grammar.cycle_months(debt_raw)
 
 
 def debt_titles_from_raw(debt_raw: Any) -> list[str]:
-    cleaned = str(debt_raw or "").strip()
-    if not cleaned or cleaned.isdigit():
-        return []
-    return [
-        x.strip()
-        for x in cleaned.split(";")
-        if x.strip() and x.strip() != "0" and not x.strip().isdigit()
-    ]
+    return debt_raw_grammar.cycle_titles(debt_raw)
 
 
 def format_lesson_date(iso_or_ddmm: str, lang: str, full_weekday: bool = True) -> str:
@@ -231,7 +280,7 @@ def build_child_debt(
 ) -> dict[str, Any]:
     debt_raw = str(student.get("Qarzdor_Oylar") or "").strip()
     current_months = count_debt_months(debt_raw)
-    if current_months == 0 and unpaid_cycles and not debt_raw:
+    if current_months == 0 and unpaid_cycles and not debt_raw_grammar.cycle_raw(debt_raw):
         current_months = len(unpaid_cycles)
     legacy_items = [
         {

@@ -140,6 +140,10 @@ async def activate_cycle_fee_on_first_lesson(
             if not await database.record_cycle_fee_charge(group_name, title, sid, amount):
                 continue
         result.append({"student": student, "amount": amount, "charged": charged})
+    charged_ids = [str(it["student"].get("Talaba_ID") or "") for it in result if it["charged"]]
+    if charged_ids:
+        # New month on Qarzdor_Oylar -> every view / cache in step at once.
+        await database.sync_students_debt_batch(charged_ids, sheets=sheets, reason="new month charged")
     logger.info(
         "[CYCLE_FEE] %s %r activated on 1-dars: %d student(s) %s (fee %s)",
         group_name,

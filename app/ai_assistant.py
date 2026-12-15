@@ -925,6 +925,17 @@ async def tool_list_groups(ctx: ToolContext) -> dict[str, Any]:
     }
 
 
+def _strip_html_tags(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", str(text or ""))
+
+
+def _debt_raw_total_months(raw: Any) -> int:
+    """Cycle months + old-debt token months of a Qarzdor_Oylar cell."""
+    from app.services.debt_raw import total_months
+
+    return total_months(raw)
+
+
 async def _teacher_name_map() -> dict[str, str]:
     try:
         teachers = await asyncio.to_thread(get_sheets_manager().get_all_teachers, False)
@@ -951,6 +962,7 @@ async def tool_group_details(ctx: ToolContext, group: str = "") -> dict[str, Any
             "name": s.get("F.I.O."),
             "phone": s.get("Talaba_Tel"),
             "debt_months_raw": s.get("Qarzdor_Oylar"),
+            "debt_months_total": _debt_raw_total_months(s.get("Qarzdor_Oylar")),
         }
         for s in await ctx.students()
         if str(s.get("Guruh") or "").strip().lower() == name.strip().lower()
@@ -1050,23 +1062,33 @@ async def tool_list_debtors(ctx: ToolContext, group: str = "") -> dict[str, Any]
     children = await compute_children_debts(
         sheets, debtors, group_fees, default_fee, legacy_map=legacy_map
     )
-    rows = [c for c in children if int(c.get("total_sum") or 0) > 0]
-    rows.sort(key=lambda c: -int(c["total_sum"]))
+    from app.database import _summary_from_child
+    from app.debt_view import format_total_debt_from_summary
+
+    # The single debt engine: a debtor is anyone whose TOTAL debt > 0.
+    summaries = [_summary_from_child(c) for c in children]
+    rows = [s for s in summaries if s["total_debt_amount"] > 0]
+    rows.sort(key=lambda s: -int(s["total_debt_amount"]))
+    lang = "cyrl" if getattr(ctx, "lang", "latn") == "cyrl" else "latn"
     return {
         "count": len(rows),
-        "total_debt_uzs": sum(int(c["total_sum"]) for c in rows),
+        "total_debt_uzs": sum(int(s["total_debt_amount"]) for s in rows),
         "debtors": [
             {
-                "id": c["student_id"],
-                "name": c["name"],
-                "group": c["group"],
-                "months": c["total_months"],
-                "debt_uzs": c["total_sum"],
-                "unpaid_cycles": [str(x.get("title") or "") for x in c.get("cycles") or []]
-                + list(c.get("extra_titles") or []),
-                "legacy_debts": [item["label"] for item in c.get("legacy") or []],
+                "id": s["student_id"],
+                "name": s["name"],
+                "group": s["group"],
+                "months": s["total_unpaid_months"],
+                "debt_uzs": s["total_debt_amount"],
+                "current_months": s["cycle_unpaid_months"],
+                "current_debt_uzs": s["cycle_unpaid_amount"],
+                "old_months": s["legacy_unpaid_months"],
+                "old_debt_uzs": s["legacy_unpaid_amount"],
+                "unpaid_cycles": list(s["unpaid_cycle_labels"]),
+                "legacy_debts": [item["label"] for item in s["legacy_items"]],
+                "display": _strip_html_tags(format_total_debt_from_summary(s, lang)),
             }
-            for c in rows[:60]
+            for s in rows[:60]
         ],
     }
 
@@ -5461,6 +5483,7 @@ async def _execute_draft_inner(
         await debt_queue.sync_legacy_sheet(
             str(payload["student_id"]), str(payload.get("student_name") or ""), group_name
         )
+        await database.sync_student_debt_everywhere(str(payload["student_id"]), reason="AI old debt added")
         await log_audit_event(
             actor_id=actor_id,
             action=database.AUDIT_LEGACY_DEBT,
@@ -5483,6 +5506,7 @@ async def _execute_draft_inner(
         ok = await database.update_legacy_debt(int(payload["debt_id"]), **payload["changes"])
         if not ok:
             return tr("exec_failed", lang, reason="legacy_debt_not_found")
+        await database.sync_student_debt_everywhere(str(payload["student_id"]), reason="AI old debt edited")
         await log_audit_event(
             actor_id=actor_id,
             action=database.AUDIT_LEGACY_DEBT,
@@ -5497,6 +5521,10 @@ async def _execute_draft_inner(
         ok = await database.delete_legacy_debt(int(payload["debt_id"]))
         if not ok:
             return tr("exec_failed", lang, reason="legacy_debt_not_found")
+        from app.services import debt_queue
+
+        await debt_queue.sync_legacy_sheet(str(payload["student_id"]))
+        await database.sync_student_debt_everywhere(str(payload["student_id"]), reason="AI old debt deleted")
         await log_audit_event(
             actor_id=actor_id,
             action=database.AUDIT_LEGACY_DEBT,

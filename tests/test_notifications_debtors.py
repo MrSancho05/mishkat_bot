@@ -501,7 +501,7 @@ def test_debtors_button_renders_cards(monkeypatch):
     page = views["compact"][0]
     assert "<b>2 nafar</b>" in page and "900,000 so'm" in page
     assert "🗓 Oy: 12.10 - 08.11 (Sikl #2), 12.11 - 10.12 (Sikl #3)" in page
-    assert "💵 Qarz: <b>600,000 so'm</b>" in page
+    assert "💵 Jami qarz: <b>600,000 so'm</b>" in page
     assert "📞 Tel: Kiritilmagan" in page
     assert "\n\n<b>2.</b> 👤 <b>Bobur</b>" in page
     # The detailed view still exists, now with blank lines between students.

@@ -820,6 +820,15 @@ async def init_db() -> None:
             await db.execute(
                 "ALTER TABLE legacy_debts ADD COLUMN sheet_released TEXT NOT NULL DEFAULT '';"
             )
+        # Students whose Qarzdor_Oylar got the one-time old-debt token conversion.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS debt_raw_conversion (
+                student_id TEXT PRIMARY KEY,
+                converted_at TEXT NOT NULL
+            );
+            """
+        )
         # 📜 To'lov tarixi: append-only ledger of every confirmed payment.
         await db.execute(
             """
@@ -4210,16 +4219,6 @@ async def add_legacy_debts_split(
     return rows
 
 
-async def set_legacy_sheet_released(debt_id: int, token: str) -> None:
-    """Remembers which Qarzdor_Oylar month a paid legacy row released ('' = none)."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE legacy_debts SET sheet_released = ? WHERE id = ?;",
-            (str(token or ""), int(debt_id)),
-        )
-        await db.commit()
-
-
 async def _sheet_fee_resolver() -> Any:
     """{student_id: fee} resolver built from ONE Sheets read of students + groups."""
     from app.debt_view import _group_fee_from_row
@@ -4334,6 +4333,391 @@ async def migrate_split_lumped_legacy_debts(fee_resolver: Any = None) -> dict[st
             "Legacy debt split migration: %s lumped row(s) -> +%s month row(s) for %s student(s)",
             out["rows"], out["created"], len(touched),
         )
+    return out
+
+
+# ----------------------------------------------------------------------
+# 💰 Single financial source of truth for student debts
+# ----------------------------------------------------------------------
+#
+# Cycle months come from Baza_Talabalar.Qarzdor_Oylar (its cycle part: the
+# titles / count maintained by the 1st-lesson charge and the payment code)
+# + the cycle sheets (dates, prorated overrides, partial payments); old
+# months come from SQLite legacy_debts. compute_* combine them exactly once
+# (via app.debt_view.build_child_debt), and sync_student_debt_everywhere()
+# mirrors the result back into the sheet as
+# "<cycle part>; Avvalgi qarz: N oy" (see app.services.debt_raw).
+
+_DEBT_CACHE_INVALIDATORS: list[Any] = []
+_DEBT_SYNC_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def register_debt_cache_invalidator(func: Any) -> None:
+    """Handlers with their own in-memory debt views register a clear() here."""
+    if func not in _DEBT_CACHE_INVALIDATORS:
+        _DEBT_CACHE_INVALIDATORS.append(func)
+
+
+def invalidate_debt_caches(sheets: Any = None) -> None:
+    """Drops every Sheets / student / debtor cache so the next read is exact."""
+    log = logging.getLogger(__name__)
+    if sheets is not None:
+        for name in ("invalidate_data_caches", "invalidate_all_caches", "_invalidate_students_cache"):
+            fn = getattr(sheets, name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    log.debug("Sheets cache invalidation %s failed", name, exc_info=True)
+                break
+    for func in list(_DEBT_CACHE_INVALIDATORS):
+        try:
+            func()
+        except Exception:
+            log.debug("Debt cache invalidator failed", exc_info=True)
+
+
+def _summary_from_child(child: dict[str, Any]) -> dict[str, Any]:
+    labels = [str(c.get("title") or "").strip() for c in child.get("cycles") or []]
+    labels += [str(t).strip() for t in child.get("extra_titles") or []]
+    total_amount = int(child.get("total_sum") or 0)
+    return {
+        "student_id": str(child.get("student_id") or ""),
+        "name": str(child.get("name") or ""),
+        "group": str(child.get("group") or ""),
+        "fee": int(child.get("fee") or 0),
+        "legacy_unpaid_months": int(child.get("legacy_months") or 0),
+        "legacy_unpaid_amount": int(child.get("legacy_sum") or 0),
+        "legacy_items": list(child.get("legacy") or []),
+        "cycle_unpaid_months": int(child.get("current_months") or 0),
+        "cycle_unpaid_amount": int(child.get("current_sum") or 0),
+        "unpaid_cycle_labels": [x for x in labels if x],
+        "cycle_paid_partial": int(child.get("paid_sum") or 0),
+        "total_unpaid_months": int(child.get("total_months") or 0),
+        "total_debt_amount": total_amount,
+        "has_debt": total_amount > 0,
+        "child": child,
+    }
+
+
+async def compute_debt_summaries(
+    students: list[dict[str, Any]], sheets: Any = None
+) -> dict[str, dict[str, Any]]:
+    """{student_id: summary} for many students (one Sheets read per group)."""
+    if not students:
+        return {}
+    from app.debt_view import compute_children_debts, load_group_fees
+
+    if sheets is None:
+        from app.sheets import get_sheets_manager
+
+        sheets = get_sheets_manager()
+    group_fees, default_fee = await load_group_fees(sheets)
+    children = await compute_children_debts(sheets, students, group_fees, default_fee)
+    return {c["student_id"]: _summary_from_child(c) for c in children}
+
+
+async def compute_student_debt_summary(
+    student_id: str, sheets: Any = None, student: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    """
+    THE debt of one student, used by every screen, reminder, report and AI
+    tool: {legacy_unpaid_months, legacy_unpaid_amount, cycle_unpaid_months,
+    cycle_unpaid_amount, unpaid_cycle_labels, total_unpaid_months,
+    total_debt_amount, ...}. No double counting: cycle months never include
+    the old-debt token, old months always come from SQLite.
+    """
+    sid = str(student_id or "").strip()
+    if sheets is None:
+        from app.sheets import get_sheets_manager
+
+        sheets = get_sheets_manager()
+    if student is None:
+        try:
+            student = await sheets.a_get_student_by_id(sid)
+        except Exception:
+            logging.getLogger(__name__).exception("Student lookup failed for %s", sid)
+            student = None
+    stu = dict(student or {"Talaba_ID": sid})
+    stu.setdefault("Talaba_ID", sid)
+    summaries = await compute_debt_summaries([stu], sheets)
+    return summaries.get(sid) or _summary_from_child({"student_id": sid})
+
+
+async def _debt_raw_converted(student_id: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT 1 FROM debt_raw_conversion WHERE student_id = ?;", (str(student_id),)
+        ) as cur:
+            return await cur.fetchone() is not None
+
+
+async def _mark_debt_raw_converted(student_ids: list[str]) -> None:
+    if not student_ids:
+        return
+    stamp = now_tashkent().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executemany(
+            "INSERT OR IGNORE INTO debt_raw_conversion (student_id, converted_at) VALUES (?, ?);",
+            [(str(s), stamp) for s in student_ids],
+        )
+        await db.commit()
+
+
+def desired_debt_raw(
+    current_raw: Any,
+    legacy_unpaid_months: int,
+    *,
+    converted: bool = True,
+    legacy_total_months: int = 0,
+    verified_cycle_months: Optional[int] = None,
+) -> str:
+    """
+    The Qarzdor_Oylar value a student must have: the current cycle part +
+    "Avvalgi qarz: N oy". One-time conversion of pre-token data
+    (``converted`` False): a bare month count above the real unpaid cycles
+    already held the old months by hand, so that excess (at most the old
+    months ever recorded) leaves the cycle part instead of being billed twice.
+    """
+    from app.services import debt_raw
+
+    part, token_months = debt_raw.split_debt_raw(current_raw)
+    if (
+        not converted
+        and token_months == 0
+        and part.isdigit()
+        and verified_cycle_months is not None
+        and legacy_total_months > 0
+    ):
+        excess = int(part) - max(0, int(verified_cycle_months))
+        if excess > 0:
+            part = str(int(part) - min(excess, int(legacy_total_months)))
+    return debt_raw.compose_debt_raw(part, legacy_unpaid_months)
+
+
+def _normalized_debt_raw(raw: Any) -> str:
+    from app.services import debt_raw
+
+    part, token_months = debt_raw.split_debt_raw(raw)
+    return debt_raw.compose_debt_raw(part, token_months)
+
+
+async def _verified_unpaid_cycles(sheets: Any, student: dict[str, Any]) -> Optional[int]:
+    """Unpaid started cycles in the cycle sheets (🗄 Zaxira -> previous group)."""
+    from app.sheets import RESERVE_GROUP_NAME
+
+    probe = dict(student)
+    if str(probe.get("Guruh") or "").strip().lower() == RESERVE_GROUP_NAME.lower():
+        probe["Guruh"] = str(probe.get("Sobiq_Guruh") or "").strip()
+    try:
+        found = await asyncio.to_thread(sheets.get_unpaid_cycles_for_students, [probe])
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Unpaid cycle check failed for %s", student.get("Talaba_ID")
+        )
+        return None
+    return len(found.get(str(student.get("Talaba_ID") or "").strip()) or [])
+
+
+async def _write_debt_raw(sheets: Any, student_id: str, value: str, attempts: int = 3) -> bool:
+    log = logging.getLogger(__name__)
+    for attempt in range(1, attempts + 1):
+        try:
+            ok = await asyncio.to_thread(sheets.update_student, student_id, {"Qarzdor_Oylar": value})
+            if ok:
+                return True
+        except Exception:
+            log.warning(
+                "Qarzdor_Oylar write failed for %s (attempt %s/%s)",
+                student_id, attempt, attempts, exc_info=True,
+            )
+        if attempt < attempts:
+            await asyncio.sleep(0.5 * attempt)
+    return False
+
+
+async def sync_student_debt_everywhere(
+    student_id: str, sheets: Any = None, reason: str = ""
+) -> dict[str, Any]:
+    """
+    Mandatory post-mutation hook (any payment / old-debt / new-month change):
+    recomputes the canonical summary, writes Baza_Talabalar.Qarzdor_Oylar
+    (cycle part + "Avvalgi qarz: N oy", total = total_unpaid_months) with
+    retries, and clears every Sheets / student / debtor cache so the next
+    read anywhere shows the new balance. Never raises.
+    """
+    log = logging.getLogger(__name__)
+    sid = str(student_id or "").strip()
+    if not sid:
+        return {}
+    lock = _DEBT_SYNC_LOCKS.setdefault(sid, asyncio.Lock())
+    async with lock:
+        try:
+            if sheets is None:
+                from app.sheets import get_sheets_manager
+
+                sheets = get_sheets_manager()
+            invalidate_debt_caches(sheets)
+            student = await sheets.a_get_student_by_id(sid)
+            unpaid_rows = await get_legacy_debts(sid)
+            legacy_months = sum(max(1, int(r.get("months") or 1)) for r in unpaid_rows)
+            written = False
+            if student:
+                current = str(student.get("Qarzdor_Oylar") or "").strip()
+                converted = await _debt_raw_converted(sid)
+                verified: Optional[int] = None
+                legacy_total = 0
+                if not converted:
+                    all_rows = await get_legacy_debts(sid, include_paid=True)
+                    legacy_total = sum(max(1, int(r.get("months") or 1)) for r in all_rows)
+                    from app.services import debt_raw
+
+                    needs_check = (
+                        legacy_total > 0
+                        and debt_raw.cycle_raw(current).isdigit()
+                        and debt_raw.legacy_months_in(current) == 0
+                    )
+                    if needs_check:
+                        verified = await _verified_unpaid_cycles(sheets, student)
+                        if verified is None:
+                            # Cannot tell hand-entered old months from real cycle
+                            # months yet: leave the cell, retry on the next sync.
+                            invalidate_debt_caches(sheets)
+                            return await compute_student_debt_summary(
+                                sid, sheets=sheets, student=student
+                            )
+                desired = desired_debt_raw(
+                    current, legacy_months, converted=converted,
+                    legacy_total_months=legacy_total, verified_cycle_months=verified,
+                )
+                if desired != _normalized_debt_raw(current):
+                    written = await _write_debt_raw(sheets, sid, desired)
+                    if written:
+                        student = dict(student)
+                        student["Qarzdor_Oylar"] = desired
+                        log.info(
+                            "[DEBT_SYNC] %s Qarzdor_Oylar %r -> %r (%s)",
+                            sid, current, desired, reason or "sync",
+                        )
+                if not converted and (written or desired == _normalized_debt_raw(current)):
+                    await _mark_debt_raw_converted([sid])
+            invalidate_debt_caches(sheets)
+            summary = await compute_student_debt_summary(sid, sheets=sheets, student=student)
+            summary["sheet_updated"] = written
+            summary["sheet_value"] = str((student or {}).get("Qarzdor_Oylar") or "")
+            return summary
+        except Exception:
+            log.exception("[DEBT_SYNC] failed for %s (%s)", sid, reason)
+            return {}
+
+
+async def sync_students_debt_batch(
+    student_ids: list[str], sheets: Any = None, reason: str = ""
+) -> int:
+    """
+    The same hook for many students at once (a whole group charged on its
+    1st lesson): one fresh read, only mismatching Qarzdor_Oylar cells are
+    written, caches cleared. Returns the number of cells written.
+    """
+    ids = [str(s).strip() for s in student_ids or [] if str(s).strip()]
+    if not ids:
+        return 0
+    log = logging.getLogger(__name__)
+    if sheets is None:
+        from app.sheets import get_sheets_manager
+
+        sheets = get_sheets_manager()
+    written = 0
+    try:
+        invalidate_debt_caches(sheets)
+        students = await asyncio.to_thread(sheets.get_all_students)
+        by_id = {str(s.get("Talaba_ID") or "").strip(): s for s in students}
+        unpaid_map = await get_unpaid_legacy_debts_map(ids)
+        for sid in ids:
+            stu = by_id.get(sid)
+            if not stu:
+                continue
+            if not await _debt_raw_converted(sid) and await get_legacy_debts(sid, include_paid=True):
+                await sync_student_debt_everywhere(sid, sheets=sheets, reason=reason)
+                continue
+            current = str(stu.get("Qarzdor_Oylar") or "").strip()
+            months = sum(max(1, int(r.get("months") or 1)) for r in unpaid_map.get(sid, []))
+            desired = desired_debt_raw(current, months)
+            if desired != _normalized_debt_raw(current) and await _write_debt_raw(sheets, sid, desired):
+                written += 1
+                log.info("[DEBT_SYNC] %s Qarzdor_Oylar %r -> %r (%s)", sid, current, desired, reason)
+    except Exception:
+        log.exception("[DEBT_SYNC] batch failed (%s)", reason)
+    finally:
+        invalidate_debt_caches(sheets)
+    return written
+
+
+async def reconcile_all_student_debts(sheets: Any = None) -> dict[str, Any]:
+    """
+    Idempotent startup pass: every student's Qarzdor_Oylar is brought in line
+    with the canonical summary (old-debt token = unpaid SQLite months; a
+    hand-entered bare count that already held those old months is converted
+    once). Clears all caches. Returns {"checked", "updated", "students"}.
+    """
+    log = logging.getLogger(__name__)
+    out: dict[str, Any] = {"checked": 0, "updated": 0, "students": []}
+    if sheets is None:
+        from app.sheets import get_sheets_manager
+
+        sheets = get_sheets_manager()
+    from app.services import debt_raw
+
+    invalidate_debt_caches(sheets)
+    students = await asyncio.to_thread(sheets.get_all_students)
+    unpaid_map = await get_unpaid_legacy_debts_map()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT student_id, months FROM legacy_debts;") as cur:
+            all_rows = [dict(r) for r in await cur.fetchall()]
+        async with db.execute("SELECT student_id FROM debt_raw_conversion;") as cur:
+            converted_ids = {str(r[0]) for r in await cur.fetchall()}
+    legacy_total: dict[str, int] = {}
+    for row in all_rows:
+        key = str(row.get("student_id") or "").strip()
+        legacy_total[key] = legacy_total.get(key, 0) + max(1, int(row.get("months") or 1))
+
+    newly_converted: list[str] = []
+    for stu in students:
+        sid = str(stu.get("Talaba_ID") or "").strip()
+        if not sid:
+            continue
+        out["checked"] += 1
+        current = str(stu.get("Qarzdor_Oylar") or "").strip()
+        legacy_months = sum(max(1, int(r.get("months") or 1)) for r in unpaid_map.get(sid, []))
+        converted = sid in converted_ids
+        verified: Optional[int] = None
+        if (
+            not converted
+            and legacy_total.get(sid)
+            and debt_raw.cycle_raw(current).isdigit()
+            and debt_raw.legacy_months_in(current) == 0
+        ):
+            verified = await _verified_unpaid_cycles(sheets, stu)
+            if verified is None:
+                continue  # cycle sheets unreadable: try again next start
+        desired = desired_debt_raw(
+            current, legacy_months, converted=converted,
+            legacy_total_months=legacy_total.get(sid, 0), verified_cycle_months=verified,
+        )
+        if desired != _normalized_debt_raw(current):
+            if not await _write_debt_raw(sheets, sid, desired):
+                continue
+            out["updated"] += 1
+            out["students"].append(sid)
+            log.info("[DEBT_RECONCILE] %s Qarzdor_Oylar %r -> %r", sid, current, desired)
+        if not converted:
+            newly_converted.append(sid)
+    await _mark_debt_raw_converted(newly_converted)
+    invalidate_debt_caches(sheets)
+    log.info(
+        "[DEBT_RECONCILE] checked %s student(s), updated %s", out["checked"], out["updated"]
+    )
     return out
 
 

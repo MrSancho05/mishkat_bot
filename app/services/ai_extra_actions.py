@@ -155,6 +155,7 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
             monthly_fee=int(payload.get("old_debt_fee") or 0) or None,
         )
         await debt_queue.sync_legacy_sheet(sid, full_name, group_name)
+        await database.sync_student_debt_everywhere(sid, reason="enrollment old debt")
     await database.log_audit_event(
         actor_id=actor_id,
         action="➕ Talaba qo'shildi",

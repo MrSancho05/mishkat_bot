@@ -51,13 +51,16 @@ from app.database import (
     get_user,
     get_user_lang,
     has_dual_student_parent_role,
+    register_debt_cache_invalidator,
     save_notification_details,
+    sync_student_debt_everywhere,
     update_pending_action_status,
 )
 from app.debt_view import (
     build_debt_notice,
     compute_children_debts,
     format_admin_extra_lines,
+    format_total_debt_lines,
     load_group_fees,
     send_expandable_notice,
 )
@@ -125,7 +128,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<b>{index}.</b> 👤 <b>{name}</b>\n"
             "📚 Guruh: {group}\n"
             "🗓 Oy: {period}\n"
-            "💵 Qarz: <b>{amount} so'm</b>\n"
+            "{debt_lines}\n"
             "📞 Tel: {phone}"
         ),
         "debtor_phone_missing": "Kiritilmagan",
@@ -237,7 +240,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<b>{index}.</b> 👤 <b>{name}</b>\n"
             "📚 Гуруҳ: {group}\n"
             "🗓 Ой: {period}\n"
-            "💵 Қарз: <b>{amount} сўм</b>\n"
+            "{debt_lines}\n"
             "📞 Тел: {phone}"
         ),
         "debtor_phone_missing": "Киритилмаган",
@@ -397,17 +400,10 @@ def _format_uzs(amount: int) -> str:
 
 
 def _count_debt_months(debt_raw: str) -> int:
-    cleaned = str(debt_raw or "").strip()
-    if not cleaned or cleaned == "0":
-        return 0
-    if cleaned.isdigit():
-        return int(cleaned)
-    items = [
-        x.strip()
-        for x in cleaned.split(";")
-        if x.strip() and x.strip() != "0"
-    ]
-    return len(items)
+    """Cycle months of Qarzdor_Oylar (the old-debt token is never counted)."""
+    from app.services.debt_raw import cycle_months
+
+    return cycle_months(debt_raw)
 
 
 def _format_lesson_attendance_stats(
@@ -666,16 +662,23 @@ def _fetch_full_cycle_history_sync(
     return cycles
 
 
+def _cycle_part_display(debt_raw: str) -> str:
+    """Cycle part of Qarzdor_Oylar for display (old-debt token removed:
+    old months are always shown from SQLite)."""
+    from app.services.debt_raw import cycle_raw, cycle_titles
+
+    titles = cycle_titles(debt_raw)
+    return "; ".join(titles) if titles else cycle_raw(debt_raw)
+
+
 def _debt_sum_with_overrides(
     debt_raw: str, fee: int, overrides_by_title: Optional[dict[str, Any]]
 ) -> int:
     """Debt total: prorated cycles at their custom amount, every other at full fee."""
+    from app.services.debt_raw import cycle_titles
+
     months = _count_debt_months(debt_raw)
-    titles = {
-        x.strip()
-        for x in str(debt_raw or "").split(";")
-        if x.strip() and x.strip() != "0" and not x.strip().isdigit()
-    }
+    titles = set(cycle_titles(debt_raw))
     prorated = [
         v for k, v in (overrides_by_title or {}).items() if k in titles
     ][: max(months, 0)]
@@ -793,7 +796,7 @@ def _format_teacher_payment_text(
             months=debt_count,
             fee=fee_fmt,
             total=_format_uzs(debt_total),
-            cycles=html.escape(debt_raw),
+            cycles=html.escape(_cycle_part_display(debt_raw)),
         )
 
     if not is_detailed:
@@ -902,7 +905,7 @@ def _format_student_cycle_text(
             months=debt_count,
             fee=_format_uzs(fee),
             total=_format_uzs(debt_total),
-            cycles=html.escape(debt_raw),
+            cycles=html.escape(_cycle_part_display(debt_raw)),
         )
     card_block = t(
         "payment_card_block",
@@ -1708,6 +1711,9 @@ async def execute_payment_confirmation(
         -amount if revert else amount,
         fin_ft("hist_revert_label", "latn", period=history_label) if revert else history_label,
     )
+    await sync_student_debt_everywhere(
+        student_id, sheets=sheets, reason="payment reverted" if revert else "payment confirmed"
+    )
     fresh = await sheets.a_get_student_by_id(student_id) or student
     await _broadcast_payment_event(
         bot=bot,
@@ -1795,6 +1801,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
         history_label,
     )
 
+    await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment confirmed")
     student = await sheets.a_get_student_by_id(student_id)
     if student:
         await _broadcast_payment_event(
@@ -1960,7 +1967,9 @@ async def _store_partial_atomic(
         logger.warning("Partial payment: To'lov cell not found for %s %s", student_id, cycle_title)
         return None
     try:
-        return await set_partial_payment(student_id, group_name, cycle_title, int(new_paid), int(due))
+        saved = await set_partial_payment(student_id, group_name, cycle_title, int(new_paid), int(due))
+        await sync_student_debt_everywhere(student_id, sheets=sheets, reason="partial payment")
+        return saved
     except Exception:
         logger.exception("Partial payment SQLite write failed; restoring the Sheets cell")
         try:
@@ -2722,6 +2731,7 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         fin_ft("hist_revert_label", "latn", period=_format_cycle_display_title(cycle, "latn")),
     )
 
+    await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment reverted")
     student = await sheets.a_get_student_by_id(student_id)
     if student:
         await _broadcast_payment_event(
@@ -2927,6 +2937,16 @@ def _build_parent_payments_text(
                 tolov_holati=t(status_key, lang),
                 qarz_summasi=debt_format_uzs(child_debt),
             )
+            + (
+                "\n" + format_total_debt_lines(
+                    child.get("current_sum"),
+                    child.get("legacy_sum"),
+                    child.get("legacy_months"),
+                    lang,
+                )
+                if int(child.get("legacy_sum") or 0) > 0
+                else ""
+            )
         )
     text = t("parent_pay_header", lang) + t("parent_pay_separator", lang).join(blocks)
     text += t("parent_pay_total", lang, umumiy_qarz=debt_format_uzs(total_debt))
@@ -3047,11 +3067,9 @@ async def cb_student_payment_toggle(callback: CallbackQuery) -> None:
         return
 
     debt_raw = student.get("Qarzdor_Oylar", "").strip()
-    debt_titles = {
-        x.strip()
-        for x in debt_raw.split(";")
-        if x.strip() and x.strip() != "0" and not x.strip().isdigit()
-    }
+    from app.services.debt_raw import cycle_titles as _cycle_titles
+
+    debt_titles = set(_cycle_titles(debt_raw))
     cycle = cycles[cycle_idx]
     status_label = _get_student_cycle_status_label(cycle, debt_titles, lang)
 
@@ -3162,6 +3180,8 @@ async def _augment_debtors_with_legacy(
 # and page switches are instant edits (no Google Sheets re-reads).
 _DEBTOR_VIEW_TTL_SECONDS = 300
 _debtor_view_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+# Any debt / payment change anywhere drops the rendered debtor views.
+register_debt_cache_invalidator(_debtor_view_cache.clear)
 _MARK_ICONS = {"✅": "✅", "❌": "❌"}
 
 
@@ -3272,6 +3292,17 @@ def _debtor_contact(name: Any, phone: Any, chat_id: Any, lang: str) -> str:
     return " — ".join(p for p in parts if p)
 
 
+def _entry_debt_lines(entry: dict[str, Any], lang: str) -> str:
+    """💵 Jami qarz (+ └ Joriy | Avvalgi breakdown) for a debtor card entry."""
+    total = int(entry.get("amount") or 0)
+    legacy = int(entry.get("legacy_amount") or 0)
+    current = entry.get("current_amount")
+    current = max(0, total - legacy) if current is None else int(current or 0)
+    return format_total_debt_lines(
+        current, legacy, int(entry.get("legacy_months") or 0), lang
+    )
+
+
 def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
     """
     One student card, every field on its own line, all values HTML-escaped:
@@ -3287,7 +3318,7 @@ def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
         ),
         group=html.escape(str(entry.get("group") or "—")),
         period=html.escape(str(entry.get("period") or "—")),
-        amount=_format_uzs(int(entry.get("amount") or 0)),
+        debt_lines=_entry_debt_lines(entry, lang),
         phone=format_clickable_phone(entry.get("phone"), lang),
     )
     paid = int(entry.get("paid") or 0)
@@ -3401,31 +3432,45 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         logger.exception("Failed collecting unpaid cycle dates for debtors view")
         unpaid_cycles = {}
 
+    from app.services.debt_raw import cycle_raw as _cycle_raw, cycle_titles as _cycle_titles
+
     for d in debtors:
         group_name = d.get("Guruh", "")
         group = html.escape(group_name)
-        debts_raw = d.get("Qarzdor_Oylar", "").strip()
+        # Only the CYCLE part of Qarzdor_Oylar: old months come from SQLite.
+        full_raw = str(d.get("Qarzdor_Oylar", "") or "").strip()
+        cycle_part = _cycle_raw(full_raw)
 
         fee = group_fees.get(group_name.strip().lower(), default_fee)
         child = child_by_sid.get(str(d.get("Talaba_ID", "")).strip())
-        months = child["total_months"] if child else _count_debt_months(debts_raw)
-        if months <= 0:
+        months = child["total_months"] if child else _count_debt_months(full_raw)
+        total_debt = int(child["total_sum"] if child else months * fee)
+        # Single source of truth: a debtor is anyone whose TOTAL debt > 0.
+        if total_debt <= 0:
             continue
-        total_debt = child["total_sum"] if child else months * fee
+        legacy_sum = int((child or {}).get("legacy_sum") or 0)
+        legacy_months = int((child or {}).get("legacy_months") or 0)
+        if child and not legacy_months and child.get("legacy"):
+            legacy_months = sum(
+                int(x.get("months") or 1) for x in child.get("legacy") or []
+            )
+        current_sum = max(0, total_debt - legacy_sum)
         grand_total += total_debt
-        if not debts_raw or debts_raw == "0":
-            debts_raw = (
-                "Аввалги қарз" if lang == "cyrl" else "Avvalgi qarz"
-            ) if child and child["legacy"] else debts_raw
 
         stats = await _resolve_debtor_stats(sheets, d, group_name)
         cycle_title = str(stats.get("cycle_title") or "").strip()
-        debts_display = (
-            f"{debts_raw} ({cycle_title})"
-            if debts_raw.isdigit() and cycle_title
-            else debts_raw
-        )
-        debts = html.escape(debts_display)
+        titles = _cycle_titles(full_raw)
+        if cycle_part.isdigit() and cycle_part != "0":
+            period_parts = [f"{cycle_title} ({cycle_part})" if cycle_title else cycle_part]
+        elif titles:
+            period_parts = list(titles)
+        else:
+            period_parts = [cycle_title] if (cycle_title and current_sum > 0) else []
+        if legacy_sum > 0:
+            period_parts.append(_lt("debtor_period_previous", lang))
+        period_txt = ", ".join(p for p in period_parts if p) or "—"
+        debts = html.escape(period_txt)
+        debt_lines = format_total_debt_lines(current_sum, legacy_sum, legacy_months, lang)
         lesson_stats_line = _format_lesson_attendance_stats(
             stats["total_held_lessons"],
             stats["attended_lessons"],
@@ -3463,36 +3508,16 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
             else:
                 par_parts.append("—")
 
-        if child and child["legacy_sum"]:
-            amount_part = (
-                f"💰 <b>{months} ой — {_format_uzs(total_debt)} сўм</b>"
-                if lang == "cyrl"
-                else f"💰 <b>{months} oy — {_format_uzs(total_debt)} so'm</b>"
-            )
-        else:
-            amount_part = _lt(
-                "debtor_amount_part",
-                lang,
-                months=months,
-                fee=_format_uzs(fee),
-                total=_format_uzs(total_debt),
-            )
         extra_lines = format_admin_extra_lines(child, lang) if child else ""
-        period_raw = str(d.get("Qarzdor_Oylar", "") or "").strip()
-        if period_raw.isdigit() or not period_raw or period_raw == "0":
-            period_txt = cycle_title or (
-                _lt("debtor_period_previous", lang) if child and child["legacy"] else period_raw or "—"
-            )
-            if period_raw.isdigit() and period_raw != "0" and cycle_title:
-                period_txt = f"{cycle_title} ({period_raw})"
-        else:
-            period_txt = ", ".join(x.strip() for x in period_raw.split(";") if x.strip())
         card_entries.append(
             {
                 "name": str(d.get("F.I.O.", "") or "").strip() or str(d.get("Talaba_ID", "")),
                 "group": str(group_name or "").strip(),
                 "period": period_txt,
                 "amount": int(total_debt or 0),
+                "current_amount": current_sum,
+                "legacy_amount": legacy_sum,
+                "legacy_months": legacy_months,
                 "paid": int((child or {}).get("paid_sum") or 0),
                 "chat_id": d.get("Talaba_Chat_ID"),
                 "phone": str(d.get("Talaba_Tel") or "").strip(),
@@ -3518,7 +3543,8 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
             d.get("F.I.O.", ""), _parse_chat_id(d.get("Talaba_Chat_ID"))
         )
         detailed_lines.append(
-            f"• <b>{name_link}</b> ({group}) — <i>{debts}</i> | {amount_part}\n"
+            f"• <b>{name_link}</b> ({group}) — <i>{debts}</i>\n"
+            f"  {debt_lines}\n"
             f"  {lesson_stats_line}\n"
             + (f"{extra_lines}\n" if extra_lines else "")
             + f"  📞 {stu_phone_link} | 💬 {stu_tg_link}\n"
@@ -3832,7 +3858,10 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
         months = (
             child_debt["total_months"] if child_debt else _count_debt_months(debts_raw)
         )
-        if months <= 0:
+        fee = group_fees.get(group_name.lower(), default_fee)
+        total = child_debt["total_sum"] if child_debt else months * fee
+        # Same rule as every Qarzdorlar list: remind only when TOTAL debt > 0.
+        if months <= 0 or int(total or 0) <= 0:
             continue
 
         stats = await _resolve_debtor_stats(sheets, d, group_name)
@@ -3843,8 +3872,6 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
             else debts_raw
         )
 
-        fee = group_fees.get(group_name.lower(), default_fee)
-        total = child_debt["total_sum"] if child_debt else months * fee
         paid_sum = int(child_debt.get("paid_sum") or 0) if child_debt else 0
         item = {
             "student_id": stu_id,

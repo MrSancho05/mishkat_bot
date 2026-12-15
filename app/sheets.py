@@ -16,6 +16,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 import app.config as _app_config
+from app.services import debt_raw as _debt_raw
 from app.utils import (
     get_lesson_time_for_weekday,
     now_tashkent,
@@ -1087,6 +1088,14 @@ class SheetsManager:
 
     def _invalidate_groups_cache(self) -> None:
         self._groups_cache = None
+
+    def invalidate_data_caches(self) -> None:
+        """Drops the cached DATA (students, groups, cycle snapshots) after a
+        debt / payment change; worksheet handles stay cached."""
+        with self._lock:
+            self._students_cache = None
+            self._groups_cache = None
+            self._cycle_snapshot_cache.clear()
 
     def invalidate_all_caches(self) -> None:
         """
@@ -2348,11 +2357,15 @@ class SheetsManager:
         student = self.get_student_by_id(student_id)
         if not student:
             return False
-        current_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+        full_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+        current_raw = _debt_raw.cycle_raw(full_raw)
         if current_raw in {"", "0", "1"}:
             if current_raw == cycle_title:
                 return True
-            return self.update_student(student_id, {"Qarzdor_Oylar": cycle_title})
+            return self.update_student(
+                student_id,
+                {"Qarzdor_Oylar": _debt_raw.with_cycle_part(full_raw, cycle_title)},
+            )
         return self._increment_debt_field(student_id, cycle_title)
 
     def restore_student_from_reserve(
@@ -3688,7 +3701,9 @@ class SheetsManager:
             student = self.get_student_by_id(student_id)
             if not student:
                 return False
-            current_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+            full_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+            # Only the cycle part changes; the "Avvalgi qarz: N oy" token stays.
+            current_raw = _debt_raw.cycle_raw(full_raw)
             if not current_raw or current_raw == "0":
                 new_val = cycle_title.strip() if cycle_title else "1"
             elif current_raw.isdigit():
@@ -3702,7 +3717,8 @@ class SheetsManager:
                 if cycle_title and cycle_title.strip() not in items:
                     items.append(cycle_title.strip())
                 new_val = "; ".join(items) if items else "1"
-            if new_val == current_raw:
+            new_val = _debt_raw.with_cycle_part(full_raw, new_val)
+            if new_val == full_raw:
                 return True
             return self.update_student(student_id, {"Qarzdor_Oylar": new_val})
 
@@ -3713,7 +3729,8 @@ class SheetsManager:
             student = self.get_student_by_id(student_id)
             if not student:
                 return False
-            current_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+            full_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+            current_raw = _debt_raw.cycle_raw(full_raw)
             if not current_raw or current_raw == "0":
                 new_val = "0"
             elif current_raw.isdigit():
@@ -3729,6 +3746,7 @@ class SheetsManager:
                 elif items:
                     items.pop(0)
                 new_val = "; ".join(items) if items else "0"
+            new_val = _debt_raw.with_cycle_part(full_raw, new_val)
             return self.update_student(student_id, {"Qarzdor_Oylar": new_val})
 
     def add_debt_cycle(self, student_id: str, cycle_title: str) -> bool:
@@ -6063,14 +6081,13 @@ class SheetsManager:
                 except Exception:
                     is_first_cycle = False
             for student in active_students:
-                if (
-                    is_first_cycle
-                    and str(student.get("Qarzdor_Oylar", "")).strip() == "1"
-                ):
+                full_raw = str(student.get("Qarzdor_Oylar", "")).strip()
+                if is_first_cycle and _debt_raw.cycle_raw(full_raw) == "1":
                     # Convert the enrollment placeholder "1" into this cycle's
                     # title (still exactly 1 month owed; dedupe-safe later).
                     self.update_student(
-                        student["Talaba_ID"], {"Qarzdor_Oylar": cycle_title}
+                        student["Talaba_ID"],
+                        {"Qarzdor_Oylar": _debt_raw.with_cycle_part(full_raw, cycle_title)},
                     )
 
             return {

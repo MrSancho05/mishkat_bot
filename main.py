@@ -94,6 +94,22 @@ async def main() -> None:
     except Exception:
         logger.exception("Legacy debt split migration failed; continuing")
 
+    try:
+        # Idempotent: every student's Qarzdor_Oylar is brought in line with the
+        # single debt engine (unpaid cycles + "Avvalgi qarz: N oy" mirror of the
+        # SQLite old months) and every Sheets / debtor cache is dropped, so all
+        # screens, reminders, reports and AI tools start from the same numbers.
+        from app.database import reconcile_all_student_debts
+
+        reconciled = await asyncio.wait_for(reconcile_all_student_debts(), timeout=300)
+        logger.info(
+            "Debt reconciliation: checked=%s updated=%s",
+            reconciled.get("checked"),
+            reconciled.get("updated"),
+        )
+    except Exception:
+        logger.exception("Debt reconciliation failed; continuing")
+
     bot = Bot(
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),

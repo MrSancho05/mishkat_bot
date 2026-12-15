@@ -159,6 +159,25 @@ class FakeSheets:
     def get_all_students(self, *_a, **_k):
         return list(self.students.values())
 
+    def get_all_groups(self):
+        return [{"Guruh_Nomi": "FIFO Kids", "Oylik_Tolov_Summa": self.fee},
+                {"Guruh_Nomi": "Fee Group", "Oylik_Tolov_Summa": self.fee}]
+
+    def update_student(self, sid, updates):
+        if sid not in self.students:
+            return False
+        self.students[sid].update(updates)
+        return True
+
+    def get_unpaid_cycles_for_students(self, students):
+        """Cycles are shared by the fake group: unpaid + started = owed."""
+        unpaid = [
+            {"title": c["cycle_title"], "cycle_number": c.get("cycle_number"), "dates": [],
+             "date_strs": [], "lesson_count": c.get("lesson_count", 8), "payment_status": ""}
+            for c in self.cycles if not c.get("is_paid")
+        ]
+        return {str(s.get("Talaba_ID")): [dict(u) for u in unpaid] for s in students}
+
 
 def _student(sid, name, **extra):
     row = {"Talaba_ID": sid, "F.I.O.": name, "Guruh": "FIFO Kids", "Qarzdor_Oylar": ""}
@@ -1024,8 +1043,9 @@ def test_number_one_paid_settles_only_first_month_and_blocks_out_of_order(legacy
     hist = run(database.list_payment_history(sid))
     assert len(hist) == 1 and int(hist[0]["amount"]) == FEE
     assert hist[0]["target_period_label"].startswith("1-eski oy qarzi") and STAMP_RE.match(hist[0]["confirmed_at"])
-    # Baza_Talabalar Qarzdor_Oylar 3 -> 2 (no unpaid cycle backs those months).
-    assert sheets.students[sid]["Qarzdor_Oylar"] == "2"
+    # Baza_Talabalar: the hand-entered "3" (no unpaid cycle backs it) becomes the
+    # mirrored old-debt token — 2 old months left, nothing billed twice.
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "Avvalgi qarz: 2 oy"
     receipt = cb.bot.to(9129001)[-1]
     assert "1-eski oy qarzi" in receipt and "425,000 so'm" in receipt
     assert "Qolgan eski qarz: <b>2 oy</b>" in receipt and "850,000 so'm" in receipt
@@ -1033,9 +1053,9 @@ def test_number_one_paid_settles_only_first_month_and_blocks_out_of_order(legacy
     assert "1. <b>1-eski oy qarzi</b> — <b>425,000 so'm</b> ✅ to‘langan" in text
     datas = [b.callback_data for row in cb.message.edits[-1][1].inline_keyboard for b in row]
     assert f"legacy:paid:{rows[1]['id']}:1" in datas and f"legacy:paid:{rows[2]['id']}:1" not in datas
-    # ↩️ #1 qaytarish puts the Qarzdor_Oylar month back.
+    # ↩️ #1 qaytarish puts the month back.
     run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{rows[0]['id']}:0")))
-    assert sheets.students[sid]["Qarzdor_Oylar"] == "3"
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "Avvalgi qarz: 3 oy"
     assert len(run(database.get_legacy_debts(sid))) == 3
 
 
@@ -1046,7 +1066,8 @@ def test_qarzdor_oylar_never_loses_a_real_cycle_debt(legacy_env):
     sheets = legacy_env.install_legacy([stu], [_cycle(5)])
     run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{rows[0]['id']}:1")))
     assert int(run(database.get_legacy_debt(rows[0]["id"]))["is_paid"]) == 1
-    assert sheets.students[sid]["Qarzdor_Oylar"] == "C5 2026 (Sikl #5)"  # the current month stays billed
+    # The current month stays billed; the old months are mirrored next to it.
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "C5 2026 (Sikl #5); Avvalgi qarz: 2 oy"
 
 
 def test_ai_mark_paid_is_fifo_locked(legacy_env, monkeypatch):
@@ -1064,3 +1085,188 @@ def test_ai_mark_paid_is_fifo_locked(legacy_env, monkeypatch):
     assert out == "🔒 Avval #1 to‘lansin" and len(run(database.get_legacy_debts(sid))) == 3
     out = run(extra.exec_legacy_paid(FakeBot(), ADMIN, "Admin", {"debt_id": rows[0]["id"], "paid": True}, "latn"))
     assert "to‘landi" in out and sum(_amounts(run(database.get_legacy_debts(sid)))) == 850_000
+
+
+# ----------------------------------------------------------------------
+# ONE financial source of truth: every screen / sheet / AI tool / reminder
+# reads compute_student_debt_summary() and Qarzdor_Oylar is kept in step.
+# ----------------------------------------------------------------------
+
+from app.services import debt_raw as debt_grammar  # noqa: E402
+
+JAMI_BOTH = "💵 Jami qarz: <b>1,275,000 so'm</b>"
+BREAKDOWN = "   └ Joriy: 425,000 so'm | Avvalgi (2 oy): 850,000 so'm"
+
+
+def test_debt_raw_grammar_and_total_line():
+    raw = "NOYABR 2026 (Sikl #1); Avvalgi qarz: 2 oy"
+    assert debt_grammar.split_debt_raw(raw) == ("NOYABR 2026 (Sikl #1)", 2)
+    assert debt_grammar.cycle_titles(raw) == ["NOYABR 2026 (Sikl #1)"]
+    assert debt_grammar.cycle_months(raw) == 1 and debt_grammar.total_months(raw) == 3
+    assert debt_grammar.split_debt_raw("Аввалги қарз: 4 ой") == ("", 4)
+    assert debt_grammar.compose_debt_raw("", 0) == "0"
+    assert debt_grammar.compose_debt_raw("3", 2) == "3; Avvalgi qarz: 2 oy"
+    assert debt_grammar.with_cycle_part(raw, "0") == "Avvalgi qarz: 2 oy"
+    from app.debt_view import format_total_debt_lines
+
+    assert format_total_debt_lines(425_000, 850_000, 2, "latn") == JAMI_BOTH + "\n" + BREAKDOWN
+    assert format_total_debt_lines(0, 850_000, 2, "latn") == "💵 Jami qarz: <b>850,000 so'm</b> (Avvalgi: 2 oy)"
+    assert format_total_debt_lines(425_000, 0, 0, "latn") == "💵 Jami qarz: <b>425,000 so'm</b>"
+    assert format_total_debt_lines(425_000, 850_000, 2, "cyrl").endswith(
+        "└ Жорий: 425,000 сўм | Аввалги (2 ой): 850,000 сўм"
+    )
+
+
+@pytest.fixture
+def engine_env(legacy_env, monkeypatch):
+    """Every debt consumer (payments, students, AI, family) on one FakeSheets."""
+    import app.handlers.students as S
+
+    class EngineSheets(FakeSheets):
+        def update_student(self, sid, updates):
+            self.students[sid].update(updates)
+            return True
+
+        def get_debtors(self, group=None):
+            return [
+                dict(s) for s in self.students.values()
+                if str(s.get("Qarzdor_Oylar") or "").strip() not in ("", "0")
+                and (group is None or s.get("Guruh") == group)
+            ]
+
+        async def a_get_all_students(self, *_a, **_k):
+            return [dict(s) for s in self.students.values()]
+
+        async def a_confirm_student_payment(self, student_id, group_name, cycle_title):
+            await super().a_confirm_student_payment(student_id, group_name, cycle_title)
+            raw = str(self.students[student_id].get("Qarzdor_Oylar") or "")
+            left = [t for t in debt_grammar.cycle_titles(raw) if t != cycle_title]
+            self.students[student_id]["Qarzdor_Oylar"] = debt_grammar.with_cycle_part(raw, "; ".join(left))
+            return True
+
+    def install(students, cycles=()):
+        sheets = EngineSheets(students, list(cycles), fee="425000")
+        legacy_env.sheets = sheets
+        for mod in (P, FH, S, ai):
+            monkeypatch.setattr(mod, "get_sheets_manager", lambda: sheets)
+        monkeypatch.setattr("app.sheets.get_sheets_manager", lambda: sheets)
+        monkeypatch.setattr(P, "_fetch_full_cycle_history_sync",
+                            lambda g, s: [dict(c) for c in sheets.cycles])
+        return sheets
+
+    async def stats(*_a):
+        return {"cycle_title": "", "total_held_lessons": 0, "attended_lessons": 0, "missed_lessons": 0}
+
+    monkeypatch.setattr(P, "_resolve_debtor_stats", stats)
+    monkeypatch.setattr(P, "_sync_collect_unpaid_cycles", lambda *_a: {})
+    legacy_env.install_engine = install
+    return legacy_env
+
+
+def _strip_tags(text):
+    return re.sub(r"<[^>]+>", "", text)
+
+
+def _every_view(env, sid):
+    """Debt as each screen / tool / sheet / reminder sees it."""
+    S = env.S
+    sheets = env.sheets
+    out = {"summary": run(database.compute_student_debt_summary(sid, sheets=sheets))}
+    out["sheet_raw"] = sheets.students[sid]["Qarzdor_Oylar"]
+    views = run(P._get_debtor_views(ADMIN, "latn", refresh=True))
+    out["compact"] = "" if views.get("empty") else "\n".join(views["compact"])
+    out["detailed"] = "" if views.get("empty") else "\n".join(views["detailed"])
+    out["card"] = run(S._format_student_card_full(dict(sheets.students[sid]), "latn"))
+    ctx = ai.ToolContext(ADMIN, "admin", "latn", "Admin")
+    out["ai"] = {d["id"]: d for d in run(ai.tool_list_debtors(ctx))["debtors"]}
+    msg = FakeMsg()
+    msg.from_user = SimpleNamespace(id=9_200_777, full_name="Talaba")
+    run(P._send_combined_debt_view(msg, [dict(sheets.students[sid])], "latn", "student"))
+    out["qarzim"] = msg.answers[-1][0]
+    from app.debt_view import compute_debt_details_map
+
+    out["relative"] = run(compute_debt_details_map(sheets, [dict(sheets.students[sid])]))[sid]
+    bot = FakeBot()
+    run(P.cb_remind_all_debtors(FakeCB("debt_remind_all", bot=bot)))
+    out["reminders"] = bot.to(int(sheets.students[sid].get("Talaba_Chat_ID") or 0))
+    return out
+
+
+def test_paying_number_one_updates_every_view_identically(engine_env):
+    S = engine_env.S
+    sid = "FQ-ONE-1"
+    rows, stu = _three_old_months(sid, "Bahodirov Muhammad", chat="9132001", qarzdor="C5 2026 (Sikl #5)")
+    engine_env.install_engine([stu], [_cycle(5)])
+    # ✅ #1 to‘landi (button) -> one sync rewrites the sheet and clears every cache.
+    run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{rows[0]['id']}:1")))
+    v = _every_view(engine_env, sid)
+    s = v["summary"]
+    assert (s["cycle_unpaid_months"], s["cycle_unpaid_amount"]) == (1, 425_000)
+    assert (s["legacy_unpaid_months"], s["legacy_unpaid_amount"]) == (2, 850_000)
+    assert (s["total_unpaid_months"], s["total_debt_amount"]) == (3, 1_275_000)
+    assert s["unpaid_cycle_labels"] == ["C5 2026 (Sikl #5)"]
+    # Google Sheet: Qarzdor_Oylar count == total unpaid months, nothing doubled.
+    assert v["sheet_raw"] == "C5 2026 (Sikl #5); Avvalgi qarz: 2 oy"
+    assert debt_grammar.total_months(v["sheet_raw"]) == s["total_unpaid_months"]
+    # Qarzdorlar (Qisqacha + Batafsil), Talaba kartasi: the same two lines.
+    for key in ("compact", "detailed", "card"):
+        assert JAMI_BOTH in v[key] and BREAKDOWN in v[key], key
+    assert "C5 2026 (Sikl #5); Avvalgi qarz: 2 oy" in v["card"]
+    # AI tool_list_debtors
+    row = v["ai"][sid]
+    assert (row["debt_uzs"], row["months"], row["old_months"], row["old_debt_uzs"], row["current_debt_uzs"]) == (
+        1_275_000, 3, 2, 850_000, 425_000)
+    assert row["display"] == _strip_tags(JAMI_BOTH + "\n" + BREAKDOWN)
+    # Talaba "Qarzim", qarindosh view, reminders: the same total.
+    assert "1,275,000" in v["qarzim"]
+    assert int(v["relative"]["total_sum"]) == 1_275_000 and int(v["relative"]["total_months"]) == 3
+    assert v["reminders"] and "1,275,000" in v["reminders"][-1]
+
+
+def test_paying_everything_removes_student_from_every_debtor_view(engine_env):
+    S = engine_env.S
+    sid = "FQ-ALL-1"
+    rows, stu = _three_old_months(sid, "Hammasi 9133", chat="9133001", qarzdor="C5 2026 (Sikl #5)")
+    sheets = engine_env.install_engine([stu], [_cycle(5)])
+    for row in rows:  # #1, #2, #3 strictly in order
+        run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{row['id']}:1")))
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "C5 2026 (Sikl #5)"
+    res = run(P.execute_payment_confirmation(FakeBot(), ADMIN, "Admin", "FIFO Kids", sid, "C5 2026 (Sikl #5)"))
+    assert res["ok"]
+    v = _every_view(engine_env, sid)
+    assert v["summary"]["total_debt_amount"] == 0 and not v["summary"]["has_debt"]
+    assert v["summary"]["total_unpaid_months"] == 0
+    assert v["sheet_raw"] == "0"
+    assert "Hammasi 9133" not in v["compact"] and "Hammasi 9133" not in v["detailed"]
+    assert sid not in v["ai"]
+    assert int(v["relative"]["total_sum"]) == 0
+    assert v["reminders"] == []
+    assert "1,275,000" not in v["card"] and "Jami qarz" not in v["card"]
+
+
+def test_startup_reconciliation_fixes_sheet_mismatch_and_is_idempotent(engine_env):
+    # ST009-style mismatch: the 3 old months were typed into Qarzdor_Oylar by
+    # hand ("3") AND recorded in SQLite -> shown as 6 months before.
+    sid = "FQ-REC-1"
+    _rows, stu = _three_old_months(sid, "Bahodirov Muhammad 9134", qarzdor="3")
+    # Mirror token drifted: SQLite has 3 unpaid months, the sheet says 5.
+    sid2 = "FQ-REC-2"
+    run(database.add_legacy_debts_split(sid2, "Eski", 850_000, student_name="Drift 9135",
+                                        group_name="FIFO Kids", monthly_fee=FEE))
+    stu2 = _student(sid2, "Drift 9135", Qarzdor_Oylar="C5 2026 (Sikl #5); Avvalgi qarz: 5 oy")
+    # Paid-up student whose sheet still shows an old-debt token.
+    stu3 = _student("FQ-REC-3", "Toza 9136", Qarzdor_Oylar="Avvalgi qarz: 1 oy")
+    # Every cycle is paid: no unpaid cycle backs the hand-typed "3".
+    sheets = engine_env.install_engine([stu, stu2, stu3], [_cycle(5, paid=True), _cycle(6, paid=True)])
+    out = run(database.reconcile_all_student_debts(sheets=sheets))
+    assert {sid, sid2, "FQ-REC-3"} <= set(out["students"])
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "Avvalgi qarz: 3 oy"
+    assert sheets.students[sid2]["Qarzdor_Oylar"] == "C5 2026 (Sikl #5); Avvalgi qarz: 2 oy"
+    assert sheets.students["FQ-REC-3"]["Qarzdor_Oylar"] == "0"
+    summary = run(database.compute_student_debt_summary(sid, sheets=sheets))
+    assert (summary["total_unpaid_months"], summary["total_debt_amount"]) == (3, 1_275_000)
+    assert debt_grammar.total_months(sheets.students[sid]["Qarzdor_Oylar"]) == 3
+    # Idempotent: a second start changes nothing.
+    again = run(database.reconcile_all_student_debts(sheets=sheets))
+    assert again["updated"] == 0
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "Avvalgi qarz: 3 oy"

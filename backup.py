@@ -84,13 +84,31 @@ def _clean(value):
     return "" if text == "Ma'lumot kiritilmagan" else text
 
 
+_LEGACY_TOKEN_PREFIXES = ("avvalgi qarz", "аввалги қарз")
+
+
 def _count_debt_months(raw):
-    cleaned = str(raw or "").strip()
-    if not cleaned or cleaned == "0":
-        return 0
-    if cleaned.isdigit():
-        return int(cleaned)
-    return len([x for x in cleaned.split(";") if x.strip() and x.strip() != "0"])
+    """Cycle months of Qarzdor_Oylar; the 'Avvalgi qarz: N oy' token mirrors
+    SQLite legacy_debts (added separately), so it is never counted here."""
+    items = [
+        x.strip()
+        for x in str(raw or "").split(";")
+        if x.strip() and x.strip() != "0"
+        and not x.strip().lower().startswith(_LEGACY_TOKEN_PREFIXES)
+    ]
+    if len(items) == 1 and items[0].isdigit():
+        return int(items[0])
+    return len(items)
+
+
+def _count_legacy_token_months(raw):
+    """Months of the 'Avvalgi qarz: N oy' token (mirror of SQLite legacy_debts)."""
+    for item in str(raw or "").split(";"):
+        text = item.strip().lower()
+        if text.startswith(_LEGACY_TOKEN_PREFIXES):
+            digits = "".join(ch for ch in text if ch.isdigit())
+            return int(digits) if digits else 0
+    return 0
 
 
 def compute_report_with_bot_logic(base_dir):
@@ -250,7 +268,10 @@ def compute_report_from_raw(sheets_data):
     active_by_group = {}
     for stu in students:
         active = _clean(stu.get("Status")) == "O'qiyapti"
-        months = _count_debt_months(stu.get("Qarzdor_Oylar"))
+        # Fallback has no SQLite amounts: old months (token) x group fee.
+        months = _count_debt_months(stu.get("Qarzdor_Oylar")) + _count_legacy_token_months(
+            stu.get("Qarzdor_Oylar")
+        )
         group_key = _clean(stu.get("Guruh")).lower()
         amount = months * fee_by_group.get(group_key, 0)
         if active:
