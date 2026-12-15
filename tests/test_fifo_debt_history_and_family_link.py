@@ -231,10 +231,12 @@ def test_partial_cycle_counts_only_its_remaining_and_no_old_debt_means_no_lock()
 
 def test_multi_month_old_debt_becomes_n_chronological_rows():
     rows = run(database.add_legacy_debts_split(
-        "FQ-SPLIT", "Eski qarz", 1_250_000, months=3, student_name="Split 9101", group_name="FIFO Kids"
+        "FQ-SPLIT", "Eski qarz", 1_250_000, months=3, student_name="Split 9101",
+        group_name="FIFO Kids", monthly_fee=425_000,
     ))
     assert [r["cycle_label"] for r in rows] == ["Eski qarz (1/3)", "Eski qarz (2/3)", "Eski qarz (3/3)"]
-    assert [r["amount"] for r in rows] == [416_668, 416_666, 416_666]
+    # 1,250,000 = 400,000 remainder (oldest) + 2 x 425,000
+    assert [r["amount"] for r in rows] == [400_000, 425_000, 425_000]
     assert all(int(r["months"]) == 1 and int(r["original_amount"]) == int(r["amount"]) for r in rows)
     stored = run(database.get_legacy_debts("FQ-SPLIT"))
     assert [r["id"] for r in stored] == [r["id"] for r in rows]
@@ -258,7 +260,8 @@ def test_ai_legacy_add_three_months_creates_three_rows(monkeypatch):
     action, payload = drafts[-1]
     assert action == "legacy_add" and payload["amount"] == 1_200_000 and payload["months"] == 3
     card = ai.render_draft_card(action, payload, "latn")
-    assert card.count("400,000 so'm") == 3 and "(3/3)" in card
+    assert card.count("eski oy qarzi: <b>400,000 so'm</b>") == 3 and "3-eski oy qarzi" in card
+    assert payload["monthly_fee"] == 400_000 and payload["parts"] == [400_000] * 3
 
     monkeypatch.setattr(ai, "resolve_ai_role", AsyncMock(return_value="admin"))
     monkeypatch.setattr(ai.ToolContext, "group_names_lower", AsyncMock(return_value={"fifo kids"}))
@@ -278,7 +281,8 @@ def test_ai_legacy_add_three_months_creates_three_rows(monkeypatch):
 
 def test_settle_fifo_pays_oldest_first_spills_and_sends_receipts(env, monkeypatch):
     sid = "FQ-SETTLE"
-    run(database.add_legacy_debts_split(sid, "Sentyabr 2025", 800_000, months=2, student_name="Ali 9103", group_name="FIFO Kids"))
+    run(database.add_legacy_debts_split(sid, "Sentyabr 2025", 800_000, months=2, student_name="Ali 9103",
+                                        group_name="FIFO Kids", monthly_fee=400_000))
     sheets = env.install(
         [_student(sid, "Ali 9103", Talaba_Chat_ID="9103001", Otasi_Chat_ID="9103002")],
         [_cycle(3), _cycle(4)],
@@ -742,3 +746,321 @@ def test_teacher_scope_blocks_family_and_history_panels():
     # The teacher's own payment confirmation (incl. FIFO routing) stays open.
     assert not is_teacher_blocked_callback("pay_fifo:full")
     assert not is_teacher_blocked_callback("pay_confirm:S1:0")
+
+
+# ----------------------------------------------------------------------
+# Old debts are always split by the group's monthly fee (425,000 so'm)
+# ----------------------------------------------------------------------
+
+FEE = 425_000
+
+
+def _amounts(rows):
+    return [int(r["amount"]) for r in rows]
+
+
+def test_plan_debt_split_by_group_fee():
+    assert database.plan_debt_split(FEE, months=3) == [FEE] * 3
+    assert database.plan_debt_split(FEE, 1_275_000) == [FEE] * 3
+    assert database.plan_debt_split(FEE, 1_000_000) == [150_000, FEE, FEE]  # remainder = oldest
+    assert database.plan_debt_split(FEE, 300_000) == [300_000]
+    assert database.plan_debt_split(FEE, 1_275_000, months=5) == [FEE] * 3  # the total wins
+    plan = run(database.split_debt_by_group_fee("FQ-PLAN", 1_275_000, monthly_fee=FEE))
+    assert [(e["label"], e["amount"], e["months"]) for e in plan["entries"]] == [
+        ("1-eski oy qarzi", FEE, 1), ("2-eski oy qarzi", FEE, 1), ("3-eski oy qarzi", FEE, 1),
+    ]
+
+
+def test_split_looks_up_group_fee_and_falls_back_to_default(monkeypatch):
+    sheets = FakeSheets([_student("FQ-LOOK", "Look 9120", Guruh="Fee Group")], fee="425,000")
+    monkeypatch.setattr("app.sheets.get_sheets_manager", lambda: sheets)
+    plan = run(database.split_debt_by_group_fee("FQ-LOOK", months=3))
+    assert plan["fee"] == FEE and [e["amount"] for e in plan["entries"]] == [FEE] * 3
+    sheets.fee = ""  # unconfigured group -> silent 425,000 default
+    assert run(database.split_debt_by_group_fee("FQ-LOOK", 850_000))["fee"] == 425_000
+
+    def broken():
+        raise RuntimeError("sheets down")
+
+    monkeypatch.setattr("app.sheets.get_sheets_manager", broken)
+    assert [e["amount"] for e in run(database.split_debt_by_group_fee("FQ-LOOK", 850_000))["entries"]] == [FEE, FEE]
+
+
+def test_startup_migration_splits_existing_lumped_rows():
+    sid = "FQ-MIG-1"
+    lump = run(database.add_legacy_debt(sid, "Sentyabr-Noyabr 2025", 1_275_000, months=3,
+                                        student_name="Bahodirov Muhammad", group_name="FIFO Kids"))
+    later = run(database.add_legacy_debt(sid, "Dekabr 2025", FEE, student_name="Bahodirov Muhammad"))
+    odd = run(database.add_legacy_debt("FQ-MIG-2", "Eski", 1_000_000, months=1, student_name="Odd 9121"))
+    paid = run(database.add_legacy_debt("FQ-MIG-3", "Eski", 1_275_000, months=3, student_name="Paid 9122"))
+    run(database.set_legacy_debt_paid(paid["id"], True))
+
+    async def resolver(student_id, _group):
+        return FEE if student_id.startswith("FQ-MIG") else 0
+
+    out = run(database.migrate_split_lumped_legacy_debts(resolver))
+    assert out["rows"] == 2 and out["created"] == 4 and set(out["students"]) == {"FQ-MIG-1", "FQ-MIG-2"}
+    rows = run(database.get_legacy_debts(sid))
+    assert _amounts(rows) == [FEE, FEE, FEE, FEE]
+    assert all(int(r["months"]) == 1 for r in rows)
+    assert [r["cycle_label"] for r in rows] == [
+        "Sentyabr-Noyabr 2025 (1/3)", "Sentyabr-Noyabr 2025 (2/3)", "Sentyabr-Noyabr 2025 (3/3)", "Dekabr 2025",
+    ]
+    # The first month keeps the row id and every split month keeps its chronological place.
+    assert rows[0]["id"] == lump["id"] and rows[-1]["id"] == later["id"]
+    assert {r["created_at"] for r in rows[:3]} == {lump["created_at"]}
+    assert debt_queue.build_queue([], rows)["items"][0]["debt_id"] == lump["id"]
+    assert _amounts(run(database.get_legacy_debts("FQ-MIG-2"))) == [150_000, FEE, FEE]
+    assert odd["id"] == run(database.get_legacy_debts("FQ-MIG-2"))[0]["id"]
+    # Paid rows are never touched; a second run is a no-op (idempotent).
+    assert _amounts(run(database.get_legacy_debts("FQ-MIG-3", include_paid=True))) == [1_275_000]
+    assert run(database.migrate_split_lumped_legacy_debts(resolver))["rows"] == 0
+
+
+def test_migration_changes_nothing_when_sheets_unavailable(monkeypatch):
+    row = run(database.add_legacy_debt("FQ-MIG-4", "Eski", 1_275_000, months=3, student_name="Down 9123"))
+
+    async def boom():
+        raise RuntimeError("sheets down")
+
+    monkeypatch.setattr(database, "_sheet_fee_resolver", boom)
+    assert run(database.migrate_split_lumped_legacy_debts())["rows"] == 0
+    assert _amounts(run(database.get_legacy_debts("FQ-MIG-4"))) == [1_275_000]
+    assert run(database.get_legacy_debt(row["id"]))["months"] == 3
+
+
+@pytest.fixture
+def legacy_env(env, monkeypatch):
+    """students.py legacy handlers wired to FakeSheets (fee 425,000)."""
+    import app.handlers.students as S
+
+    class Sheets(FakeSheets):
+        def update_student(self, sid, updates):
+            self.students[sid].update(updates)
+            return True
+
+        def _increment_debt_field(self, sid, cycle_title=None):
+            raw = str(self.students[sid].get("Qarzdor_Oylar") or "0")
+            self.students[sid]["Qarzdor_Oylar"] = str(int(raw or 0) + 1) if raw.isdigit() else raw
+            return True
+
+        def add_debt_cycle(self, sid, title):
+            raw = str(self.students[sid].get("Qarzdor_Oylar") or "")
+            items = [x.strip() for x in raw.split(";") if x.strip() and x.strip() != "0"]
+            self.students[sid]["Qarzdor_Oylar"] = "; ".join(items + [title])
+            return True
+
+    def install(students, cycles=()):
+        sheets = Sheets(students, list(cycles), fee="425000")
+        env.sheets = sheets
+        for mod in (P, FH, S):
+            monkeypatch.setattr(mod, "get_sheets_manager", lambda: sheets)
+        monkeypatch.setattr("app.sheets.get_sheets_manager", lambda: sheets)
+        monkeypatch.setattr(P, "_fetch_full_cycle_history_sync",
+                            lambda g, s: [dict(c) for c in sheets.cycles])
+        return sheets
+
+    monkeypatch.setattr(S, "_is_admin", AsyncMock(side_effect=lambda uid: int(uid) == ADMIN))
+    monkeypatch.setattr(S, "get_user_lang", AsyncMock(return_value="latn"))
+    monkeypatch.setattr(S, "_show_student_card_after_legacy", AsyncMock())
+    env.install_legacy = install
+    env.S = S
+    return env
+
+
+def _legacy_state(sid, name):
+    return FakeState({"legacy_sid": sid, "legacy_name": name, "legacy_group": "FIFO Kids",
+                      "legacy_sobiq": "", "legacy_label": "Sentyabr-Noyabr 2025", "legacy_dates": ""},
+                     "LegacyDebtStates:entering_months")
+
+
+def test_button_add_three_months_creates_three_fee_rows(legacy_env):
+    S = legacy_env.S
+    sid = "FQ-BADD-1"
+    legacy_env.install_legacy([_student(sid, "Muhammad 9124")])
+    state = _legacy_state(sid, "Muhammad 9124")
+    msg = FakeMsg(text="3")
+    run(S.msg_legacy_months(msg, state))
+    assert "1,275,000" in msg.answers[-1][0] and state.data["legacy_fee"] == FEE
+    cb = FakeCB("legacy:use_suggested")
+    run(S.cb_legacy_use_suggested(cb, state))
+    confirm = cb.message.answers[-1][0]
+    assert "🔢 Oylar soni: <b>3</b>" in confirm
+    assert confirm.count("eski oy qarzi — <b>425,000 so'm</b>") == 3
+    run(S.cb_legacy_save(FakeCB("legacy:save"), state))
+    rows = run(database.get_legacy_debts(sid))
+    assert _amounts(rows) == [FEE] * 3 and all(int(r["months"]) == 1 for r in rows)
+
+
+def test_button_add_lump_sum_is_split_by_fee(legacy_env):
+    S = legacy_env.S
+    sid = "FQ-BADD-2"
+    legacy_env.install_legacy([_student(sid, "Muhammad 9125")])
+    state = _legacy_state(sid, "Muhammad 9125")
+    msg = FakeMsg(text="1 275 000 so'm")
+    run(S.msg_legacy_months(msg, state))  # a lump sum typed at the months step
+    assert state.state == "LegacyDebtStates:confirming"
+    assert msg.answers[-1][0].count("425,000 so'm</b>") >= 3
+    run(S.cb_legacy_save(FakeCB("legacy:save"), state))
+    assert _amounts(run(database.get_legacy_debts(sid))) == [FEE] * 3
+    # 1,000,000 typed on the amount step -> 150,000 (1-eski oy) + 2 x 425,000
+    sid2 = "FQ-BADD-3"
+    legacy_env.install_legacy([_student(sid2, "Rem 9126")])
+    state = _legacy_state(sid2, "Rem 9126")
+    run(S.msg_legacy_months(FakeMsg(text="3"), state))
+    run(S._legacy_show_confirm(FakeMsg(), state, "latn", 1_000_000))
+    run(S.cb_legacy_save(FakeCB("legacy:save"), state))
+    assert _amounts(run(database.get_legacy_debts(sid2))) == [150_000, FEE, FEE]
+
+
+def test_ai_add_lump_sum_or_months_creates_three_fee_rows(legacy_env, monkeypatch):
+    drafts = []
+
+    async def fake_create(draft_id, user_id, action, payload, ttl_minutes=10):
+        drafts.append((action, payload))
+
+    monkeypatch.setattr(ai, "create_ai_draft", fake_create)
+    ctx = ai.ToolContext(ADMIN, "admin", "latn", "Admin")
+    monkeypatch.setattr(ctx, "groups", AsyncMock(return_value=[{"Guruh_Nomi": "FIFO Kids", "Oylik_Tolov_Summa": "425 000"}]))
+    monkeypatch.setattr(ai, "resolve_ai_role", AsyncMock(return_value="admin"))
+    monkeypatch.setattr(ai.ToolContext, "group_names_lower", AsyncMock(return_value={"fifo kids"}))
+    monkeypatch.setattr(ai, "log_audit_event", AsyncMock())
+    for sid, kwargs in (("FQ-AIS-1", {"amount": "1,275,000 so'm"}), ("FQ-AIS-2", {"months": 3})):
+        legacy_env.install_legacy([_student(sid, "Bahodirov 9127")])
+        monkeypatch.setattr(ai, "_match_student", AsyncMock(return_value=(_student(sid, "Bahodirov 9127"), None)))
+        run(ai.tool_prepare_legacy_debt_add(ctx, student="Bahodirov", **kwargs))
+        action, payload = drafts[-1]
+        assert payload["parts"] == [FEE] * 3 and payload["months"] == 3 and payload["amount"] == 1_275_000
+        run(ai._execute_draft_inner(None, ADMIN, "Admin", {"action": action, "payload": payload}, "latn"))
+        rows = run(database.get_legacy_debts(sid))
+        assert _amounts(rows) == [FEE] * 3 and all(int(r["months"]) == 1 for r in rows)
+
+
+def test_ai_add_student_with_prior_debt_months(legacy_env, monkeypatch):
+    from app.services import ai_extra_actions as extra
+
+    drafts = []
+
+    async def fake_create(draft_id, user_id, action, payload, ttl_minutes=10):
+        drafts.append((action, payload))
+
+    monkeypatch.setattr(ai, "create_ai_draft", fake_create)
+    ctx = ai.ToolContext(ADMIN, "admin", "latn", "Admin")
+    monkeypatch.setattr(ctx, "groups", AsyncMock(return_value=[{"Guruh_Nomi": "FIFO Kids", "Oylik_Tolov_Summa": "425000"}]))
+    monkeypatch.setattr(ai, "_match_group", AsyncMock(return_value=({"Guruh_Nomi": "FIFO Kids"}, None)))
+    monkeypatch.setattr(ai, "get_sheets_manager", lambda: SimpleNamespace(
+        a_get_active_cycle_elapsed_info=AsyncMock(return_value={})))
+    run(ai.tool_prepare_add_student(ctx, student_name="Yangi Talaba", group="FIFO Kids", old_debt_months=3))
+    action, payload = drafts[-1]
+    assert action == "add_student" and payload["old_debt_amount"] == 1_275_000
+    assert payload["old_debt_parts"] == [FEE] * 3
+    assert "3-eski oy qarzi: <b>425,000 so'm</b>" in ai.render_draft_card(action, payload, "latn")
+
+    sheets = legacy_env.install_legacy([])
+
+    async def add_student(**kw):
+        sheets.students["FQ-NEW-1"] = _student("FQ-NEW-1", kw["full_name"])
+        return {"Talaba_ID": "FQ-NEW-1"}
+
+    sheets.a_add_student = add_student
+    sheets.a_enroll_student_in_active_cycle = AsyncMock(return_value={"mode": ""})
+    monkeypatch.setattr(extra, "_is_admin", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.scheduler.schedule_group_initial_notice", lambda bot, g: None)
+    out = run(extra.exec_add_student(None, ADMIN, "Admin", payload, "latn"))
+    assert "3 ta alohida oy" in out
+    assert _amounts(run(database.get_legacy_debts("FQ-NEW-1"))) == [FEE] * 3
+
+
+def test_after_add_keyboard_offers_old_debt_entry():
+    from app.handlers.students import _family_link_after_add_kb
+
+    kb = _family_link_after_add_kb([("S78", "Otabek")], "latn")
+    assert [b.callback_data for b in kb.inline_keyboard[1]] == ["legacy:add:S78"]
+    assert kb.inline_keyboard[1][0].text == "➕ Eski qarz qo‘shish"
+
+
+def _three_old_months(sid, name, chat="", qarzdor="3"):
+    rows = run(database.add_legacy_debts_split(sid, "Sentyabr-Noyabr 2025", 1_275_000, student_name=name,
+                                               group_name="FIFO Kids", monthly_fee=FEE))
+    return rows, _student(sid, name, Talaba_Chat_ID=chat, Qarzdor_Oylar=qarzdor)
+
+
+def test_list_shows_separate_months_and_only_number_one_can_be_paid(legacy_env):
+    S = legacy_env.S
+    sid = "FQ-LIST"
+    rows, _stu = _three_old_months(sid, "Muhammad 9128")
+    text, kb = S.render_legacy_list("Muhammad 9128", run(database.get_legacy_debts(sid, include_paid=True)), "latn", sid)
+    for n in (1, 2, 3):
+        assert f"{n}. <b>{n}-eski oy qarzi</b> — <b>425,000 so'm</b> ❗️ to‘lanmagan" in text
+    buttons = [(b.text, b.callback_data) for row in kb.inline_keyboard[:3] for b in row[:1]]
+    assert buttons == [
+        ("✅ #1 to‘landi", f"legacy:paid:{rows[0]['id']}:1"),
+        ("🔒 #2", "legacy:lock:1"),
+        ("🔒 #3", "legacy:lock:1"),
+    ]
+    assert "Qolgan: <b>3 oy — 1,275,000 so'm</b>" in text
+    cb = FakeCB("legacy:lock:1")
+    run(S.cb_legacy_locked(cb))
+    assert cb.alerts == ["🔒 Avval #1 to‘lansin"]
+
+
+def test_number_one_paid_settles_only_first_month_and_blocks_out_of_order(legacy_env):
+    S = legacy_env.S
+    sid = "FQ-PAY1"
+    rows, stu = _three_old_months(sid, "Muhammad 9129", chat="9129001", qarzdor="3")
+    sheets = legacy_env.install_legacy([stu])
+    # #2 tapped first (stale keyboard) -> refused, nothing is paid.
+    cb = FakeCB(f"legacy:paid:{rows[1]['id']}:1")
+    run(S.cb_legacy_toggle_paid(cb))
+    assert cb.alerts == ["🔒 Avval #1 to‘lansin"]
+    assert len(run(database.get_legacy_debts(sid))) == 3
+    # ✅ #1 to‘landi
+    cb = FakeCB(f"legacy:paid:{rows[0]['id']}:1")
+    run(S.cb_legacy_toggle_paid(cb))
+    left = run(database.get_legacy_debts(sid))
+    assert [r["id"] for r in left] == [rows[1]["id"], rows[2]["id"]] and sum(_amounts(left)) == 850_000
+    first = run(database.get_legacy_debt(rows[0]["id"]))
+    assert int(first["is_paid"]) == 1 and int(first["paid_amount"]) == FEE
+    hist = run(database.list_payment_history(sid))
+    assert len(hist) == 1 and int(hist[0]["amount"]) == FEE
+    assert hist[0]["target_period_label"].startswith("1-eski oy qarzi") and STAMP_RE.match(hist[0]["confirmed_at"])
+    # Baza_Talabalar Qarzdor_Oylar 3 -> 2 (no unpaid cycle backs those months).
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "2"
+    receipt = cb.bot.to(9129001)[-1]
+    assert "1-eski oy qarzi" in receipt and "425,000 so'm" in receipt
+    assert "Qolgan eski qarz: <b>2 oy</b>" in receipt and "850,000 so'm" in receipt
+    text = cb.message.edits[-1][0]
+    assert "1. <b>1-eski oy qarzi</b> — <b>425,000 so'm</b> ✅ to‘langan" in text
+    datas = [b.callback_data for row in cb.message.edits[-1][1].inline_keyboard for b in row]
+    assert f"legacy:paid:{rows[1]['id']}:1" in datas and f"legacy:paid:{rows[2]['id']}:1" not in datas
+    # ↩️ #1 qaytarish puts the Qarzdor_Oylar month back.
+    run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{rows[0]['id']}:0")))
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "3"
+    assert len(run(database.get_legacy_debts(sid))) == 3
+
+
+def test_qarzdor_oylar_never_loses_a_real_cycle_debt(legacy_env):
+    S = legacy_env.S
+    sid = "FQ-PAY2"
+    rows, stu = _three_old_months(sid, "Cycle 9130", qarzdor="C5 2026 (Sikl #5)")
+    sheets = legacy_env.install_legacy([stu], [_cycle(5)])
+    run(S.cb_legacy_toggle_paid(FakeCB(f"legacy:paid:{rows[0]['id']}:1")))
+    assert int(run(database.get_legacy_debt(rows[0]["id"]))["is_paid"]) == 1
+    assert sheets.students[sid]["Qarzdor_Oylar"] == "C5 2026 (Sikl #5)"  # the current month stays billed
+
+
+def test_ai_mark_paid_is_fifo_locked(legacy_env, monkeypatch):
+    from app.services import ai_extra_actions as extra
+
+    sid = "FQ-PAY3"
+    rows, stu = _three_old_months(sid, "Ai 9131")
+    legacy_env.install_legacy([stu])
+    ctx = ai.ToolContext(ADMIN, "admin", "latn", "Admin")
+    res = run(ai.tool_prepare_mark_legacy_paid(ctx, debt_id=f"#{rows[2]['id']}"))
+    assert res["error"] == "fifo_locked" and res["oldest_debt_id"] == rows[0]["id"]
+    assert res["message"] == "🔒 Avval #1 to‘lansin"
+    monkeypatch.setattr(extra, "_is_admin", AsyncMock(return_value=True))
+    out = run(extra.exec_legacy_paid(FakeBot(), ADMIN, "Admin", {"debt_id": rows[1]["id"], "paid": True}, "latn"))
+    assert out == "🔒 Avval #1 to‘lansin" and len(run(database.get_legacy_debts(sid))) == 3
+    out = run(extra.exec_legacy_paid(FakeBot(), ADMIN, "Admin", {"debt_id": rows[0]["id"], "paid": True}, "latn"))
+    assert "to‘landi" in out and sum(_amounts(run(database.get_legacy_debts(sid)))) == 850_000

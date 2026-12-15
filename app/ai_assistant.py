@@ -2303,6 +2303,19 @@ async def tool_list_legacy_debts(ctx: ToolContext, student: str = "") -> dict[st
     }
 
 
+async def _ai_group_fee(ctx: ToolContext, group_name: str) -> int:
+    """Exact monthly fee of a group (Oylik_Tolov_Summa, else the 425,000 default)."""
+    from app.handlers.payments import _get_default_monthly_fee
+
+    key = str(group_name or "").strip().lower()
+    group_row = next(
+        (g for g in await ctx.groups() if str(g.get("Guruh_Nomi") or "").strip().lower() == key),
+        {},
+    )
+    fee_digits = re.sub(r"\D", "", str(group_row.get("Oylik_Tolov_Summa") or ""))
+    return int(fee_digits) if fee_digits and int(fee_digits) > 0 else _get_default_monthly_fee()
+
+
 async def tool_prepare_legacy_debt_add(
     ctx: ToolContext,
     student: str = "",
@@ -2314,17 +2327,12 @@ async def tool_prepare_legacy_debt_add(
     stu, err = await _match_student(ctx, student)
     if not stu:
         return err
+    group_name = str(stu.get("Guruh") or "").strip()
+    if group_name.lower() == RESERVE_GROUP_NAME.lower() and stu.get("Sobiq_Guruh"):
+        group_name = str(stu.get("Sobiq_Guruh"))
+    fee = await _ai_group_fee(ctx, group_name)
     if amount in (None, ""):
         # "Alisherning eski 3 oylik qarzini qo'sh" -> months x the group's fee.
-        from app.handlers.payments import _get_default_monthly_fee
-
-        fee_group = str(stu.get("Guruh") or "").strip().lower()
-        group_row = next(
-            (g for g in await ctx.groups() if str(g.get("Guruh_Nomi") or "").strip().lower() == fee_group),
-            {},
-        )
-        fee_digits = re.sub(r"\D", "", str(group_row.get("Oylik_Tolov_Summa") or ""))
-        fee = int(fee_digits) if fee_digits else _get_default_monthly_fee()
         amount = str(max(1, int(months or 1)) * fee)
     value, early = await _ai_money(
         ctx,
@@ -2336,9 +2344,8 @@ async def tool_prepare_legacy_debt_add(
     )
     if early is not None:
         return early
-    group_name = str(stu.get("Guruh") or "").strip()
-    if group_name.lower() == RESERVE_GROUP_NAME.lower() and stu.get("Sobiq_Guruh"):
-        group_name = str(stu.get("Sobiq_Guruh"))
+    # "1,275,000 so'm" in a 425,000 group -> 3 separate one-month rows.
+    parts = database.plan_debt_split(fee, value)
     return await _make_draft(
         ctx,
         "legacy_add",
@@ -2348,8 +2355,10 @@ async def tool_prepare_legacy_debt_add(
             "group": group_name,
             "label": (label or "Avvalgi qarz").strip()[:120],
             "dates": str(dates or "").strip()[:300],
-            "months": max(1, int(months or 1)),
+            "months": len(parts),
             "amount": value,
+            "monthly_fee": fee,
+            "parts": parts,
         },
     )
 
@@ -3082,6 +3091,8 @@ async def tool_prepare_add_student(
     phone: str = "",
     parent_phone: str = "",
     enroll_mode: str = "",
+    old_debt_months: int = 0,
+    old_debt_amount: str = "",
 ) -> dict[str, Any]:
     """
     ➕ Talaba qo'shish. Admin: a draft creating the student directly (same
@@ -3126,18 +3137,37 @@ async def tool_prepare_add_student(
         return {"error": "invalid_phone", "hint": "+998 XX XXX XX XX"}
     if parent_phone and not par_phone:
         return {"error": "invalid_parent_phone", "hint": "+998 XX XXX XX XX"}
-    return await _make_draft(
-        ctx,
-        "add_student",
-        {
-            "group": gname,
-            "student_name": name[:120],
-            "phone": stu_phone,
-            "parent_phone": par_phone,
-            "enroll_mode": mode if past > 0 else "",
-            "past_lessons": past,
-        },
-    )
+    payload: dict[str, Any] = {
+        "group": gname,
+        "student_name": name[:120],
+        "phone": stu_phone,
+        "parent_phone": par_phone,
+        "enroll_mode": mode if past > 0 else "",
+        "past_lessons": past,
+    }
+    if int(old_debt_months or 0) > 0 or old_debt_amount not in (None, ""):
+        # Prior (pre-system) debt at enrollment -> split by the group's fee.
+        fee = await _ai_group_fee(ctx, gname)
+        raw_amount = old_debt_amount
+        if raw_amount in (None, ""):
+            raw_amount = str(max(1, int(old_debt_months or 1)) * fee)
+        value, early = await _ai_money(
+            ctx,
+            "prepare_add_student",
+            {"student_name": name, "group": gname, "phone": phone, "parent_phone": parent_phone,
+             "enroll_mode": enroll_mode, "old_debt_months": old_debt_months},
+            "old_debt_amount",
+            raw_amount,
+            summary=f"➕ {name} — eski qarz",
+        )
+        if early is not None:
+            return early
+        payload.update(
+            old_debt_amount=value,
+            old_debt_fee=fee,
+            old_debt_parts=database.plan_debt_split(fee, value),
+        )
+    return await _make_draft(ctx, "add_student", payload)
 
 
 async def tool_prepare_cancel_today_lesson(
@@ -3251,6 +3281,19 @@ async def tool_prepare_mark_legacy_paid(ctx: ToolContext, debt_id: str = "", pai
     row, err = await _legacy_row_for_ctx(ctx, debt_id)
     if not row:
         return err
+    if paid and not int(row.get("is_paid") or 0):
+        from app.services import debt_queue
+
+        lock = await debt_queue.legacy_fifo_lock(row)
+        if lock:
+            head = lock["head"]
+            return {
+                "error": "fifo_locked",
+                "message": f"🔒 Avval #{lock['head_idx']} to‘lansin",
+                "oldest_debt_id": int(head["id"]),
+                "oldest_amount": int(head.get("amount") or 0),
+                "hint": "Old months are paid strictly oldest first: mark oldest_debt_id paid first.",
+            }
     return await _make_draft(
         ctx,
         "legacy_paid",
@@ -3572,7 +3615,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_teacher_delete": (_ADMIN, "DRAFT permanently deleting a teacher.", _schema({"teacher": _S}, ["teacher"]), tool_prepare_teacher_delete),
     "prepare_student_delete": (_ADMIN, "DRAFT permanently deleting a student (Sheets + SQLite purge incl. orphaned parents).", _schema({"student": _S}, ["student"]), tool_prepare_student_delete),
     "list_legacy_debts": (_ADMIN, "A student's pre-system (legacy) debts with debt_id, label, months, amount.", _schema({"student": _S}, ["student"]), tool_list_legacy_debts),
-    "prepare_legacy_debt_add": (_ADMIN, "DRAFT adding a pre-system unpaid debt (amount UZS, months, label e.g. 'Sentyabr-Oktyabr 2026', optional lesson dates). 'Alisherning eski 3 oylik qarzini qo'sh' -> months=3 (amount optional = months x group fee); N months become N separate chronological old months (1-eski oy, 2-eski oy ...) settled FIFO.", _schema({"student": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["student"]), tool_prepare_legacy_debt_add),
+    "prepare_legacy_debt_add": (_ADMIN, "DRAFT adding a pre-system unpaid debt (amount UZS, months, label e.g. 'Sentyabr-Oktyabr 2026', optional lesson dates). 'Alisherning eski 3 oylik qarzini qo'sh' -> months=3 (amount optional = months x group fee). Always split by the group's monthly fee into separate one-month old months (1-eski oy, 2-eski oy ...; a lump sum like 1,275,000 in a 425,000 group = 3 months; a remainder becomes the oldest partial month), settled FIFO.", _schema({"student": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["student"]), tool_prepare_legacy_debt_add),
     "prepare_legacy_debt_edit": (_ADMIN, "DRAFT editing a legacy debt by debt_id (only the fields that change).", _schema({"debt_id": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["debt_id"]), tool_prepare_legacy_debt_edit),
     "prepare_legacy_debt_delete": (_ADMIN, "DRAFT permanently deleting a legacy debt by debt_id.", _schema({"debt_id": _S}, ["debt_id"]), tool_prepare_legacy_debt_delete),
     "prepare_lead_delete": (_ADMIN, "DRAFT deleting a spam/invalid lead (row in Qiziquvchilar_Lidlar + SQLite).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_delete),
@@ -3590,8 +3633,10 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         "➕ Add a NEW student ('Ali Valiyevni Kids 2 ga qo'sh'). Admin: DRAFT creating the student "
         "(student_name = full name, optional phone, parent_phone). If the cycle already had lessons "
         "the tool asks enroll_mode: 'full' (oy boshidan) or 'new' (bugundan). Teacher: returns the "
-        "group's invite link (teachers cannot create students directly).",
-        _schema({"student_name": _S, "group": _S, "phone": _S, "parent_phone": _S, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["group"]),
+        "group's invite link (teachers cannot create students directly). Prior pre-system debt at "
+        "enrollment: old_debt_months and/or old_debt_amount (split by the group's monthly fee into "
+        "separate old months).",
+        _schema({"student_name": _S, "group": _S, "phone": _S, "parent_phone": _S, "enroll_mode": {"type": "string", "enum": ["full", "new"]}, "old_debt_months": _I, "old_debt_amount": _S}, ["group"]),
         tool_prepare_add_student,
     ),
     "prepare_cancel_today_lesson": (_BOTH, "DRAFT '🚫 Bugungi dars bo'lmaydi' ('Bugun dars yo'q'): TODAY's lesson is cancelled (Qoldirildi), one replacement lesson is added at the cycle end, group chat + students are notified. Omit group to use the single / current lesson group. session 1/2 on double days.", _schema({"group": _S, "session": _I}), tool_prepare_cancel_today_lesson),
@@ -4485,13 +4530,20 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             f"🏷 <b>{esc(payload['label'])}</b>" + (f" ({esc(payload['dates'])})" if payload.get("dates") else ""),
             f"{tr('lbl_amount', lang)}: <b>{_fmt_money(payload['amount'])} so'm</b> | {int(payload['months'])} oy",
         ]
-        n_months = int(payload.get("months") or 1)
-        if n_months > 1:
-            base, rest = divmod(int(payload["amount"]), n_months)
-            for i in range(n_months):
-                part = base + (rest if i == 0 else 0)
+        fee = int(payload.get("monthly_fee") or 0)
+        parts = list(payload.get("parts") or []) or (
+            database.plan_debt_split(fee, int(payload["amount"])) if fee else [int(payload["amount"])]
+        )
+        if len(parts) > 1:
+            if fee:
                 lines.append(
-                    f"  • {esc(str(payload['label']))} ({i + 1}/{n_months}): <b>{_fmt_money(part)} so'm</b>"
+                    ("🧾 Гуруҳ ойлик тўлови: " if cy else "🧾 Guruh oylik to‘lovi: ")
+                    + f"<b>{_fmt_money(fee)} so'm</b>"
+                )
+            for i, part in enumerate(parts, start=1):
+                lines.append(
+                    f"  • {i}-" + ("эски ой қарзи" if cy else "eski oy qarzi")
+                    + f": <b>{_fmt_money(part)} so'm</b>"
                 )
             lines.append(
                 "🗂 " + ("Ҳар ой алоҳида эски ой бўлиб навбатга қўшилади." if cy
@@ -4570,6 +4622,17 @@ def _extra_card_lines(action: str, payload: dict[str, Any], lang: str, group_lin
             out.append(L("🗓 Oy boshidan (to‘liq oylik to‘lov)", "🗓 Ой бошидан (тўлиқ ойлик тўлов)"))
         elif payload.get("enroll_mode") == "new":
             out.append(L("🗓 Bugundan (qolgan darslar uchun)", "🗓 Бугундан (қолган дарслар учун)"))
+        if int(payload.get("old_debt_amount") or 0) > 0:
+            parts = list(payload.get("old_debt_parts") or [])
+            out.append(
+                L("📜 Eski qarz: ", "📜 Эски қарз: ")
+                + f"<b>{_fmt_money(payload['old_debt_amount'])} so'm</b> — {len(parts)} "
+                + L("oy", "ой")
+            )
+            for i, part in enumerate(parts, start=1):
+                out.append(
+                    f"  • {i}-" + L("eski oy qarzi", "эски ой қарзи") + f": <b>{_fmt_money(part)} so'm</b>"
+                )
         return out
     if action == "cancel_today":
         sess = f" ({int(payload['session'])}-dars)" if payload.get("session") else ""
@@ -5391,6 +5454,7 @@ async def _execute_draft_inner(
             student_name=str(payload.get("student_name") or ""),
             group_name=group_name,
             created_by=actor_id,
+            monthly_fee=int(payload.get("monthly_fee") or 0) or None,
         )
         from app.services import debt_queue
 

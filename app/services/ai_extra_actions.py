@@ -140,6 +140,21 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
         group_name, sid, full_name, payload.get("enroll_mode") or None
     )
     schedule_group_initial_notice(bot, group_name)
+    old_debt_rows: list[dict[str, Any]] = []
+    if int(payload.get("old_debt_amount") or 0) > 0:
+        # Prior debt at enrollment -> one row per month by the group's fee.
+        from app.services import debt_queue
+
+        old_debt_rows = await database.add_legacy_debts_split(
+            student_id=sid,
+            cycle_label="Avvalgi qarz",
+            total_amount=int(payload["old_debt_amount"]),
+            student_name=full_name,
+            group_name=group_name,
+            created_by=actor_id,
+            monthly_fee=int(payload.get("old_debt_fee") or 0) or None,
+        )
+        await debt_queue.sync_legacy_sheet(sid, full_name, group_name)
     await database.log_audit_event(
         actor_id=actor_id,
         action="➕ Talaba qo'shildi",
@@ -154,6 +169,15 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
             f"✅ <b>{html.escape(full_name)}</b> (<code>{html.escape(sid)}</code>) — 📚 <b>{html.escape(group_name)}</b> гуруҳига қўшилди.",
         )
     ]
+    if old_debt_rows:
+        total_old = sum(int(r.get("amount") or 0) for r in old_debt_rows)
+        lines.append(
+            _l(
+                lang,
+                f"📜 Eski qarz: <b>{format_uzs(total_old)}</b> — {len(old_debt_rows)} ta alohida oy (1-eski oy … {len(old_debt_rows)}-eski oy).",
+                f"📜 Эски қарз: <b>{format_uzs(total_old)}</b> — {len(old_debt_rows)} та алоҳида ой (1-эски ой … {len(old_debt_rows)}-эски ой).",
+            )
+        )
     if enroll.get("mode") == "full" and enroll.get("past_dates_count"):
         lines.append(
             t(
@@ -435,7 +459,14 @@ async def exec_legacy_paid(bot: Any, actor_id: int, actor_name: str, payload: di
     if not debt:
         return _fail(lang, "avvalgi qarz topilmadi", "аввалги қарз топилмади")
     if paid:
-        # FIFO: the oldest unpaid legacy month is closed first.
+        if int(debt.get("is_paid") or 0):
+            return _l(lang, f"ℹ️ Avvalgi qarz #{debt_id} allaqachon to‘langan.", f"ℹ️ Аввалги қарз #{debt_id} аллақачон тўланган.")
+        # Strict FIFO: a newer old month is never paid before the oldest one.
+        from app.services import debt_queue
+
+        lock = await debt_queue.legacy_fifo_lock(debt)
+        if lock:
+            return _l(lang, f"🔒 Avval #{lock['head_idx']} to‘lansin", f"🔒 Аввал #{lock['head_idx']} тўлансин")
         res = await _legacy_close_fifo(bot, actor_id, actor_name, debt, debt_id)
         if not res.get("ok"):
             return _fail(lang, "avvalgi qarz topilmadi", "аввалги қарз топилмади")

@@ -814,6 +814,12 @@ async def init_db() -> None:
             await db.execute(
                 "ALTER TABLE legacy_debts ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0;"
             )
+        # Qarzdor_Oylar month released when this legacy month was paid
+        # ('' none, '#' numeric -1, else the removed title) -> exact undo.
+        if "sheet_released" not in legacy_cols:
+            await db.execute(
+                "ALTER TABLE legacy_debts ADD COLUMN sheet_released TEXT NOT NULL DEFAULT '';"
+            )
         # 📜 To'lov tarixi: append-only ledger of every confirmed payment.
         await db.execute(
             """
@@ -3961,7 +3967,7 @@ async def get_legacy_debts(
     sql = "SELECT * FROM legacy_debts WHERE student_id = ?"
     if not include_paid:
         sql += " AND COALESCE(is_paid, 0) = 0"
-    sql += " ORDER BY id ASC;"
+    sql += " ORDER BY created_at ASC, id ASC;"
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(sql, (str(student_id).strip(),)) as cur:
@@ -3975,7 +3981,8 @@ async def get_unpaid_legacy_debts_map(
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM legacy_debts WHERE COALESCE(is_paid, 0) = 0 ORDER BY id ASC;"
+            "SELECT * FROM legacy_debts WHERE COALESCE(is_paid, 0) = 0 "
+            "ORDER BY created_at ASC, id ASC;"
         ) as cur:
             rows = [dict(r) for r in await cur.fetchall()]
     wanted = (
@@ -4062,40 +4069,272 @@ async def apply_legacy_debt_payment(debt_id: int, pay: int) -> Optional[dict[str
     }
 
 
+def plan_debt_split(
+    monthly_fee: int,
+    total_amount: Optional[int] = None,
+    months: Optional[int] = None,
+) -> list[int]:
+    """
+    Exact one-month parts (oldest first) of an old debt, by the group's fee:
+
+    * only ``months`` (e.g. 3)            -> [fee, fee, fee]
+    * ``total_amount`` (e.g. 1,275,000)   -> total // fee parts of ``fee`` each;
+      a remainder becomes ONE extra (oldest, "1-eski oy") partial part, so the
+      parts always add up to the total to the exact so'm.
+    """
+    fee = max(0, int(monthly_fee or 0))
+    total = max(0, _clean_int(total_amount)) if total_amount not in (None, "") else 0
+    n = max(0, int(months or 0))
+    if total <= 0:
+        return [fee] * max(1, n) if fee > 0 else []
+    if fee <= 0:
+        return [total]
+    full, rem = divmod(total, fee)
+    return ([rem] if rem else []) + [fee] * full
+
+
+def _default_group_fee() -> int:
+    from app.debt_view import default_monthly_fee
+
+    return int(default_monthly_fee())
+
+
+async def lookup_student_group_fee(
+    student_id: str, group_name: str = ""
+) -> tuple[int, str]:
+    """
+    (monthly_fee, group_name) of the student's current group (🗄 Zaxira ->
+    their previous group): Oylik_Tolov_Summa, else the default fee (425,000).
+    Raises only when Google Sheets itself cannot be read.
+    """
+    from app.debt_view import _group_fee_from_row
+    from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
+
+    sheets = get_sheets_manager()
+    default_fee = _default_group_fee()
+    student = await sheets.a_get_student_by_id(str(student_id).strip()) or {}
+    candidates = [str(student.get("Guruh") or "").strip()]
+    if candidates[0].lower() == str(RESERVE_GROUP_NAME).lower():
+        candidates = [str(student.get("Sobiq_Guruh") or "").strip()]
+    candidates.append(str(group_name or "").strip())
+    for name in candidates:
+        if not name:
+            continue
+        group = await sheets.a_get_group(name)
+        if group:
+            return _group_fee_from_row(group, default_fee), str(group.get("Guruh_Nomi") or name)
+    return default_fee, next((c for c in candidates if c), "")
+
+
+async def split_debt_by_group_fee(
+    student_id: str,
+    total_amount: Optional[int] = None,
+    months: Optional[int] = None,
+    *,
+    monthly_fee: Optional[int] = None,
+    group_name: str = "",
+) -> dict[str, Any]:
+    """
+    Plans the individual one-month old-debt entries of a student by the
+    monthly fee of their group (looked up when ``monthly_fee`` is not given;
+    the 425,000 so'm default when the group has none / Sheets is down).
+
+    Returns {"fee", "group_name", "total", "entries": [{"index", "label",
+    "amount", "months": 1}, ...]} with entries oldest first
+    ("1-eski oy qarzi", "2-eski oy qarzi", ...).
+    """
+    fee = int(monthly_fee or 0)
+    group = str(group_name or "").strip()
+    if fee <= 0:
+        try:
+            fee, group = await lookup_student_group_fee(student_id, group)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Group fee lookup failed for %s; using the default fee", student_id
+            )
+            fee = _default_group_fee()
+    parts = plan_debt_split(fee, total_amount, months)
+    return {
+        "fee": fee,
+        "group_name": group,
+        "total": sum(parts),
+        "entries": [
+            {"index": i, "label": f"{i}-eski oy qarzi", "amount": part, "months": 1}
+            for i, part in enumerate(parts, start=1)
+        ],
+    }
+
+
+def _split_part_label(label: str, idx: int, count: int) -> str:
+    label = (label or "").strip()
+    if count <= 1:
+        return label
+    return f"{label} ({idx}/{count})" if label else f"{idx}/{count}"
+
+
 async def add_legacy_debts_split(
     student_id: str,
     cycle_label: str,
-    total_amount: int,
-    months: int = 1,
+    total_amount: Optional[int] = None,
+    months: Optional[int] = 1,
     lesson_dates: str = "",
     student_name: str = "",
     group_name: str = "",
     note: str = "",
     created_by: Optional[int] = None,
+    monthly_fee: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     """
-    A multi-month old debt becomes N chronological one-month rows so FIFO can
-    close them one by one ("1-eski oy", "2-eski oy" ...). The total is split
-    evenly; any remainder goes to the first (oldest) month.
+    The ONLY way an old debt is created: it is split by the group's monthly
+    fee into separate one-month rows (never one row with months > 1 or an
+    amount above the fee) so FIFO closes them one by one ("1-eski oy",
+    "2-eski oy" ...). ``total_amount`` empty -> ``months`` x fee.
     """
-    n = max(1, int(months or 1))
-    total = max(0, _clean_int(total_amount))
-    if n == 1:
-        return [await add_legacy_debt(
-            student_id, cycle_label, total, 1, lesson_dates,
-            student_name, group_name, note, created_by,
-        )]
-    base, rest = divmod(total, n)
-    label = (cycle_label or "").strip()
+    plan = await split_debt_by_group_fee(
+        student_id, total_amount, months, monthly_fee=monthly_fee, group_name=group_name
+    )
+    entries = plan["entries"]
     rows: list[dict[str, Any]] = []
-    for i in range(n):
-        part = base + (rest if i == 0 else 0)
-        part_label = f"{label} ({i + 1}/{n})" if label else f"{i + 1}/{n}"
+    for entry in entries:
         rows.append(await add_legacy_debt(
-            student_id, part_label, part, 1, lesson_dates if i == 0 else "",
-            student_name, group_name, note, created_by,
+            student_id,
+            _split_part_label(cycle_label, entry["index"], len(entries)),
+            entry["amount"],
+            1,
+            lesson_dates if entry["index"] == 1 else "",
+            student_name,
+            group_name,
+            note,
+            created_by,
         ))
     return rows
+
+
+async def set_legacy_sheet_released(debt_id: int, token: str) -> None:
+    """Remembers which Qarzdor_Oylar month a paid legacy row released ('' = none)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE legacy_debts SET sheet_released = ? WHERE id = ?;",
+            (str(token or ""), int(debt_id)),
+        )
+        await db.commit()
+
+
+async def _sheet_fee_resolver() -> Any:
+    """{student_id: fee} resolver built from ONE Sheets read of students + groups."""
+    from app.debt_view import _group_fee_from_row
+    from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
+
+    sheets = get_sheets_manager()
+    default_fee = _default_group_fee()
+    groups = await asyncio.to_thread(sheets.get_all_groups)
+    students = await asyncio.to_thread(sheets.get_all_students)
+    fees = {
+        str(g.get("Guruh_Nomi") or "").strip().lower(): _group_fee_from_row(g, default_fee)
+        for g in groups
+    }
+    by_id = {str(s.get("Talaba_ID") or "").strip(): s for s in students}
+
+    async def resolve(student_id: str, group_name: str) -> int:
+        stu = by_id.get(str(student_id).strip()) or {}
+        grp = str(stu.get("Guruh") or "").strip()
+        if grp.lower() == str(RESERVE_GROUP_NAME).lower():
+            grp = str(stu.get("Sobiq_Guruh") or "").strip()
+        for name in (grp, group_name):
+            fee = fees.get(str(name or "").strip().lower())
+            if fee:
+                return fee
+        return default_fee
+
+    return resolve
+
+
+async def migrate_split_lumped_legacy_debts(fee_resolver: Any = None) -> dict[str, Any]:
+    """
+    Idempotent startup migration: every UNPAID legacy row with months > 1 or
+    an amount above the student's group monthly fee is replaced atomically by
+    its one-month rows (oldest = remainder, then N x fee), keeping its
+    chronological place (same created_at; the first part keeps the row id).
+    ``fee_resolver(student_id, group_name) -> fee`` defaults to a Sheets
+    lookup; when Sheets cannot be read nothing is changed (retried next start).
+    Returns {"rows": n_rows_split, "created": n_new_rows, "students": [ids]}.
+    """
+    log = logging.getLogger(__name__)
+    out: dict[str, Any] = {"rows": 0, "created": 0, "students": []}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM legacy_debts WHERE COALESCE(is_paid, 0) = 0 "
+            "ORDER BY created_at ASC, id ASC;"
+        ) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+    if not rows:
+        return out
+    if fee_resolver is None:
+        try:
+            fee_resolver = await _sheet_fee_resolver()
+        except Exception:
+            log.exception("Legacy debt split migration skipped: Sheets unavailable")
+            return out
+    touched: list[str] = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        try:
+            await db.execute("BEGIN;")
+            for row in rows:
+                sid = str(row.get("student_id") or "").strip()
+                fee = int(await fee_resolver(sid, str(row.get("group_name") or "")) or 0)
+                amount = max(0, int(row.get("amount") or 0))
+                months = max(1, int(row.get("months") or 1))
+                if fee <= 0 or not (months > 1 or amount > fee):
+                    continue
+                parts = plan_debt_split(fee, amount) if amount > 0 else [fee] * months
+                paid = max(0, int(row.get("paid_amount") or 0))
+                base_label = str(row.get("cycle_label") or "").strip()
+                for idx, part in enumerate(parts, start=1):
+                    original, part_paid = part, 0
+                    # A partly paid lump keeps its paid share on the oldest
+                    # (remainder) month when it fits into one fee.
+                    if idx == 1 and paid and part < fee and part + paid <= fee:
+                        original, part_paid = part + paid, paid
+                    label = _split_part_label(base_label, idx, len(parts))
+                    if idx == 1:
+                        await db.execute(
+                            "UPDATE legacy_debts SET cycle_label = ?, months = 1, amount = ?, "
+                            "original_amount = ?, paid_amount = ? WHERE id = ?;",
+                            (label, part, original, part_paid, int(row["id"])),
+                        )
+                        continue
+                    await db.execute(
+                        """
+                        INSERT INTO legacy_debts (
+                            student_id, student_name, group_name, cycle_label,
+                            lesson_dates, months, amount, note, is_paid, paid_at,
+                            created_by, created_at, original_amount, paid_amount
+                        )
+                        VALUES (?, ?, ?, ?, '', 1, ?, ?, 0, '', ?, ?, ?, 0);
+                        """,
+                        (
+                            sid, row.get("student_name") or "", row.get("group_name") or "",
+                            label, part, row.get("note") or "", row.get("created_by"),
+                            row.get("created_at") or now_tashkent().isoformat(), part,
+                        ),
+                    )
+                    out["created"] += 1
+                out["rows"] += 1
+                if sid not in touched:
+                    touched.append(sid)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            log.exception("Legacy debt split migration failed; rolled back")
+            return {"rows": 0, "created": 0, "students": []}
+    out["students"] = touched
+    if out["rows"]:
+        log.info(
+            "Legacy debt split migration: %s lumped row(s) -> +%s month row(s) for %s student(s)",
+            out["rows"], out["created"], len(touched),
+        )
+    return out
 
 
 # ----------------------------------------------------------------------

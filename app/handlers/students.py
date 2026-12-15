@@ -1,7 +1,6 @@
 import asyncio
 import html
 import logging
-import os
 import re
 import secrets
 from typing import Any, Optional
@@ -34,6 +33,7 @@ from app.database import (
     AUDIT_STUDENT_RESTORED,
     AUDIT_STUDENT_TO_RESERVE,
     add_legacy_debts_split,
+    plan_debt_split,
     create_parent_batch_invite,
     delete_legacy_debt,
     get_legacy_debt,
@@ -60,6 +60,7 @@ from app.keyboards import (
     students_list_kb,
 )
 from app.debt_view import format_uzs, get_group_monthly_fee
+from app.services.debt_queue import legacy_fifo_head
 from app.locales import button_texts, format_full_weekdays, t
 from app.sheets import (
     COLOR_HEADER_GRAY,
@@ -206,7 +207,11 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "yoki davr ko‘rinishida: <code>01.09.2026 – 30.09.2026</code>.\n"
             "Sanalar noma'lum bo‘lsa, «⏭ O‘tkazib yuborish» tugmasini bosing."
         ),
-        "legacy_enter_months": "3️⃣ Necha oylik qarz? (raqam, masalan: <code>1</code> yoki <code>2</code>):",
+        "legacy_enter_months": (
+            "3️⃣ Necha oylik qarz? (masalan: <code>3</code>)\n"
+            "yoki umumiy summani kiriting (masalan: <code>1275000</code>) — "
+            "u guruhning oylik to‘lovi bo‘yicha alohida oylarga bo‘linadi."
+        ),
         "legacy_enter_amount": (
             "4️⃣ Umumiy qarz summasini kiriting (so'mda).\n"
             "Guruhning oylik to‘lovi bo‘yicha taklif: <b>{suggested} so'm</b> — "
@@ -225,10 +230,16 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         "legacy_saved": "✅ Avvalgi qarz saqlandi! Endi u barcha qarzdorlik xabarlarida hisobga olinadi.",
         "legacy_list_header": "📜 <b>{full_name}</b> — avvalgi (tizimdan oldingi) qarzlar:",
         "legacy_list_empty": "ℹ️ <b>{full_name}</b> uchun avvalgi qarzlar kiritilmagan.",
-        "legacy_list_item": (
-            "{idx}. <b>{label}</b> — {months} oy, <b>{amount} so'm</b> {status}\n"
-            "   📅 {dates}"
-        ),
+        "legacy_list_item": "{idx}. <b>{idx}-eski oy qarzi</b> — <b>{amount} so'm</b> {status}",
+        "legacy_list_source": "   🏷 {label}",
+        "legacy_list_dates": "   📅 {dates}",
+        "legacy_list_partial": "   💳 To‘langan: {paid} so'm (dastlab {original} so'm)",
+        "legacy_list_rest": "🧮 Qolgan: <b>{months} oy — {amount} so'm</b>",
+        "legacy_fifo_lock": "🔒 Avval #{idx} to‘lansin",
+        "btn_legacy_locked": "🔒 #{idx}",
+        "legacy_split_title": "🧾 Alohida oylar (guruh oylik to‘lovi: <b>{fee} so'm</b>):",
+        "legacy_split_line": "   {n}-eski oy qarzi — <b>{amount} so'm</b>",
+        "btn_legacy_add_after": "➕ Eski qarz qo‘shish",
         "legacy_status_paid": "✅ to‘langan",
         "legacy_status_unpaid": "❗️ to‘lanmagan",
         "btn_legacy_mark_paid": "✅ #{idx} to‘landi",
@@ -471,7 +482,11 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
             "ёки давр кўринишида: <code>01.09.2026 – 30.09.2026</code>.\n"
             "Саналар номаълум бўлса, «⏭ Ўтказиб юбориш» тугмасини босинг."
         ),
-        "legacy_enter_months": "3️⃣ Неча ойлик қарз? (рақам, масалан: <code>1</code> ёки <code>2</code>):",
+        "legacy_enter_months": (
+            "3️⃣ Неча ойлик қарз? (масалан: <code>3</code>)\n"
+            "ёки умумий суммани киритинг (масалан: <code>1275000</code>) — "
+            "у гуруҳнинг ойлик тўлови бўйича алоҳида ойларга бўлинади."
+        ),
         "legacy_enter_amount": (
             "4️⃣ Умумий қарз суммасини киритинг (сўмда).\n"
             "Гуруҳнинг ойлик тўлови бўйича таклиф: <b>{suggested} сўм</b> — "
@@ -490,10 +505,16 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         "legacy_saved": "✅ Аввалги қарз сақланди! Энди у барча қарздорлик хабарларида ҳисобга олинади.",
         "legacy_list_header": "📜 <b>{full_name}</b> — аввалги (тизимдан олдинги) қарзлар:",
         "legacy_list_empty": "ℹ️ <b>{full_name}</b> учун аввалги қарзлар киритилмаган.",
-        "legacy_list_item": (
-            "{idx}. <b>{label}</b> — {months} ой, <b>{amount} сўм</b> {status}\n"
-            "   📅 {dates}"
-        ),
+        "legacy_list_item": "{idx}. <b>{idx}-эски ой қарзи</b> — <b>{amount} сўм</b> {status}",
+        "legacy_list_source": "   🏷 {label}",
+        "legacy_list_dates": "   📅 {dates}",
+        "legacy_list_partial": "   💳 Тўланган: {paid} сўм (дастлаб {original} сўм)",
+        "legacy_list_rest": "🧮 Қолган: <b>{months} ой — {amount} сўм</b>",
+        "legacy_fifo_lock": "🔒 Аввал #{idx} тўлансин",
+        "btn_legacy_locked": "🔒 #{idx}",
+        "legacy_split_title": "🧾 Алоҳида ойлар (гуруҳ ойлик тўлови: <b>{fee} сўм</b>):",
+        "legacy_split_line": "   {n}-эски ой қарзи — <b>{amount} сўм</b>",
+        "btn_legacy_add_after": "➕ Эски қарз қўшиш",
         "legacy_status_paid": "✅ тўланган",
         "legacy_status_unpaid": "❗️ тўланмаган",
         "btn_legacy_mark_paid": "✅ #{idx} тўланди",
@@ -2381,10 +2402,16 @@ def _family_link_after_add_kb(
         label = fin_ft("fam_btn_link", lang)
         if len(created) > 1:
             label = f"{label}: {name[:24]}"
-        rows.append([InlineKeyboardButton(text=label, callback_data=f"fam:start:{sid}")])
+        rows.append([
+            InlineKeyboardButton(text=label, callback_data=f"fam:start:{sid}"),
+            InlineKeyboardButton(
+                text=_st("btn_legacy_add_after", lang), callback_data=f"legacy:add:{sid}"
+            ),
+        ])
     rows.append([InlineKeyboardButton(text=fin_ft("fam_btn_later", lang), callback_data="fam:later")])
     if len(created) == 1 and rows:
-        rows = [[rows[0][0], rows[1][0]]]
+        # [ 🔗 Qarindoshiga biriktirish | ✅ Tayyor (Keyinroq) ] + [ ➕ Eski qarz qo‘shish ]
+        rows = [[rows[0][0], rows[1][0]], [rows[0][1]]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -3791,8 +3818,10 @@ async def _resolve_student_fee(student_group: str, sobiq_group: str) -> int:
             digits = re.sub(r"[^\d]", "", str(grp.get("Oylik_Tolov_Summa") or ""))
             if digits and int(digits) > 0:
                 return int(digits)
-    env_fee = re.sub(r"[^\d]", "", str(os.getenv("DEFAULT_MONTHLY_FEE", "")))
-    return int(env_fee) if env_fee else 500000
+    from app.debt_view import default_monthly_fee
+
+    # Unconfigured group -> the silent default fee (425,000 so'm).
+    return default_monthly_fee()
 
 
 async def _show_student_card_after_legacy(
@@ -3838,49 +3867,85 @@ async def _student_actions_kb_async(student_id: str, *args: Any, **kwargs: Any):
     return student_actions_kb(student_id, *args, has_family_links=bool(links), **kwargs)
 
 
-async def _show_legacy_list(
-    message: Message, sid: str, lang: str, edit: bool = True, notice: str = ""
-) -> None:
-    student = await get_sheets_manager().a_get_student_by_id(sid)
-    full_name = str((student or {}).get("F.I.O.") or sid)
-    rows = await get_legacy_debts(sid, include_paid=True)
+def render_legacy_list(
+    full_name: str, rows: list[dict[str, Any]], lang: str, sid: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    """
+    📜 One numbered line per old month (chronological). FIFO lock: only the
+    oldest unpaid month gets "✅ #N to‘landi"; newer unpaid months show
+    "🔒 #M" until #N is paid.
+    """
     kb_rows: list[list[InlineKeyboardButton]] = []
     if not rows:
         text = _st("legacy_list_empty", lang, full_name=html.escape(full_name))
     else:
+        head, head_idx = legacy_fifo_head(rows)
         lines = [_st("legacy_list_header", lang, full_name=html.escape(full_name))]
+        rest_months = rest_sum = 0
         for idx, row in enumerate(rows, start=1):
             is_paid = bool(int(row.get("is_paid") or 0))
-            lines.append(
+            remaining = max(0, int(row.get("amount") or 0))
+            original = max(remaining, int(row.get("original_amount") or 0))
+            paid_part = max(0, int(row.get("paid_amount") or 0))
+            item = [
                 _st(
                     "legacy_list_item",
                     lang,
                     idx=idx,
-                    label=html.escape(str(row.get("cycle_label") or "—")),
-                    months=int(row.get("months") or 1),
-                    amount=_fmt_sum(int(row.get("amount") or 0)),
+                    amount=_fmt_sum(original if is_paid else remaining),
                     status=_st(
                         "legacy_status_paid" if is_paid else "legacy_status_unpaid", lang
                     ),
-                    dates=html.escape(str(row.get("lesson_dates") or "—")),
                 )
-            )
-            toggle_key = "btn_legacy_mark_unpaid" if is_paid else "btn_legacy_mark_paid"
+            ]
+            label = str(row.get("cycle_label") or "").strip()
+            if label:
+                item.append(_st("legacy_list_source", lang, label=html.escape(label)))
+            dates = str(row.get("lesson_dates") or "").strip()
+            if dates:
+                item.append(_st("legacy_list_dates", lang, dates=html.escape(dates)))
+            if not is_paid and paid_part > 0:
+                item.append(
+                    _st(
+                        "legacy_list_partial",
+                        lang,
+                        paid=_fmt_sum(paid_part),
+                        original=_fmt_sum(original),
+                    )
+                )
+            lines.append("\n".join(item))
+            if is_paid:
+                toggle = InlineKeyboardButton(
+                    text=_st("btn_legacy_mark_unpaid", lang, idx=idx),
+                    callback_data=f"legacy:paid:{row['id']}:0",
+                )
+            elif head is not None and int(row["id"]) == int(head["id"]):
+                toggle = InlineKeyboardButton(
+                    text=_st("btn_legacy_mark_paid", lang, idx=idx),
+                    callback_data=f"legacy:paid:{row['id']}:1",
+                )
+            else:
+                toggle = InlineKeyboardButton(
+                    text=_st("btn_legacy_locked", lang, idx=idx),
+                    callback_data=f"legacy:lock:{head_idx}",
+                )
+            if not is_paid:
+                rest_months += 1
+                rest_sum += remaining
             kb_rows.append(
                 [
-                    InlineKeyboardButton(
-                        text=_st(toggle_key, lang, idx=idx),
-                        callback_data=f"legacy:paid:{row['id']}:{0 if is_paid else 1}",
-                    ),
+                    toggle,
                     InlineKeyboardButton(
                         text=_st("btn_legacy_delete", lang, idx=idx),
                         callback_data=f"legacy:del:{row['id']}",
                     ),
                 ]
             )
+        if rest_months:
+            lines.append(
+                _st("legacy_list_rest", lang, months=rest_months, amount=_fmt_sum(rest_sum))
+            )
         text = "\n\n".join(lines)
-    if notice:
-        text = f"{notice}\n\n{text}"
     kb_rows.append(
         [
             InlineKeyboardButton(
@@ -3893,13 +3958,35 @@ async def _show_legacy_list(
             ),
         ]
     )
-    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+async def _show_legacy_list(
+    message: Message, sid: str, lang: str, edit: bool = True, notice: str = ""
+) -> None:
+    student = await get_sheets_manager().a_get_student_by_id(sid)
+    full_name = str((student or {}).get("F.I.O.") or sid)
+    rows = await get_legacy_debts(sid, include_paid=True)
+    text, kb = render_legacy_list(full_name, rows, lang, sid)
+    if notice:
+        text = f"{notice}\n\n{text}"
     try:
         await (message.edit_text if edit else message.answer)(
             text, reply_markup=kb, parse_mode="HTML"
         )
     except Exception:
         await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("legacy:lock:"))
+async def cb_legacy_locked(callback: CallbackQuery) -> None:
+    """🔒 A newer old month tapped while an older one is still unpaid."""
+    lang = await get_user_lang(callback.from_user.id) if callback.from_user else "latn"
+    try:
+        head_idx = int((callback.data or "").split(":")[2])
+    except (IndexError, ValueError):
+        head_idx = 1
+    await callback.answer(_st("legacy_fifo_lock", lang, idx=head_idx), show_alert=True)
 
 
 @router.callback_query(F.data == "legacy:cancel")
@@ -4024,7 +4111,7 @@ async def msg_legacy_months(message: Message, state: FSMContext) -> None:
         await state.clear()
         return
     months = _parse_positive_int(message.text or "")
-    if months is None or months > 60:
+    if months is None or 60 < months < 1000:
         await message.answer(
             _st("legacy_invalid_number", lang), reply_markup=_legacy_nav_kb(lang)
         )
@@ -4033,8 +4120,17 @@ async def msg_legacy_months(message: Message, state: FSMContext) -> None:
     fee = await _resolve_student_fee(
         str(data.get("legacy_group") or ""), str(data.get("legacy_sobiq") or "")
     )
+    if months >= 1000:
+        # A lump sum ("1275000") -> split by the group's monthly fee.
+        await state.update_data(
+            legacy_months=len(plan_debt_split(fee, months)),
+            legacy_suggested=months,
+            legacy_fee=fee,
+        )
+        await _legacy_show_confirm(message, state, lang, months)
+        return
     suggested = months * fee
-    await state.update_data(legacy_months=months, legacy_suggested=suggested)
+    await state.update_data(legacy_months=months, legacy_suggested=suggested, legacy_fee=fee)
     await state.set_state(LegacyDebtStates.entering_amount)
     await message.answer(
         _st("legacy_enter_amount", lang, suggested=_fmt_sum(suggested)),
@@ -4046,12 +4142,21 @@ async def msg_legacy_months(message: Message, state: FSMContext) -> None:
 async def _legacy_show_confirm(
     target: Message, state: FSMContext, lang: str, amount: int
 ) -> None:
-    await state.update_data(legacy_amount=amount)
+    data = await state.get_data()
+    fee = int(data.get("legacy_fee") or 0) or await _resolve_student_fee(
+        str(data.get("legacy_group") or ""), str(data.get("legacy_sobiq") or "")
+    )
+    parts = plan_debt_split(fee, amount)
+    await state.update_data(legacy_amount=amount, legacy_fee=fee, legacy_months=len(parts))
     data = await state.get_data()
     await state.set_state(LegacyDebtStates.confirming)
     group_disp = str(data.get("legacy_group") or "—")
     if group_disp.lower() == RESERVE_GROUP_NAME.lower() and data.get("legacy_sobiq"):
         group_disp = f"{group_disp} ({data.get('legacy_sobiq')})"
+    split_lines = [_st("legacy_split_title", lang, fee=_fmt_sum(fee))] + [
+        _st("legacy_split_line", lang, n=i, amount=_fmt_sum(part))
+        for i, part in enumerate(parts, start=1)
+    ]
     await target.answer(
         _st(
             "legacy_confirm",
@@ -4063,7 +4168,9 @@ async def _legacy_show_confirm(
             dates=html.escape(str(data.get("legacy_dates") or "—")),
             months=int(data.get("legacy_months") or 1),
             amount=_fmt_sum(amount),
-        ),
+        )
+        + "\n\n"
+        + "\n".join(split_lines),
         reply_markup=_legacy_confirm_kb(lang),
         parse_mode="HTML",
     )
@@ -4137,7 +4244,8 @@ async def cb_legacy_save(callback: CallbackQuery, state: FSMContext) -> None:
     if group_name.lower() == RESERVE_GROUP_NAME.lower() and data.get("legacy_sobiq"):
         group_name = str(data.get("legacy_sobiq"))
     try:
-        # N months -> N chronological one-month rows ("1-eski oy", "2-eski oy" ...).
+        # Split by the group's monthly fee -> one row per month
+        # ("1-eski oy", "2-eski oy" ...); never one lumped row.
         await add_legacy_debts_split(
             student_id=sid,
             cycle_label=str(data.get("legacy_label") or ""),
@@ -4147,6 +4255,7 @@ async def cb_legacy_save(callback: CallbackQuery, state: FSMContext) -> None:
             student_name=str(data.get("legacy_name") or ""),
             group_name=group_name,
             created_by=user_id,
+            monthly_fee=int(data.get("legacy_fee") or 0) or None,
         )
         from app.services import debt_queue
 
@@ -4230,16 +4339,26 @@ async def cb_legacy_toggle_paid(callback: CallbackQuery) -> None:
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
     notice = _st("legacy_paid_ok" if paid else "legacy_unpaid_ok", lang)
+    sid = str(debt.get("student_id") or "")
     if paid:
-        # FIFO: the oldest unpaid legacy month is always closed first.
+        if int(debt.get("is_paid") or 0):
+            await callback.answer()
+            return
+        # Strict FIFO: only the oldest unpaid month (#N) can be marked paid.
+        all_rows = await get_legacy_debts(sid, include_paid=True)
+        head, head_idx = legacy_fifo_head(all_rows)
+        if head is None or int(head["id"]) != debt_id:
+            await callback.answer(
+                _st("legacy_fifo_lock", lang, idx=head_idx or 1), show_alert=True
+            )
+            await _show_legacy_list(callback.message, sid, lang, edit=True)
+            return
         res = await _legacy_close_fifo(
             callback.bot, user_id, callback.from_user.full_name or "", debt, debt_id
         )
         if not res.get("ok"):
             await callback.answer(t("error_generic", lang), show_alert=True)
             return
-        if res.get("rerouted"):
-            notice = f"{res['lock_notice_' + lang]}\n{notice}"
     else:
         await set_legacy_debt_paid(debt_id, False)
         await _legacy_unpaid_history(user_id, callback.from_user.full_name or "", debt)
@@ -4276,10 +4395,13 @@ async def _legacy_close_fifo(
 
 
 async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str, Any]) -> None:
-    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row."""
+    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row and the
+    Qarzdor_Oylar month it released is put back."""
     if not int(debt.get("is_paid") or 0):
         return
-    from app.services import payment_history
+    from app.services import debt_queue, payment_history
+
+    await debt_queue.restore_sheet_debt_month(debt)
     from app.services.fin_texts import ft as fin_ft
 
     amount = int(debt.get("paid_amount") or debt.get("original_amount") or debt.get("amount") or 0)

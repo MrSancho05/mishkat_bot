@@ -82,6 +82,18 @@ async def main() -> None:
     except Exception:
         logger.exception("Default group fee backfill failed; continuing")
 
+    try:
+        # Idempotent: lumped old debts ("3 oy, 1,275,000 so'm") become separate
+        # one-month rows by the group's monthly fee (1-eski oy, 2-eski oy ...).
+        from app.database import migrate_split_lumped_legacy_debts
+        from app.services import debt_queue
+
+        split = await migrate_split_lumped_legacy_debts()
+        for sid in split.get("students") or []:
+            await debt_queue.sync_legacy_sheet(sid)
+    except Exception:
+        logger.exception("Legacy debt split migration failed; continuing")
+
     bot = Bot(
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),

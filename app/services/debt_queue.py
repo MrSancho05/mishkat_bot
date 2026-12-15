@@ -227,6 +227,9 @@ async def sync_legacy_sheet(student_id: str, student_name: str = "", group_name:
         from app.handlers import payments as P
 
         rows = await database.get_legacy_debts(student_id)
+        if rows:
+            student_name = student_name or str(rows[0].get("student_name") or "")
+            group_name = group_name or str(rows[0].get("group_name") or "")
         sheets = P.get_sheets_manager()
         syncer = getattr(sheets, "sync_legacy_debt_queue", None)
         if callable(syncer):
@@ -377,6 +380,8 @@ async def settle_fifo(
             if not res:
                 continue
             applied, remaining, closed = int(res["applied"]), int(res["remaining"]), bool(res["closed"])
+            if closed:
+                await release_sheet_debt_month(int(item["debt_id"]), student_id, group_name)
             await P.log_audit_event(
                 actor_id=actor_id,
                 action=P.AUDIT_PAYMENT_CONFIRMED if closed else P.AUDIT_PAYMENT_PARTIAL,
@@ -483,6 +488,107 @@ def render_settlement(result: dict[str, Any], lang: str = "latn") -> str:
     return "\n".join(lines).rstrip()
 
 
+
+def legacy_fifo_head(rows: list[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], int]:
+    """
+    (oldest unpaid legacy row, its #number in the chronological list) or
+    (None, 0). Rows come from get_legacy_debts(..., include_paid=True), which
+    is ordered by (created_at, id) — the same order FIFO settles in.
+    """
+    for idx, row in enumerate(rows, start=1):
+        if not int(row.get("is_paid") or 0):
+            return row, idx
+    return None, 0
+
+
+async def legacy_fifo_lock(debt: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """
+    None when ``debt`` is the oldest unpaid old month (may be paid now), else
+    {"head", "head_idx", "idx"}: "🔒 Avval #head_idx to‘lansin".
+    """
+    rows = await database.get_legacy_debts(str(debt.get("student_id") or ""), include_paid=True)
+    head, head_idx = legacy_fifo_head(rows)
+    if head is None or int(head["id"]) == int(debt.get("id") or 0):
+        return None
+    idx = next((i for i, r in enumerate(rows, start=1) if int(r["id"]) == int(debt.get("id") or 0)), 0)
+    return {"head": head, "head_idx": head_idx, "idx": idx}
+
+
+def _release_sheet_month_sync(sheets: Any, student_id: str, unpaid_titles: set[str]) -> str:
+    """
+    Baza_Talabalar → Qarzdor_Oylar −1 for a settled OLD month — but only a
+    month the field holds beyond the student's real unpaid cycles, so a
+    current-cycle debt is never wiped. Returns '#' (numeric −1), the removed
+    title, or '' when nothing was released.
+    """
+    student = sheets.get_student_by_id(student_id) or {}
+    raw = str(student.get("Qarzdor_Oylar") or "").strip()
+    if not raw or raw == "0":
+        return ""
+    if raw.isdigit():
+        if int(raw) > len(unpaid_titles):
+            sheets.update_student(student_id, {"Qarzdor_Oylar": str(int(raw) - 1)})
+            return "#"
+        return ""
+    items = [x.strip() for x in raw.split(";") if x.strip() and x.strip() != "0"]
+    extra = next((x for x in items if x not in unpaid_titles), "")
+    if not extra:
+        return ""
+    items.remove(extra)
+    sheets.update_student(student_id, {"Qarzdor_Oylar": "; ".join(items) if items else "0"})
+    return extra
+
+
+async def release_sheet_debt_month(debt_id: int, student_id: str, group_name: str) -> str:
+    """Qarzdor_Oylar −1 for a paid legacy month (guarded, best effort, never raises)."""
+    from app.handlers import payments as P
+
+    try:
+        sheets = P.get_sheets_manager()
+        unpaid: set[str] = set()
+        if group_name:
+            try:
+                cycles = await asyncio.to_thread(
+                    P._fetch_full_cycle_history_sync, group_name, student_id
+                )
+                unpaid = {
+                    str(c.get("cycle_title") or "").strip()
+                    for c in cycles or []
+                    if not c.get("is_paid")
+                }
+            except Exception:
+                logger.exception("Cycle lookup failed before Qarzdor_Oylar release (%s)", student_id)
+                return ""
+        token = await asyncio.to_thread(_release_sheet_month_sync, sheets, student_id, unpaid)
+        if token:
+            await database.set_legacy_sheet_released(int(debt_id), token)
+        return token
+    except Exception:
+        logger.exception("Qarzdor_Oylar release failed for %s", student_id)
+        return ""
+
+
+async def restore_sheet_debt_month(row: dict[str, Any]) -> bool:
+    """Undo of release_sheet_debt_month when a paid legacy month is reverted."""
+    from app.handlers import payments as P
+
+    token = str(row.get("sheet_released") or "")
+    if not token:
+        return False
+    sid = str(row.get("student_id") or "").strip()
+    try:
+        sheets = P.get_sheets_manager()
+        if token == "#":
+            await asyncio.to_thread(sheets._increment_debt_field, sid, None)
+        else:
+            await asyncio.to_thread(sheets.add_debt_cycle, sid, token)
+        await database.set_legacy_sheet_released(int(row["id"]), "")
+        return True
+    except Exception:
+        logger.exception("Qarzdor_Oylar restore failed for %s", sid)
+        return False
+
+
 async def close_legacy_head(
     actor_id: int,
     actor_name: str,
@@ -531,6 +637,8 @@ async def close_legacy_head(
         actor_id=actor_id, actor_name=actor_name, actor_role=role,
         student_name=student_name, group_name=group_name, sheets=sheets,
     )
+    if res.get("closed"):
+        await release_sheet_debt_month(int(head["debt_id"]), student_id, group_name)
     await sync_legacy_sheet(student_id, student_name, group_name)
     out.update(
         ok=True, row=row, applied=int(res["applied"]),
