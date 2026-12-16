@@ -63,6 +63,8 @@ from app.keyboards import (
 )
 from app.debt_view import format_total_debt_from_summary, format_uzs, get_group_monthly_fee
 from app.services.debt_queue import legacy_fifo_head
+from app.services.legacy_dates import analysis_block as legacy_analysis_block
+from app.services.period_span import span_from_row
 from app.locales import button_texts, format_full_weekdays, t
 from app.sheets import (
     COLOR_HEADER_GRAY,
@@ -248,6 +250,21 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         "btn_legacy_mark_unpaid": "↩️ #{idx} qaytarish",
         "btn_legacy_delete": "🗑 #{idx}",
         "btn_legacy_back_card": "⬅️ Talaba kartasiga",
+        "btn_legacy_dates": "📅 Sanalarni tahlil / kiritish",
+        "btn_legacy_back_list": "⬅️ Avvalgi qarzlarga",
+        "legacy_dates_pick": "👇 Qaysi eski oyning sanalarini kiritasiz? (#1, #2 …)",
+        "legacy_dates_enter": (
+            "📅 <b>#{idx}-eski oy</b> ({amount} so'm) uchun sanani kiriting.\n\n"
+            "• Faqat boshlanish sanasi: <code>15.10.2026</code> yoki <code>15-oktabr</code> — "
+            "tugash sanasi va oy(lar) guruh dars jadvali bo‘yicha avtomatik hisoblanadi.\n"
+            "• Aniq oraliq: <code>15.10.2026 - 12.11.2026</code>"
+        ),
+        "legacy_dates_invalid": "❌ Sana tushunarsiz. Masalan: <code>15.10.2026</code> yoki <code>15.10.2026 - 12.11.2026</code>",
+        "legacy_dates_preview": "🗓 #{idx}-eski oy: <b>{range}</b> · <b>{label}</b>",
+        "legacy_dates_cascade_q": "Keyingi eski oylar (#{next_idx}–#{last_idx}) sanalari ham ketma-ket avtomatik hisoblansinmi?",
+        "btn_legacy_cascade_yes": "✅ Ha, keyingilarga ham",
+        "btn_legacy_cascade_no": "1️⃣ Faqat shu oy",
+        "legacy_dates_saved": "✅ Sanalar saqlandi ({count} ta oy).",
         "legacy_paid_ok": "✅ Avvalgi qarz to‘langan deb belgilandi.",
         "legacy_unpaid_ok": "↩️ Avvalgi qarz yana to‘lanmagan holatga qaytarildi.",
         "legacy_deleted_ok": "🗑 Avvalgi qarz yozuvi o‘chirildi.",
@@ -523,6 +540,21 @@ _LOCAL_STU_TEXTS: dict[str, dict[str, str]] = {
         "btn_legacy_mark_unpaid": "↩️ #{idx} қайтариш",
         "btn_legacy_delete": "🗑 #{idx}",
         "btn_legacy_back_card": "⬅️ Талаба картасига",
+        "btn_legacy_dates": "📅 Саналарни таҳлил / киритиш",
+        "btn_legacy_back_list": "⬅️ Аввалги қарзларга",
+        "legacy_dates_pick": "👇 Қайси эски ойнинг саналарини киритасиз? (#1, #2 …)",
+        "legacy_dates_enter": (
+            "📅 <b>#{idx}-эски ой</b> ({amount} сўм) учун санани киритинг.\n\n"
+            "• Фақат бошланиш санаси: <code>15.10.2026</code> ёки <code>15-октябр</code> — "
+            "тугаш санаси ва ой(лар) гуруҳ дарс жадвали бўйича автоматик ҳисобланади.\n"
+            "• Аниқ оралиқ: <code>15.10.2026 - 12.11.2026</code>"
+        ),
+        "legacy_dates_invalid": "❌ Сана тушунарсиз. Масалан: <code>15.10.2026</code> ёки <code>15.10.2026 - 12.11.2026</code>",
+        "legacy_dates_preview": "🗓 #{idx}-эски ой: <b>{range}</b> · <b>{label}</b>",
+        "legacy_dates_cascade_q": "Кейинги эски ойлар (#{next_idx}–#{last_idx}) саналари ҳам кетма-кет автоматик ҳисоблансинми?",
+        "btn_legacy_cascade_yes": "✅ Ҳа, кейингиларга ҳам",
+        "btn_legacy_cascade_no": "1️⃣ Фақат шу ой",
+        "legacy_dates_saved": "✅ Саналар сақланди ({count} та ой).",
         "legacy_paid_ok": "✅ Аввалги қарз тўланган деб белгиланди.",
         "legacy_unpaid_ok": "↩️ Аввалги қарз яна тўланмаган ҳолатга қайтарилди.",
         "legacy_deleted_ok": "🗑 Аввалги қарз ёзуви ўчирилди.",
@@ -3983,7 +4015,16 @@ def render_legacy_list(
             lines.append(
                 _st("legacy_list_rest", lang, months=rest_months, amount=_fmt_sum(rest_sum))
             )
+        lines.append(legacy_analysis_block(rows, lang))
         text = "\n\n".join(lines)
+        kb_rows.append(
+            [
+                InlineKeyboardButton(
+                    text=_st("btn_legacy_dates", lang),
+                    callback_data=f"legacy:dates:{sid}",
+                )
+            ]
+        )
     kb_rows.append(
         [
             InlineKeyboardButton(
@@ -4025,6 +4066,209 @@ async def cb_legacy_locked(callback: CallbackQuery) -> None:
     except (IndexError, ValueError):
         head_idx = 1
     await callback.answer(_st("legacy_fifo_lock", lang, idx=head_idx), show_alert=True)
+
+
+# ---- 📅 Old-debt month dates: analysis + entry --------------------------------
+
+
+def _legacy_dates_pick_kb(sid: str, rows: list[dict[str, Any]], lang: str) -> InlineKeyboardMarkup:
+    picks = [
+        InlineKeyboardButton(text=f"#{idx}", callback_data=f"legacy:dpick:{sid}:{idx}")
+        for idx in range(1, len(rows) + 1)
+    ]
+    kb_rows = [picks[i:i + 4] for i in range(0, len(picks), 4)]
+    kb_rows.append(
+        [
+            InlineKeyboardButton(
+                text=_st("btn_legacy_back_list", lang), callback_data=f"legacy:dlist:{sid}"
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+@router.callback_query(F.data.startswith("legacy:dates:"))
+async def cb_legacy_dates(callback: CallbackQuery, state: FSMContext) -> None:
+    """📅 Sanalarni tahlil / kiritish: analysis + #1, #2 … picker."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    sid = (callback.data or "").split(":", 2)[2].strip()
+    rows = await get_legacy_debts(sid, include_paid=True)
+    student = await get_sheets_manager().a_get_student_by_id(sid)
+    full_name = str((student or {}).get("F.I.O.") or sid)
+    await state.update_data(student_id=sid, legacy_sid=sid)
+    text = (
+        f"👤 <b>{html.escape(full_name)}</b>\n\n"
+        f"{legacy_analysis_block(rows, lang)}\n\n{_st('legacy_dates_pick', lang)}"
+    )
+    try:
+        await callback.message.edit_text(
+            text, reply_markup=_legacy_dates_pick_kb(sid, rows, lang), parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.answer(
+            text, reply_markup=_legacy_dates_pick_kb(sid, rows, lang), parse_mode="HTML"
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("legacy:dlist:"))
+async def cb_legacy_dates_back(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    sid = (callback.data or "").split(":", 2)[2].strip()
+    await state.set_state(StudentManageStates.viewing_student)
+    await state.update_data(student_id=sid)
+    await _show_legacy_list(callback.message, sid, lang, edit=True)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("legacy:dpick:"))
+async def cb_legacy_dates_pick(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    parts = (callback.data or "").split(":")
+    try:
+        sid, idx = parts[2].strip(), int(parts[3])
+    except (IndexError, ValueError):
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    rows = await get_legacy_debts(sid, include_paid=True)
+    if not 1 <= idx <= len(rows):
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    row = rows[idx - 1]
+    amount = int(row.get("amount") or 0) if not int(row.get("is_paid") or 0) else max(
+        int(row.get("amount") or 0), int(row.get("original_amount") or 0)
+    )
+    await state.update_data(student_id=sid, legacy_sid=sid, legacy_dates_idx=idx)
+    await state.set_state(LegacyDebtStates.entering_period)
+    await callback.message.edit_text(
+        _st("legacy_dates_enter", lang, idx=idx, amount=_fmt_sum(amount)),
+        reply_markup=_legacy_nav_kb(lang),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+async def _legacy_dates_save(
+    target: Message, state: FSMContext, lang: str, cascade: bool, edit: bool
+) -> None:
+    from app.services.legacy_dates import apply_legacy_dates
+    from app.services.period_span import to_date as _to_date
+
+    data = await state.get_data()
+    sid = str(data.get("legacy_sid") or "").strip()
+    idx = int(data.get("legacy_dates_idx") or 0)
+    start = _to_date(data.get("legacy_dates_start"))
+    end = _to_date(data.get("legacy_dates_end"))
+    updated = await apply_legacy_dates(sid, idx, start, end, cascade=cascade)
+    await state.set_state(StudentManageStates.viewing_student)
+    await state.update_data(
+        student_id=sid, legacy_dates_idx=None, legacy_dates_start=None, legacy_dates_end=None
+    )
+    await _show_legacy_list(
+        target, sid, lang, edit=edit,
+        notice=_st("legacy_dates_saved", lang, count=len(updated)),
+    )
+
+
+@router.message(LegacyDebtStates.entering_period, F.text)
+async def msg_legacy_dates_period(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    lang = await get_user_lang(message.from_user.id)
+    if not await _is_admin(message.from_user.id):
+        await state.clear()
+        return
+    from app.services.legacy_dates import plan_spans, student_group
+    from app.services.period_span import parse_period_input, period_dash, spanned_months_label
+
+    start, end = parse_period_input(message.text or "")
+    if start is None:
+        await message.answer(
+            _st("legacy_dates_invalid", lang), reply_markup=_legacy_nav_kb(lang), parse_mode="HTML"
+        )
+        return
+    data = await state.get_data()
+    sid = str(data.get("legacy_sid") or "").strip()
+    idx = int(data.get("legacy_dates_idx") or 0)
+    rows = await get_legacy_debts(sid, include_paid=True)
+    student = await get_sheets_manager().a_get_student_by_id(sid)
+    group = await student_group(student)
+    plan = plan_spans(group, rows, idx, start, end, cascade=False)
+    if not plan:
+        await message.answer(
+            _st("legacy_dates_invalid", lang), reply_markup=_legacy_nav_kb(lang), parse_mode="HTML"
+        )
+        return
+    span = plan[0][1]
+    await state.update_data(
+        legacy_dates_start=start.isoformat(),
+        legacy_dates_end=end.isoformat() if end else None,
+    )
+    if idx >= len(rows):
+        await _legacy_dates_save(message, state, lang, cascade=False, edit=False)
+        return
+    preview = _st(
+        "legacy_dates_preview",
+        lang,
+        idx=idx,
+        range=period_dash(span["start"], span["end"]),
+        label=html.escape(spanned_months_label(span["start"], span["end"], lang)),
+    )
+    await state.set_state(LegacyDebtStates.confirming_period)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=_st("btn_legacy_cascade_yes", lang), callback_data="legacy:dcasc:1"
+                ),
+                InlineKeyboardButton(
+                    text=_st("btn_legacy_cascade_no", lang), callback_data="legacy:dcasc:0"
+                ),
+            ],
+            [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="legacy:cancel")],
+        ]
+    )
+    await message.answer(
+        f"{preview}\n\n"
+        + _st("legacy_dates_cascade_q", lang, next_idx=idx + 1, last_idx=len(rows)),
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(LegacyDebtStates.confirming_period, F.data.startswith("legacy:dcasc:"))
+async def cb_legacy_dates_cascade(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    lang = await get_user_lang(callback.from_user.id)
+    if not await _is_admin(callback.from_user.id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    cascade = (callback.data or "").endswith(":1")
+    await _legacy_dates_save(callback.message, state, lang, cascade=cascade, edit=True)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "legacy:cancel")
@@ -4351,6 +4595,7 @@ async def _notify_legacy_paid(bot: Any, debt: dict[str, Any], applied: Optional[
         "applied": amount,
         "remaining": 0,
         "closed": True,
+        "span": span_from_row(debt),
     }
     group_name = str(debt.get("group_name") or student.get("Guruh") or "")
     await debt_queue.send_old_debt_receipt(bot, student, group_name, settlement, count, total)
@@ -4400,7 +4645,9 @@ async def cb_legacy_toggle_paid(callback: CallbackQuery) -> None:
             return
     else:
         await set_legacy_debt_paid(debt_id, False)
-        await _legacy_unpaid_history(user_id, callback.from_user.full_name or "", debt)
+        await _legacy_unpaid_history(
+            user_id, callback.from_user.full_name or "", debt, bot=callback.bot
+        )
     await _show_legacy_list(
         callback.message,
         str(debt.get("student_id") or ""),
@@ -4433,9 +4680,12 @@ async def _legacy_close_fifo(
     return res
 
 
-async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str, Any]) -> None:
-    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row, then the
-    balance is re-synced everywhere (Qarzdor_Oylar, caches)."""
+async def _legacy_unpaid_history(
+    actor_id: int, actor_name: str, debt: dict[str, Any], bot: Any = None
+) -> None:
+    """"↩️ To‘lanmagan" on a paid legacy month -> negative history row, the
+    balance is re-synced everywhere (Qarzdor_Oylar, caches), then the acting
+    Admin decides with 2 buttons whether the family is told."""
     sid = str(debt.get("student_id") or "")
     if not int(debt.get("is_paid") or 0):
         await sync_student_debt_everywhere(sid, reason="old month reverted")
@@ -4444,6 +4694,7 @@ async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str,
     from app.services.fin_texts import ft as fin_ft
 
     amount = int(debt.get("paid_amount") or debt.get("original_amount") or debt.get("amount") or 0)
+    span = span_from_row(debt)
     await payment_history.record_payment(
         str(debt.get("student_id") or ""),
         -amount,
@@ -4453,8 +4704,27 @@ async def _legacy_unpaid_history(actor_id: int, actor_name: str, debt: dict[str,
         actor_role="Admin",
         student_name=str(debt.get("student_name") or ""),
         group_name=str(debt.get("group_name") or ""),
+        period_start=span.get("start"),
+        period_end=span.get("end"),
     )
     await sync_student_debt_everywhere(sid, reason="old month reverted")
+    if bot is not None:
+        from app.handlers.payments import _span_payload, send_revert_notify_prompt
+
+        await send_revert_notify_prompt(
+            bot,
+            actor_id,
+            {
+                "kind": "legacy",
+                "student_id": sid,
+                "student_name": str(debt.get("student_name") or sid),
+                "group_name": str(debt.get("group_name") or ""),
+                "label": str(debt.get("cycle_label") or "—"),
+                "amount": amount,
+                "debt_id": int(debt.get("id") or 0),
+                "span": _span_payload(span),
+            },
+        )
 
 
 @router.callback_query(F.data.startswith("legacy:del:"))

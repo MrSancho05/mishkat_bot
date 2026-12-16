@@ -964,11 +964,21 @@ async def _send_cycle_fee_notices(
     cycle_title: str,
     lesson_date: date,
     items: list[dict[str, Any]],
+    period_lines: Optional[dict[str, str]] = None,
 ) -> tuple[int, int]:
     """
     New month's payment notice to every charged student and their parents
     (saved script each), sent once per (cycle, student, chat). (students, parents).
+    ``period_lines`` ({lang: html}) adds the cycle's exact DD.MM.YYYY range,
+    lesson count and schedule under the "🗓 O‘quv oyi" line.
     """
+
+    def _with_period(text: str, lang: str) -> str:
+        block = (period_lines or {}).get(lang) or (period_lines or {}).get("latn")
+        if not block or "\n💰" not in text:
+            return text
+        return text.replace("\n💰", f"\n{block}\n💰", 1)
+
     from app.config import get_payment_card
     from app.debt_view import format_cycle_title
 
@@ -997,7 +1007,7 @@ async def _send_cycle_fee_notices(
             if await _safe_send(
                 bot,
                 stu_cid,
-                t("cycle_fee_notice_student", s_lang, **_common(s_lang)),
+                _with_period(t("cycle_fee_notice_student", s_lang, **_common(s_lang)), s_lang),
                 dedupe=("cycle_fee", group_name, sid, cycle_title),
             ):
                 students_sent += 1
@@ -1013,11 +1023,14 @@ async def _send_cycle_fee_notices(
             if await _safe_send(
                 bot,
                 p_cid,
-                t(
-                    "cycle_fee_notice_parent",
+                _with_period(
+                    t(
+                        "cycle_fee_notice_parent",
+                        p_lang,
+                        ota_ona_ismi=html.escape(p_name),
+                        **_common(p_lang),
+                    ),
                     p_lang,
-                    ota_ona_ismi=html.escape(p_name),
-                    **_common(p_lang),
                 ),
                 dedupe=("cycle_fee_parent", group_name, sid, cycle_title),
             ):
@@ -1035,6 +1048,8 @@ async def _send_cycle_fee_notices(
                 period=format_cycle_title(cycle_title, "latn"),
                 amount=int(item.get("amount") or 0),
                 exclude=[stu_cid] + [c for c, _n in _collect_parent_targets(student, stu_cid)],
+                details_by_lang={lg: f"{txt}\n" for lg, txt in (period_lines or {}).items()} or None,
+                details=f"{(period_lines or {})['latn']}\n" if (period_lines or {}).get("latn") else "",
             )
         except Exception:
             logger.exception("Family fee notice failed for %s", sid)
@@ -1983,6 +1998,31 @@ async def submit_attendance(
         except Exception:
             logger.exception("[GROUP_ATTENDANCE] Broadcast crashed for %s", group_name)
 
+        # 📢 New month (cycle) start: once per (group, year, cycle) to every
+        # active student / parent / linked relative AND the group chat.
+        cycle_period_lines: dict[str, str] = {}
+        if dars_raqami == 1 or cycle_fee_items:
+            try:
+                from app.services.cycle_start_notice import announce_cycle_start
+
+                cycle_start_result = await announce_cycle_start(
+                    bot,
+                    group,
+                    group_name,
+                    cycle_title,
+                    list(students_by_id.values()),
+                    teacher_name=teacher_name,
+                    first_lesson_date=lesson_date if dars_raqami == 1 else None,
+                    lesson_count=limit or None,
+                    skip_student_ids={
+                        str(item["student"].get("Talaba_ID") or "").strip()
+                        for item in cycle_fee_items
+                    },
+                )
+                cycle_period_lines = dict(cycle_start_result.get("period_lines") or {})
+            except Exception:
+                logger.exception("[CYCLE_START] Announcement crashed for %s", group_name)
+
         students_sent = 0
         parents_sent = 0
         recipients_names: list[str] = []
@@ -2254,7 +2294,8 @@ async def submit_attendance(
         if cycle_fee_items:
             try:
                 await _send_cycle_fee_notices(
-                    bot, group_name, cycle_title, lesson_date, cycle_fee_items
+                    bot, group_name, cycle_title, lesson_date, cycle_fee_items,
+                    period_lines=cycle_period_lines,
                 )
             except Exception:
                 logger.exception("[CYCLE_FEE] Notices failed for %s %r", group_name, cycle_title)

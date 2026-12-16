@@ -46,8 +46,14 @@ async def record_payment(
     student_name: str = "",
     group_name: str = "",
     sheets: Any = None,
+    period_start: Any = None,
+    period_end: Any = None,
 ) -> dict[str, Any]:
-    """Appends the ledger row (SQLite first, then the Sheets mirror). Never raises."""
+    """Appends the ledger row (SQLite first, then the Sheets mirror). Never raises.
+    period_start / period_end: the exact lesson range the payment covers."""
+    from app.services.period_span import fmt_date, spanned_months_label, to_date
+
+    p_start, p_end = to_date(period_start), to_date(period_end)
     try:
         role = actor_role or await actor_role_label(actor_id)
         row = await database.add_payment_history(
@@ -58,6 +64,9 @@ async def record_payment(
             confirmed_by_role=role,
             student_name=student_name,
             group_name=group_name,
+            period_start_date=fmt_date(p_start),
+            period_end_date=fmt_date(p_end or p_start),
+            spanned_months_label=spanned_months_label(p_start, p_end, "latn") if p_start else "",
         )
     except Exception:
         logger.exception("payment_history write failed for %s", student_id)
@@ -95,20 +104,36 @@ async def render_history(
     if not rows:
         lines.append(ft("hist_empty", lang))
         return "\n".join(lines), page, pages
+    from app.services.period_span import period_full, span_from_row
+
     for idx, row in enumerate(rows, start=page * PAGE_SIZE + 1):
-        lines.append(
-            ft(
-                "hist_line",
-                lang,
-                n=idx,
-                when=html.escape(str(row.get("confirmed_at") or "")),
-                amount=money(row.get("amount"), lang) if int(row.get("amount") or 0) >= 0
-                else "−" + money(abs(int(row.get("amount") or 0)), lang),
-                period=html.escape(str(row.get("target_period_label") or "—")),
-                by=html.escape(str(row.get("confirmed_by_name") or "—")),
-                role=role_name(str(row.get("confirmed_by_role") or ""), lang),
-            )
+        amount_txt = (
+            money(row.get("amount"), lang) if int(row.get("amount") or 0) >= 0
+            else "−" + money(abs(int(row.get("amount") or 0)), lang)
         )
+        line = ft(
+            "hist_line",
+            lang,
+            n=idx,
+            when=html.escape(str(row.get("confirmed_at") or "")),
+            amount=amount_txt,
+            period=html.escape(str(row.get("target_period_label") or "—")),
+            by=html.escape(str(row.get("confirmed_by_name") or "—")),
+            role=role_name(str(row.get("confirmed_by_role") or ""), lang),
+        )
+        span = span_from_row(row)
+        if span:
+            # "✅ 425,000 so'm | Oktabr – Noyabr 2026 (15.10.2026 sanadan
+            #  12.11.2026 sanagacha bo'lib o'tgan darslar uchun) | Tasdiqlandi: ..."
+            line += "\n" + ft(
+                "hist_span_line",
+                lang,
+                icon="✅" if int(row.get("amount") or 0) >= 0 else "↩️",
+                amount=amount_txt,
+                span=html.escape(period_full(span["start"], span["end"], lang), quote=False),
+                when=html.escape(str(row.get("confirmed_at") or "")),
+            )
+        lines.append(line)
     all_rows = await database.list_payment_history(student_id)
     total = sum(int(r.get("amount") or 0) for r in all_rows)
     lines += ["", ft("hist_total", lang, total=money(max(0, total), lang))]

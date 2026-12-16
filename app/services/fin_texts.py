@@ -43,6 +43,19 @@ FT: dict[str, dict[str, str]] = {
         "fifo_done_title": "✅ <b>To‘lov navbat bilan qabul qilindi</b>",
         "fifo_done_line": "• {label} ({source}): <b>{applied}</b> — {state}",
         "fifo_state_closed": "yopildi",
+        "fifo_closed_line": "✅ <b>Eski qarz yopildi</b>\n",
+        "fifo_period_lines": "🗓 Oy(lar): <b>{months}</b>\n📅 <b>{phrase}</b>",
+        "fifo_period_none": "📅 Sana kiritilmagan",
+        "fifo_revert_notice": (
+            "↩️ <b>Eski qarz to‘lovi bekor qilindi</b>\n\n"
+            "👤 Talaba: <b>{student_name}</b>\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗂 Qarz: <b>{label}</b>\n"
+            "{period_lines}"
+            "💵 Summa: <b>{applied}</b>\n"
+            "🕒 Sana va vaqt: <b>{when}</b>\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
         "fifo_state_partial": "qisman, qoldi {remaining}",
         "fifo_done_rest": "📋 Qolgan eski qarz: <b>{count} oy</b>, <b>{summa}</b>",
         "fifo_done_rest_zero": "🔓 Eski qarzlar to‘liq yopildi. Joriy oy to‘lovi endi ochiq.",
@@ -50,10 +63,12 @@ FT: dict[str, dict[str, str]] = {
         "fifo_failed": "❌ To‘lovni yozib bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
         "fifo_no_debt": "✅ Talabada yopilmagan qarz yo‘q.",
         "fifo_receipt": (
-            "🧾 <b>Eski qarz bo‘yicha to‘lov qabul qilindi</b>\n\n"
+            "🧾 <b>Eski qarz bo‘yicha to‘lov qabul qilindi</b>\n"
+            "{closed_line}\n"
             "👤 Talaba: <b>{student_name}</b>\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗂 Yopilgan qarz: <b>{label}</b> ({source})\n"
+            "{period_lines}"
             "💵 Ushlab qolingan summa: <b>{applied}</b>\n"
             "📌 Holat: <b>{state}</b>\n"
             "🕒 Sana va vaqt: <b>{when}</b>\n\n"
@@ -75,6 +90,7 @@ FT: dict[str, dict[str, str]] = {
         "hist_back": "⬅️ Talaba kartasiga",
         "hist_denied": "⛔️ Bu tarixni ko‘rishga ruxsat yo‘q.",
         "hist_revert_label": "↩️ Bekor qilindi: {period}",
+        "hist_span_line": "    {icon} {amount} | {span} | Tasdiqlandi: {when}",
         "role_admin": "Admin",
         "role_teacher": "Ustoz",
         "role_system": "Tizim",
@@ -129,6 +145,7 @@ FT: dict[str, dict[str, str]] = {
             "👤 {name}\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Davr: <b>{period}</b>\n"
+            "{details}"
             "💵 Summa: <b>{summa}</b>\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
@@ -139,6 +156,33 @@ FT: dict[str, dict[str, str]] = {
             "❗️ Qarz: <b>{summa}</b>\n"
             "{details}\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
+        "fam_notice_old_closed": (
+            "✅ <b>{title}: eski qarz yopildi</b>\n\n"
+            "👤 {name}\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗂 Davr: <b>{period}</b>\n"
+            "💵 To‘langan summa: <b>{summa}</b>\n"
+            "🕒 Tasdiqlangan vaqt: <b>{when}</b>\n"
+            "{details}\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
+        "fam_notice_revert": (
+            "↩️ <b>{title}: to‘lov bekor qilindi</b>\n\n"
+            "👤 {name}\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗂 Davr: <b>{period}</b>\n"
+            "💵 Summa: <b>{summa}</b>\n"
+            "🕒 Sana va vaqt: <b>{when}</b>\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
+        "fam_notice_cycle_start": (
+            "📢 <b>{title}: yangi o‘quv oyi boshlandi</b>\n\n"
+            "👤 {name}\n"
+            "📚 Guruh: <b>{group}</b>\n"
+            "🗓 Davr: <b>{period}</b>\n"
+            "{details}\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
         "fam_notice_payment": (
@@ -179,6 +223,19 @@ FT: dict[str, dict[str, str]] = {
         "fifo_done_title": "✅ <b>Тўлов навбат билан қабул қилинди</b>",
         "fifo_done_line": "• {label} ({source}): <b>{applied}</b> — {state}",
         "fifo_state_closed": "ёпилди",
+        "fifo_closed_line": "✅ <b>Эски қарз ёпилди</b>\n",
+        "fifo_period_lines": "🗓 Ой(лар): <b>{months}</b>\n📅 <b>{phrase}</b>",
+        "fifo_period_none": "📅 Сана киритилмаган",
+        "fifo_revert_notice": (
+            "↩️ <b>Эски қарз тўлови бекор қилинди</b>\n\n"
+            "👤 Талаба: <b>{student_name}</b>\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗂 Қарз: <b>{label}</b>\n"
+            "{period_lines}"
+            "💵 Сумма: <b>{applied}</b>\n"
+            "🕒 Сана ва вақт: <b>{when}</b>\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
         "fifo_state_partial": "қисман, қолди {remaining}",
         "fifo_done_rest": "📋 Қолган эски қарз: <b>{count} ой</b>, <b>{summa}</b>",
         "fifo_done_rest_zero": "🔓 Эски қарзлар тўлиқ ёпилди. Жорий ой тўлови энди очиқ.",
@@ -186,10 +243,12 @@ FT: dict[str, dict[str, str]] = {
         "fifo_failed": "❌ Тўловни ёзиб бўлмади. Кейинроқ қайта уриниб кўринг.",
         "fifo_no_debt": "✅ Талабада ёпилмаган қарз йўқ.",
         "fifo_receipt": (
-            "🧾 <b>Эски қарз бўйича тўлов қабул қилинди</b>\n\n"
+            "🧾 <b>Эски қарз бўйича тўлов қабул қилинди</b>\n"
+            "{closed_line}\n"
             "👤 Талаба: <b>{student_name}</b>\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗂 Ёпилган қарз: <b>{label}</b> ({source})\n"
+            "{period_lines}"
             "💵 Ушлаб қолинган сумма: <b>{applied}</b>\n"
             "📌 Ҳолат: <b>{state}</b>\n"
             "🕒 Сана ва вақт: <b>{when}</b>\n\n"
@@ -210,6 +269,7 @@ FT: dict[str, dict[str, str]] = {
         "hist_back": "⬅️ Талаба картасига",
         "hist_denied": "⛔️ Бу тарихни кўришга рухсат йўқ.",
         "hist_revert_label": "↩️ Бекор қилинди: {period}",
+        "hist_span_line": "    {icon} {amount} | {span} | Тасдиқланди: {when}",
         "role_admin": "Админ",
         "role_teacher": "Устоз",
         "role_system": "Тизим",
@@ -263,6 +323,7 @@ FT: dict[str, dict[str, str]] = {
             "👤 {name}\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗓 Давр: <b>{period}</b>\n"
+            "{details}"
             "💵 Сумма: <b>{summa}</b>\n\n"
             "Мишкат НТМ Маъмурияти"
         ),
@@ -273,6 +334,33 @@ FT: dict[str, dict[str, str]] = {
             "❗️ Қарз: <b>{summa}</b>\n"
             "{details}\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
+        "fam_notice_old_closed": (
+            "✅ <b>{title}: эски қарз ёпилди</b>\n\n"
+            "👤 {name}\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗂 Давр: <b>{period}</b>\n"
+            "💵 Тўланган сумма: <b>{summa}</b>\n"
+            "🕒 Тасдиқланган вақт: <b>{when}</b>\n"
+            "{details}\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
+        "fam_notice_revert": (
+            "↩️ <b>{title}: тўлов бекор қилинди</b>\n\n"
+            "👤 {name}\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗂 Давр: <b>{period}</b>\n"
+            "💵 Сумма: <b>{summa}</b>\n"
+            "🕒 Сана ва вақт: <b>{when}</b>\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
+        "fam_notice_cycle_start": (
+            "📢 <b>{title}: янги ўқув ойи бошланди</b>\n\n"
+            "👤 {name}\n"
+            "📚 Гуруҳ: <b>{group}</b>\n"
+            "🗓 Давр: <b>{period}</b>\n"
+            "{details}\n\n"
             "Мишкат НТМ Маъмурияти"
         ),
         "fam_notice_payment": (

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -872,6 +873,7 @@ async def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_family_links_target "
             "ON student_family_links(target_telegram_id);"
         )
+        await _migrate_period_span_schema(db)
         await db.execute(
             """
             CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
@@ -4722,6 +4724,235 @@ async def reconcile_all_student_debts(sheets: Any = None) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------
+# 📅 Lesson period spans (cycles, old debts, payments), new-cycle
+#    announcements and payment-revert notice prompts
+# ----------------------------------------------------------------------
+
+_PERIOD_COLUMNS = ("period_start_date", "period_end_date", "spanned_months_label")
+_PERIOD_SCHEMA_READY: set[str] = set()
+
+
+async def _migrate_period_span_schema(db: aiosqlite.Connection) -> None:
+    """Idempotent: period_* columns on legacy_debts / payment_history (safe
+    ALTER TABLE) + cycle_periods, cycle_start_announcements and
+    revert_notice_prompts tables."""
+    if str(DB_PATH) in _PERIOD_SCHEMA_READY:
+        return
+    for table in ("legacy_debts", "payment_history"):
+        async with db.execute(f"PRAGMA table_info({table});") as cur:
+            cols = {r[1] for r in await cur.fetchall()}
+        if not cols:
+            continue
+        for col in _PERIOD_COLUMNS:
+            if col not in cols:
+                await db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT '';"
+                )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cycle_periods (
+            group_key TEXT NOT NULL,
+            cycle_title TEXT NOT NULL,
+            group_name TEXT NOT NULL DEFAULT '',
+            cycle_number INTEGER NOT NULL DEFAULT 0,
+            lesson_count INTEGER NOT NULL DEFAULT 0,
+            period_start_date TEXT NOT NULL DEFAULT '',
+            period_end_date TEXT NOT NULL DEFAULT '',
+            spanned_months_label TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (group_key, cycle_title)
+        );
+        """
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cycle_start_announcements (
+            group_key TEXT NOT NULL,
+            cycle_year INTEGER NOT NULL DEFAULT 0,
+            cycle_number INTEGER NOT NULL,
+            cycle_title TEXT NOT NULL DEFAULT '',
+            announced_at TEXT NOT NULL,
+            PRIMARY KEY (group_key, cycle_year, cycle_number)
+        );
+        """
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS revert_notice_prompts (
+            token TEXT PRIMARY KEY,
+            actor_id INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    await db.commit()
+    _PERIOD_SCHEMA_READY.add(str(DB_PATH))
+
+
+async def ensure_period_span_schema() -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+
+
+async def set_legacy_debt_period(
+    debt_id: int, period_start_date: str, period_end_date: str, spanned_months_label: str
+) -> Optional[dict[str, Any]]:
+    """Stores the exact DD.MM.YYYY range + spanned month(s) of one old-debt month."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        await db.execute(
+            "UPDATE legacy_debts SET period_start_date = ?, period_end_date = ?, "
+            "spanned_months_label = ? WHERE id = ?;",
+            (
+                (period_start_date or "").strip(),
+                (period_end_date or "").strip(),
+                (spanned_months_label or "").strip(),
+                int(debt_id),
+            ),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def upsert_cycle_period(
+    group_name: str,
+    cycle_title: str,
+    period_start_date: str,
+    period_end_date: str,
+    spanned_months_label: str,
+    cycle_number: int = 0,
+    lesson_count: int = 0,
+) -> None:
+    """Active cycle record: exact lesson range + spanned month(s) of a cycle."""
+    key = str(group_name or "").strip().lower()
+    title = str(cycle_title or "").strip()
+    if not key or not title:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+        await db.execute(
+            """
+            INSERT INTO cycle_periods (
+                group_key, cycle_title, group_name, cycle_number, lesson_count,
+                period_start_date, period_end_date, spanned_months_label, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(group_key, cycle_title) DO UPDATE SET
+                group_name = excluded.group_name,
+                cycle_number = excluded.cycle_number,
+                lesson_count = excluded.lesson_count,
+                period_start_date = excluded.period_start_date,
+                period_end_date = excluded.period_end_date,
+                spanned_months_label = excluded.spanned_months_label,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                key, title, str(group_name or "").strip(), int(cycle_number or 0),
+                int(lesson_count or 0), (period_start_date or "").strip(),
+                (period_end_date or "").strip(), (spanned_months_label or "").strip(),
+                now_tashkent().isoformat(),
+            ),
+        )
+        await db.commit()
+
+
+async def get_cycle_period(group_name: str, cycle_title: str) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        async with db.execute(
+            "SELECT * FROM cycle_periods WHERE group_key = ? AND cycle_title = ?;",
+            (str(group_name or "").strip().lower(), str(cycle_title or "").strip()),
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def claim_cycle_start_announcement(
+    group_name: str, cycle_number: int, cycle_title: str = "", cycle_year: int = 0
+) -> bool:
+    """True exactly once per (group, year, cycle number): re-saved attendance
+    or a second trigger never announces the same new month twice (cycle
+    numbers restart every year, so the year is part of the key)."""
+    key = str(group_name or "").strip().lower()
+    if not key:
+        return False
+    year = int(cycle_year or 0)
+    if not year:
+        m = re.search(r"(20\d{2})", str(cycle_title or ""))
+        year = int(m.group(1)) if m else now_tashkent().year
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+        cur = await db.execute(
+            "INSERT OR IGNORE INTO cycle_start_announcements "
+            "(group_key, cycle_year, cycle_number, cycle_title, announced_at) VALUES (?, ?, ?, ?, ?);",
+            (key, year, int(cycle_number or 0), str(cycle_title or "").strip(), now_tashkent().isoformat()),
+        )
+        await db.commit()
+        return (cur.rowcount or 0) > 0
+
+
+async def create_revert_notice_prompt(actor_id: int, payload: dict[str, Any]) -> str:
+    """Stores what a reverted payment's notice would say; returns its token."""
+    import secrets
+
+    token = secrets.token_hex(6)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+        await db.execute(
+            "INSERT INTO revert_notice_prompts (token, actor_id, payload, status, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?);",
+            (token, int(actor_id), json.dumps(payload, ensure_ascii=False, default=str),
+             now_tashkent().isoformat()),
+        )
+        await db.commit()
+    return token
+
+
+async def resolve_revert_notice_prompt(token: str, decision: str) -> Optional[dict[str, Any]]:
+    """Atomically resolves a pending prompt ('sent' / 'silent'). Returns
+    {"actor_id", "payload"} for the single winning click, None otherwise."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        cur = await db.execute(
+            "UPDATE revert_notice_prompts SET status = ?, resolved_at = ? "
+            "WHERE token = ? AND status = 'pending';",
+            (decision, now_tashkent().isoformat(), str(token)),
+        )
+        await db.commit()
+        if (cur.rowcount or 0) <= 0:
+            return None
+        async with db.execute(
+            "SELECT actor_id, payload FROM revert_notice_prompts WHERE token = ?;", (str(token),)
+        ) as c2:
+            row = await c2.fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload"])
+    except Exception:
+        payload = {}
+    return {"actor_id": int(row["actor_id"]), "payload": payload}
+
+
+async def get_revert_notice_prompt(token: str) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        async with db.execute(
+            "SELECT * FROM revert_notice_prompts WHERE token = ?;", (str(token),)
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+# ----------------------------------------------------------------------
 # 📜 Payment history ledger
 # ----------------------------------------------------------------------
 
@@ -4737,18 +4968,24 @@ async def add_payment_history(
     student_name: str = "",
     group_name: str = "",
     confirmed_at: Optional[datetime] = None,
+    period_start_date: str = "",
+    period_end_date: str = "",
+    spanned_months_label: str = "",
 ) -> dict[str, Any]:
-    """Appends one ledger row; confirmed_at is DD.MM.YYYY HH:MM (Asia/Tashkent)."""
+    """Appends one ledger row; confirmed_at is DD.MM.YYYY HH:MM (Asia/Tashkent).
+    period_* = the exact lesson range (DD.MM.YYYY) the payment covers."""
     when = to_tashkent(confirmed_at) if confirmed_at else now_tashkent()
     stamp = when.strftime(PAYMENT_HISTORY_FMT)
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
         cursor = await db.execute(
             """
             INSERT INTO payment_history (
                 student_id, student_name, group_name, amount, target_period_label,
-                confirmed_at, confirmed_by_name, confirmed_by_role, created_ts
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                confirmed_at, confirmed_by_name, confirmed_by_role, created_ts,
+                period_start_date, period_end_date, spanned_months_label
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 str(student_id).strip(),
@@ -4760,6 +4997,9 @@ async def add_payment_history(
                 (confirmed_by_name or "").strip(),
                 (confirmed_by_role or "").strip(),
                 when.isoformat(),
+                (period_start_date or "").strip(),
+                (period_end_date or "").strip(),
+                (spanned_months_label or "").strip(),
             ),
         )
         await db.commit()
@@ -5555,6 +5795,76 @@ _CYCLE_FEE_TABLES_SQL = (
 async def _ensure_cycle_fee_tables(db: aiosqlite.Connection) -> None:
     for sql in _CYCLE_FEE_TABLES_SQL:
         await db.execute(sql)
+
+
+def record_cycle_period_sync(
+    group_name: str,
+    cycle_title: str,
+    cycle_number: int,
+    lesson_dates: list[Any],
+    lesson_count: int = 0,
+) -> bool:
+    """Blocking (worker-thread) twin of upsert_cycle_period, written when the
+    cycle table is created: first / last lesson date + spanned month(s)."""
+    import sqlite3
+
+    from app.services.period_span import fmt_date, spanned_months_label, to_date
+
+    dates = sorted(d for d in (to_date(x) for x in lesson_dates or []) if d)
+    key = str(group_name or "").strip().lower()
+    title = str(cycle_title or "").strip()
+    if not key or not title or not dates:
+        return False
+    try:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cycle_periods (
+                    group_key TEXT NOT NULL,
+                    cycle_title TEXT NOT NULL,
+                    group_name TEXT NOT NULL DEFAULT '',
+                    cycle_number INTEGER NOT NULL DEFAULT 0,
+                    lesson_count INTEGER NOT NULL DEFAULT 0,
+                    period_start_date TEXT NOT NULL DEFAULT '',
+                    period_end_date TEXT NOT NULL DEFAULT '',
+                    spanned_months_label TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (group_key, cycle_title)
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO cycle_periods (
+                    group_key, cycle_title, group_name, cycle_number, lesson_count,
+                    period_start_date, period_end_date, spanned_months_label, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(group_key, cycle_title) DO UPDATE SET
+                    cycle_number = excluded.cycle_number,
+                    lesson_count = excluded.lesson_count,
+                    period_start_date = excluded.period_start_date,
+                    period_end_date = excluded.period_end_date,
+                    spanned_months_label = excluded.spanned_months_label,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    key, title, str(group_name).strip(), int(cycle_number or 0),
+                    int(lesson_count or len(dates)), fmt_date(dates[0]), fmt_date(dates[-1]),
+                    spanned_months_label(dates[0], dates[-1], "latn"),
+                    now_tashkent().isoformat(),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Could not record cycle period for %s / %s", group_name, cycle_title
+        )
+        return False
 
 
 def mark_cycle_fee_pending_sync(group_name: str, cycle_title: str) -> bool:

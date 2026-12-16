@@ -57,6 +57,20 @@ def link_title(link: dict[str, Any], lang: str, name: str = "") -> str:
     )
 
 
+def _period_with_span(period: str, span: Optional[dict[str, Any]], lang: str) -> str:
+    """'NOYABR 2026 (Sikl #1)</b>\n📅 <b>Oktabr – Noyabr 2026 (15.10.2026 sanadan
+    12.11.2026 sanagacha ...)' (sits inside the template's <b>...</b>)."""
+    base = html.escape(period or "—")
+    if not span or not span.get("start"):
+        return base
+    from app.services.period_span import period_full
+
+    full = html.escape(period_full(span["start"], span.get("end"), lang), quote=False)
+    if not period:
+        return full
+    return f"{base}</b>\n📅 <b>{full}"
+
+
 async def notify_family_links(
     bot: Any,
     student_id: str,
@@ -68,6 +82,9 @@ async def notify_family_links(
     amount: int = 0,
     details: str = "",
     exclude: Optional[Iterable[int]] = None,
+    span: Optional[dict[str, Any]] = None,
+    details_by_lang: Optional[dict[str, str]] = None,
+    period_by_lang: Optional[dict[str, str]] = None,
 ) -> int:
     """
     kind = "fee" | "reminder" | "payment": sends ONE clearly titled DM per
@@ -81,9 +98,13 @@ async def notify_family_links(
     if not links:
         return 0
     skip = {int(c) for c in (exclude or ()) if c is not None}
-    key = {"fee": "fam_notice_fee", "reminder": "fam_notice_reminder"}.get(
-        kind, "fam_notice_payment"
-    )
+    key = {
+        "fee": "fam_notice_fee",
+        "reminder": "fam_notice_reminder",
+        "old_closed": "fam_notice_old_closed",
+        "revert": "fam_notice_revert",
+        "cycle_start": "fam_notice_cycle_start",
+    }.get(kind, "fam_notice_payment")
     from app.database import get_user_lang
 
     sent = 0
@@ -102,9 +123,9 @@ async def notify_family_links(
                 title=link_title(link, lang, name),
                 name=html.escape(name),
                 group=html.escape(group or str(link.get("group_name") or "—")),
-                period=html.escape(period or "—"),
+                period=_period_with_span((period_by_lang or {}).get(lang, period), span, lang),
                 summa=money(amount, lang),
-                details=details,
+                details=(details_by_lang or {}).get(lang, details),
                 when=stamp,
             )
             await bot.send_message(chat_id=cid, text=text, parse_mode="HTML")

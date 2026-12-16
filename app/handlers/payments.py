@@ -21,6 +21,7 @@ from aiogram.types import (
 from app.services import money_input
 from app.services import debt_queue, family_links, payment_history
 from app.services.fin_texts import ft as fin_ft
+from app.services.period_span import period_full, span_from_cycle, span_from_row
 from app.services.fin_texts import money as fin_money
 from app.services.money_input import currency as _money_currency
 from app.services.money_input import format_amount as _money_format_amount
@@ -34,6 +35,9 @@ from app.utils import (
 )
 from app.config import ADMIN_IDS, DB_PATH, TZ
 from app.database import (
+    create_revert_notice_prompt,
+    get_cycle_period,
+    resolve_revert_notice_prompt,
     get_cycle_overrides_sync,
     get_partial_payments_sync,
     AUDIT_PAYMENT_CONFIRMED,
@@ -1058,7 +1062,11 @@ async def _broadcast_payment_event(
     actor_user_id: int,
     paid_amount: Optional[int] = None,
     overrides_by_title: Optional[dict[str, Any]] = None,
+    period_span: Optional[dict[str, Any]] = None,
 ) -> None:
+    """Payment confirmed / reverted -> student, parents, linked family bot
+    users and the group teacher. period_span = {"start", "end"} adds the exact
+    lesson range + spanned month(s) to every message."""
     sheets = get_sheets_manager()
     student_id = str(student.get("Talaba_ID") or "").strip()
     if student_id:
@@ -1119,6 +1127,9 @@ async def _broadcast_payment_event(
                 stu_body = (
                     stu_body[: first_break + 2] + stu_name_line + stu_body[first_break + 2 :]
                 )
+            s_span = _span_line(period_span, s_lang)
+            if s_span:
+                stu_body = f"{stu_body.rstrip()}\n{s_span}"
             await bot.send_message(
                 chat_id=stu_cid,
                 text=s_prefix + stu_body + _signature(s_lang),
@@ -1198,6 +1209,9 @@ async def _broadcast_payment_event(
                 paid_amount=paid_amount,
                 overrides_by_title=overrides_by_title,
             )
+            p_span = _span_line(period_span, p_lang)
+            if p_span:
+                base_par_text = f"{base_par_text.rstrip()}\n{p_span}"
             await bot.send_message(
                 chat_id=p_cid,
                 text=f"{p_prefix}{base_par_text}\n\n{context_block}{_signature(p_lang)}",
@@ -1211,17 +1225,19 @@ async def _broadcast_payment_event(
             )
             failed_parents.append((p_cid, f"ota-ona: {_humanize_delivery_error(exc)}"))
 
-    if is_confirm and student_id:
-        # 🔗 Linked family bot users get their own clearly titled copy.
+    if student_id:
+        # 🔗 Linked family bot users get their own clearly titled copy
+        # (confirmation, or the cancellation the actor chose to announce).
         await family_links.notify_family_links(
             bot,
             student_id,
-            "payment",
+            "payment" if is_confirm else "revert",
             student_name=stu_name,
             group=group_name,
             period=cycle_title,
             amount=int(paid_amount or monthly_fee or 0),
             exclude=[c for c in (stu_cid, actor_user_id, *notified_parents) if c],
+            span=period_span or None,
         )
 
     if failed_parents:
@@ -1247,6 +1263,7 @@ async def _broadcast_payment_event(
                         group=html.escape(group_name),
                         cycle_title=html.escape(cycle_title),
                     )
+                    + (("\n" + _span_line(period_span, t_lang)) if _span_line(period_span, t_lang) else "")
                     + _signature(t_lang),
                     parse_mode="HTML",
                 )
@@ -1601,8 +1618,10 @@ async def _record_history(
     group_name: str,
     amount: int,
     period_label: str,
+    span: Optional[dict[str, Any]] = None,
 ) -> None:
-    """📜 To'lov tarixi row (SQLite + Tolov_Tarixi sheet); never raises."""
+    """📜 To'lov tarixi row (SQLite + Tolov_Tarixi sheet); never raises.
+    span = {"start", "end"}: the exact lesson range the payment covers."""
     if not amount:
         return
     try:
@@ -1619,7 +1638,38 @@ async def _record_history(
         student_name=student_name,
         group_name=group_name,
         sheets=get_sheets_manager(),
+        period_start=(span or {}).get("start"),
+        period_end=(span or {}).get("end"),
     )
+
+
+async def _resolve_cycle_span(group_name: str, cycle: dict[str, Any]) -> dict[str, Any]:
+    """{"start", "end"} of a cycle: its lesson dates in the cycle sheet, else
+    the stored active-cycle record (cycle_periods). {} when unknown."""
+    span = span_from_cycle(cycle or {})
+    if span:
+        return span
+    try:
+        rec = await get_cycle_period(group_name, str((cycle or {}).get("cycle_title") or ""))
+    except Exception:
+        logger.debug("cycle_periods lookup failed", exc_info=True)
+        rec = None
+    return span_from_row(rec or {})
+
+
+_SPAN_LINE = {
+    "latn": "📅 Davr: <b>{span}</b>",
+    "cyrl": "📅 Давр: <b>{span}</b>",
+}
+
+
+def _span_line(span: Optional[dict[str, Any]], lang: str) -> str:
+    """'📅 Davr: Oktabr – Noyabr 2026 (15.10.2026 sanadan 12.11.2026 sanagacha
+    bo'lib o'tgan darslar uchun)' or '' when the dates are unknown."""
+    if not span or not span.get("start"):
+        return ""
+    text = period_full(span["start"], span.get("end"), lang)
+    return (_SPAN_LINE.get(lang) or _SPAN_LINE["latn"]).format(span=html.escape(text, quote=False))
 
 
 async def execute_payment_confirmation(
@@ -1694,6 +1744,7 @@ async def execute_payment_confirmation(
         # Earlier installments were already logged as AUDIT_PAYMENT_PARTIAL.
         amount = max(0, amount - already_paid)
     student_name = str(student.get("F.I.O.") or student_id).strip()
+    span = await _resolve_cycle_span(group_name, cycle)
     await log_audit_event(
         actor_id=actor_id,
         action=AUDIT_PAYMENT_REVERTED if revert else AUDIT_PAYMENT_CONFIRMED,
@@ -1710,22 +1761,42 @@ async def execute_payment_confirmation(
         group_name,
         -amount if revert else amount,
         fin_ft("hist_revert_label", "latn", period=history_label) if revert else history_label,
+        span=span,
     )
     await sync_student_debt_everywhere(
         student_id, sheets=sheets, reason="payment reverted" if revert else "payment confirmed"
     )
+    if revert:
+        # Nobody is told yet: the acting Admin / Ustoz decides with 2 buttons.
+        token = await send_revert_notify_prompt(
+            bot,
+            actor_id,
+            {
+                "kind": "cycle",
+                "group_name": group_name,
+                "student_id": student_id,
+                "student_name": student_name,
+                "cycle_title": _format_cycle_display_title(cycle, "latn"),
+                "amount": amount,
+                "paid_amount": cycle.get("prorated_amount"),
+                "overrides_by_title": cycle.get("student_overrides"),
+                "span": _span_payload(span),
+            },
+        )
+        return {"ok": True, "reason": "", "amount": amount, "revert_token": token}
     fresh = await sheets.a_get_student_by_id(student_id) or student
     await _broadcast_payment_event(
         bot=bot,
         group_name=group_name,
         student=fresh,
         cycle_title=_format_cycle_display_title(cycle, "latn"),
-        is_confirm=not revert,
+        is_confirm=True,
         actor_user_id=actor_id,
         paid_amount=cycle.get("prorated_amount"),
         overrides_by_title=cycle.get("student_overrides"),
+        period_span=span,
     )
-    return {"ok": True, "reason": "", "amount": amount}
+    return {"ok": True, "reason": "", "amount": amount, "span": _span_payload(span)}
 
 
 @router.callback_query(PaymentStates.confirming, F.data.startswith("pay_confirm:"))
@@ -1791,6 +1862,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
         details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
         actor_name=callback.from_user.full_name or "",
     )
+    span = await _resolve_cycle_span(group_name, cycle)
     await _record_history(
         user_id,
         callback.from_user.full_name or "",
@@ -1799,6 +1871,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
         group_name,
         confirmed_amount,
         history_label,
+        span=span,
     )
 
     await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment confirmed")
@@ -1813,6 +1886,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
             actor_user_id=user_id,
             paid_amount=cycle.get("prorated_amount"),
             overrides_by_title=cycle.get("student_overrides"),
+            period_span=span,
         )
 
     cycle["is_paid"] = True
@@ -1870,8 +1944,10 @@ async def _notify_partial_payment(
     paid: int,
     remaining: int,
     actor_user_id: int,
+    span: Optional[dict[str, Any]] = None,
 ) -> None:
-    """Student + parents (+ group teacher) get paid / remaining amounts in a DM."""
+    """Student + parents (+ group teacher) get paid / remaining amounts in a DM
+    (with the exact lesson range + spanned month(s) when known)."""
     stu_name = str(student.get("F.I.O.") or student.get("Talaba_ID") or "").strip()
     recipients: list[int] = []
     for col in ("Talaba_Chat_ID", "Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
@@ -1892,7 +1968,8 @@ async def _notify_partial_payment(
                     due=_format_uzs(due),
                     paid=_format_uzs(paid),
                     remaining=_format_uzs(remaining),
-                ),
+                )
+                + (("\n" + _span_line(span, r_lang)) if _span_line(span, r_lang) else ""),
                 parse_mode="HTML",
             )
         except Exception:
@@ -1907,6 +1984,7 @@ async def _notify_partial_payment(
         amount=max(0, int(paid)),
         details="",
         exclude=recipients + [actor_user_id],
+        span=span or None,
     )
 
 
@@ -2071,8 +2149,10 @@ async def execute_partial_payment(
         ),
         actor_name=actor_name,
     )
+    span = await _resolve_cycle_span(group_name, ctx["cycle"])
     await _record_history(
-        actor_id, actor_name, student_id, student_name, group_name, amount, history_label
+        actor_id, actor_name, student_id, student_name, group_name, amount, history_label,
+        span=span,
     )
     await _notify_partial_payment(
         bot,
@@ -2083,6 +2163,7 @@ async def execute_partial_payment(
         saved["paid_amount"],
         saved["remaining_debt"],
         actor_id,
+        span=span,
     )
     result.update(
         ok=True,
@@ -2717,33 +2798,41 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
         actor_name=callback.from_user.full_name or "",
     )
+    reverted_amount = (
+        int(cycle["prorated_amount"])
+        if cycle.get("prorated_amount")
+        else (int(monthly_fee) if monthly_fee is not None else _get_default_monthly_fee())
+    )
+    span = await _resolve_cycle_span(group_name, cycle)
     await _record_history(
         user_id,
         callback.from_user.full_name or "",
         student_id,
         student_name,
         group_name,
-        -(
-            int(cycle["prorated_amount"])
-            if cycle.get("prorated_amount")
-            else (int(monthly_fee) if monthly_fee is not None else _get_default_monthly_fee())
-        ),
+        -reverted_amount,
         fin_ft("hist_revert_label", "latn", period=_format_cycle_display_title(cycle, "latn")),
+        span=span,
     )
 
     await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment reverted")
     student = await sheets.a_get_student_by_id(student_id)
-    if student:
-        await _broadcast_payment_event(
-            bot=callback.bot,
-            group_name=group_name,
-            student=student,
-            cycle_title=_format_cycle_display_title(cycle, "latn"),
-            is_confirm=False,
-            actor_user_id=user_id,
-            paid_amount=cycle.get("prorated_amount"),
-            overrides_by_title=cycle.get("student_overrides"),
-        )
+    # Nobody is told yet: the acting Admin / Ustoz decides with 2 buttons.
+    await send_revert_notify_prompt(
+        callback.bot,
+        user_id,
+        {
+            "kind": "cycle",
+            "group_name": group_name,
+            "student_id": student_id,
+            "student_name": student_name,
+            "cycle_title": _format_cycle_display_title(cycle, "latn"),
+            "amount": reverted_amount,
+            "paid_amount": cycle.get("prorated_amount"),
+            "overrides_by_title": cycle.get("student_overrides"),
+            "span": _span_payload(span),
+        },
+    )
 
     cycle["is_paid"] = False
     cycles[cycle_idx] = cycle
@@ -2779,6 +2868,182 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         ),
         parse_mode="HTML",
     )
+    await callback.answer()
+
+
+# ----------------------------------------------------------------------
+# ↩️ Payment reverted -> "notify the family?" (exactly 2 buttons)
+# ----------------------------------------------------------------------
+
+REVERT_NOTIFY_TEXTS: dict[str, dict[str, str]] = {
+    "latn": {
+        "prompt": (
+            "↩️ <b>To'lov bekor qilindi</b>\n\n"
+            "👤 Talaba: <b>{student}</b>{group}\n"
+            "🗂 Davr: <b>{period}</b>\n"
+            "💵 Summa: <b>{amount}</b>\n"
+            "{span}"
+            "\nTalaba, ota-ona va bog'langan qarindoshlarga xabar yuborilsinmi?"
+        ),
+        "btn_yes": "✅ Ha, xabar yuborilsin",
+        "btn_no": "🔕 Yo'q, xabar yuborilmasin",
+        "silent": "🔕 To'lov bekor qilindi. Foydalanuvchilarga xabar yuborilmadi.",
+        "sent": "✅ To'lov bekor qilindi. Talaba, ota-ona va qarindoshlarga xabar yuborildi.",
+        "done_already": "ℹ️ Bu so'rov allaqachon yakunlangan.",
+        "not_yours": "⛔️ Bu tugma faqat to'lovni bekor qilgan foydalanuvchi uchun.",
+    },
+    "cyrl": {
+        "prompt": (
+            "↩️ <b>Тўлов бекор қилинди</b>\n\n"
+            "👤 Талаба: <b>{student}</b>{group}\n"
+            "🗂 Давр: <b>{period}</b>\n"
+            "💵 Сумма: <b>{amount}</b>\n"
+            "{span}"
+            "\nТалаба, ота-она ва боғланган қариндошларга хабар юборилсинми?"
+        ),
+        "btn_yes": "✅ Ҳа, хабар юборилсин",
+        "btn_no": "🔕 Йўқ, хабар юборилмасин",
+        "silent": "🔕 Тўлов бекор қилинди. Фойдаланувчиларга хабар юборилмади.",
+        "sent": "✅ Тўлов бекор қилинди. Талаба, ота-она ва қариндошларга хабар юборилди.",
+        "done_already": "ℹ️ Бу сўров аллақачон якунланган.",
+        "not_yours": "⛔️ Бу тугма фақат тўловни бекор қилган фойдаланувчи учун.",
+    },
+}
+
+
+def _rn(key: str, lang: str, **kwargs: Any) -> str:
+    table = REVERT_NOTIFY_TEXTS.get(lang) or REVERT_NOTIFY_TEXTS["latn"]
+    text = table.get(key) or REVERT_NOTIFY_TEXTS["latn"][key]
+    return text.format(**kwargs) if kwargs else text
+
+
+def _span_payload(span: Optional[dict[str, Any]]) -> dict[str, str]:
+    """JSON-safe {"start", "end"} ('DD.MM.YYYY') of a span ({} when unknown)."""
+    from app.services.period_span import fmt_date, to_date
+
+    start = to_date((span or {}).get("start"))
+    if start is None:
+        return {}
+    return {"start": fmt_date(start), "end": fmt_date(to_date((span or {}).get("end")) or start)}
+
+
+def revert_notify_kb(token: str, lang: str) -> InlineKeyboardMarkup:
+    """EXACTLY 2 buttons: send the cancellation notice, or stay silent."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_rn("btn_yes", lang), callback_data=f"rev_notify:yes:{token}")],
+            [InlineKeyboardButton(text=_rn("btn_no", lang), callback_data=f"rev_notify:no:{token}")],
+        ]
+    )
+
+
+async def send_revert_notify_prompt(
+    bot: Any, actor_id: int, payload: dict[str, Any]
+) -> str:
+    """
+    After ANY payment revert (Admin / Ustoz buttons, AI agent, old-debt
+    "↩️ qaytarish"): stores what the cancellation notice would say and asks the
+    acting user privately with 2 buttons. Until "✅ Ha" is pressed, the
+    student, parents, linked relatives (and so Kuzatuvchi mirrors) get NOTHING.
+    Returns the prompt token ('' when it could not be stored).
+    """
+    try:
+        token = await create_revert_notice_prompt(int(actor_id), payload)
+    except Exception:
+        logger.exception("Could not store the revert notice prompt")
+        return ""
+    if bot is None:
+        return token
+    try:
+        lang = await get_user_lang(int(actor_id))
+    except Exception:
+        lang = "latn"
+    span = payload.get("span") or {}
+    span_txt = _span_line(span, lang)
+    group = str(payload.get("group_name") or "").strip()
+    text = _rn(
+        "prompt",
+        lang,
+        student=html.escape(str(payload.get("student_name") or payload.get("student_id") or "—")),
+        group=f" ({html.escape(group)})" if group else "",
+        period=html.escape(str(payload.get("cycle_title") or payload.get("label") or "—")),
+        amount=fin_money(int(payload.get("amount") or 0), lang),
+        span=(span_txt + "\n") if span_txt else "",
+    )
+    try:
+        await bot.send_message(
+            chat_id=int(actor_id),
+            text=text,
+            reply_markup=revert_notify_kb(token, lang),
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("Could not send the revert notice prompt to %s", actor_id)
+    return token
+
+
+async def deliver_revert_notice(bot: Any, actor_id: int, payload: dict[str, Any]) -> None:
+    """'✅ Ha, xabar yuborilsin': the cancellation notice (amount, month(s),
+    DD.MM.YYYY — DD.MM.YYYY range) -> student, parents, linked relatives."""
+    kind = str(payload.get("kind") or "cycle")
+    sheets = get_sheets_manager()
+    student = await sheets.a_get_student_by_id(str(payload.get("student_id") or ""))
+    if not student:
+        return
+    span = payload.get("span") or {}
+    if kind == "legacy":
+        await debt_queue.send_old_debt_revert_notice(
+            bot, student, str(payload.get("group_name") or student.get("Guruh") or ""),
+            payload, actor_id=actor_id,
+        )
+        return
+    await _broadcast_payment_event(
+        bot=bot,
+        group_name=str(payload.get("group_name") or student.get("Guruh") or ""),
+        student=student,
+        cycle_title=str(payload.get("cycle_title") or ""),
+        is_confirm=False,
+        actor_user_id=int(actor_id),
+        paid_amount=payload.get("paid_amount") or payload.get("amount"),
+        overrides_by_title=payload.get("overrides_by_title"),
+        period_span=span or None,
+    )
+
+
+@router.callback_query(F.data.startswith("rev_notify:"))
+async def cb_revert_notify(callback: CallbackQuery) -> None:
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    parts = (callback.data or "").split(":", 2)
+    if len(parts) != 3 or parts[1] not in {"yes", "no"}:
+        await callback.answer()
+        return
+    decision, token = parts[1], parts[2]
+    from app.database import get_revert_notice_prompt
+
+    record = await get_revert_notice_prompt(token)
+    if record and int(record.get("actor_id") or 0) != int(user_id):
+        await callback.answer(_rn("not_yours", lang), show_alert=True)
+        return
+    resolved = await resolve_revert_notice_prompt(token, "sent" if decision == "yes" else "silent")
+    if resolved is None:
+        await callback.answer(_rn("done_already", lang), show_alert=True)
+        return
+    if decision == "yes":
+        try:
+            await deliver_revert_notice(callback.bot, user_id, resolved["payload"])
+        except Exception:
+            logger.exception("Revert notice delivery failed")
+        result = _rn("sent", lang)
+    else:
+        result = _rn("silent", lang)
+    try:
+        await callback.message.edit_text(result, reply_markup=None, parse_mode="HTML")
+    except Exception:
+        await callback.message.answer(result, parse_mode="HTML")
     await callback.answer()
 
 

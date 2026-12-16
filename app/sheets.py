@@ -6068,6 +6068,17 @@ class SheetsManager:
                 _sheets_logger.exception(
                     "Could not record pending cycle fee for %s / %s", group_name, cycle_title
                 )
+            # 📅 Active cycle record: exact DD.MM.YYYY range + spanned month(s).
+            try:
+                from app.database import record_cycle_period_sync
+
+                record_cycle_period_sync(
+                    group_name, cycle_title, int(cycle_number), list(lesson_dates), len(date_strs)
+                )
+            except Exception:
+                _sheets_logger.exception(
+                    "Could not record cycle period for %s / %s", group_name, cycle_title
+                )
             # Students who were added BEFORE the group's very first cycle carry
             # their "1" month from enrollment: it becomes this cycle's title, so
             # the 1st-lesson charge (title-deduped) never bills them twice.

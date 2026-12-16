@@ -181,6 +181,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "done_legacy_add": "📜 <b>{student}</b> uchun avvalgi qarz qo‘shildi: <b>{amount} so'm</b>.",
         "done_legacy_edit": "📜 Avvalgi qarz #{debt_id} yangilandi.",
         "done_legacy_delete": "🗑 Avvalgi qarz #{debt_id} o‘chirildi.",
+        "done_legacy_dates": "📅 <b>{student}</b>: eski qarz sanalari saqlandi ({count} ta oy).",
         "done_lead_delete": "🗑 Lid #{lead_id} ({name}) o‘chirildi.",
         "done_debt_notice": "🔔 Qarz eslatmasi yuborildi: talabalar — <b>{students}</b>, ota-onalar — <b>{parents}</b> (jami {total}).",
         "debt_notice_skipped": "ℹ️ Qarzi yo‘q, yuborilmadi: {names}",
@@ -263,6 +264,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "done_legacy_add": "📜 <b>{student}</b> учун аввалги қарз қўшилди: <b>{amount} сўм</b>.",
         "done_legacy_edit": "📜 Аввалги қарз #{debt_id} янгиланди.",
         "done_legacy_delete": "🗑 Аввалги қарз #{debt_id} ўчирилди.",
+        "done_legacy_dates": "📅 <b>{student}</b>: эски қарз саналари сақланди ({count} та ой).",
         "done_lead_delete": "🗑 Лид #{lead_id} ({name}) ўчирилди.",
         "done_debt_notice": "🔔 Қарз эслатмаси юборилди: талабалар — <b>{students}</b>, ота-оналар — <b>{parents}</b> (жами {total}).",
         "debt_notice_skipped": "ℹ️ Қарзи йўқ, юборилмади: {names}",
@@ -2325,6 +2327,95 @@ async def tool_list_legacy_debts(ctx: ToolContext, student: str = "") -> dict[st
     }
 
 
+async def tool_analyze_student_debts(ctx: ToolContext, student: str = "") -> dict[str, Any]:
+    """📊 Eski qarzlar tahlili: unpaid old months, total, each month's exact
+    DD.MM.YYYY — DD.MM.YYYY range + spanned month(s) (or 'Sana kiritilmagan')."""
+    stu, err = await _match_student(ctx, student)
+    if not stu:
+        return err
+    from app.services.legacy_dates import analysis_data
+
+    sid = str(stu["Talaba_ID"])
+    rows = await database.get_legacy_debts(sid, include_paid=True)
+    data = analysis_data(rows)
+    try:
+        summary = await database.compute_student_debt_summary(sid, student=stu)
+    except Exception:
+        logger.exception("[AI] debt summary failed for %s", sid)
+        summary = {}
+    return {
+        "student": stu.get("F.I.O."),
+        "student_id": sid,
+        "group": stu.get("Guruh") or stu.get("Sobiq_Guruh") or "",
+        "old_debt_analysis": data,
+        "total_debt_uzs": int(summary.get("total_debt_amount") or 0),
+        "current_cycle_debt_uzs": int(summary.get("cycle_unpaid_amount") or 0),
+        "hint": "old months are numbered #1, #2 ... (oldest first); set dates with prepare_set_legacy_debt_dates",
+    }
+
+
+async def tool_prepare_set_legacy_debt_dates(
+    ctx: ToolContext,
+    student: str = "",
+    index: int = 1,
+    start_date: str = "",
+    end_date: str = "",
+    cascade: bool = False,
+) -> dict[str, Any]:
+    """DRAFT: exact dates of the #index old month ('1-eski qarzi 15-oktabrdan
+    boshlangan'). A lone start -> end + month(s) from the group's schedule;
+    cascade=True also fills every following old month back to back."""
+    stu, err = await _match_student(ctx, student)
+    if not stu:
+        return err
+    from app.services.legacy_dates import plan_spans, student_group
+    from app.services.period_span import parse_period_input, period_dash, spanned_months_label
+
+    sid = str(stu["Talaba_ID"])
+    rows = await database.get_legacy_debts(sid, include_paid=True)
+    if not rows:
+        return {"error": "legacy_debt_not_found", "hint": "the student has no old debts"}
+    try:
+        idx = int(str(index or 1).lstrip("#"))
+    except (TypeError, ValueError):
+        idx = 1
+    if not 1 <= idx <= len(rows):
+        return {"error": "legacy_debt_not_found", "hint": f"index must be 1..{len(rows)}"}
+    start, end = parse_period_input(f"{start_date or ''} {end_date or ''}")
+    if start is None:
+        return {"error": "invalid_date", "hint": "start_date like 15.10.2026 or 15-oktabr"}
+    group = await student_group(stu)
+    plan = plan_spans(group, rows, idx, start, end, bool(cascade))
+    if not plan:
+        return {"error": "invalid_date"}
+    order = {int(r["id"]): i for i, r in enumerate(rows, start=1)}
+    items = [
+        {
+            "index": order.get(int(row["id"]), 0),
+            "debt_id": int(row["id"]),
+            "start": span["start"].strftime("%d.%m.%Y"),
+            "end": span["end"].strftime("%d.%m.%Y"),
+            "range": period_dash(span["start"], span["end"]),
+            "label_latn": spanned_months_label(span["start"], span["end"], "latn"),
+            "label_cyrl": spanned_months_label(span["start"], span["end"], "cyrl"),
+        }
+        for row, span in plan
+    ]
+    return await _make_draft(
+        ctx,
+        "legacy_dates",
+        {
+            "student_id": sid,
+            "student_name": str(stu.get("F.I.O.") or ""),
+            "index": idx,
+            "start": start.isoformat(),
+            "end": end.isoformat() if end else "",
+            "cascade": bool(cascade),
+            "items": items,
+        },
+    )
+
+
 async def _ai_group_fee(ctx: ToolContext, group_name: str) -> int:
     """Exact monthly fee of a group (Oylik_Tolov_Summa, else the 425,000 default)."""
     from app.handlers.payments import _get_default_monthly_fee
@@ -2968,6 +3059,7 @@ async def tool_get_student_payment_history(
                     "amount": f"{_fmt_money(abs(int(r.get('amount') or 0)))} so'm"
                     + (" (bekor qilindi)" if int(r.get("amount") or 0) < 0 else ""),
                     "settled": r.get("target_period_label"),
+                    "period": _history_period_text(r, ctx.lang),
                     "confirmed_by": f"{r.get('confirmed_by_name') or ''} ({r.get('confirmed_by_role') or ''})",
                 }
                 for r in rows
@@ -2978,6 +3070,14 @@ async def tool_get_student_payment_history(
     if not result:
         return {"error": "history_not_allowed"}
     return {"history": result, "note": "Chronological (oldest first); time is Asia/Tashkent."}
+
+
+def _history_period_text(row: dict[str, Any], lang: str) -> str:
+    """'Oktabr – Noyabr 2026 (15.10.2026 sanadan 12.11.2026 sanagacha ...)' or ''."""
+    from app.services.period_span import period_full, span_from_row
+
+    span = span_from_row(row)
+    return period_full(span["start"], span["end"], lang) if span else ""
 
 
 async def tool_prepare_link_family_debt(
@@ -3639,6 +3739,8 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "list_legacy_debts": (_ADMIN, "A student's pre-system (legacy) debts with debt_id, label, months, amount.", _schema({"student": _S}, ["student"]), tool_list_legacy_debts),
     "prepare_legacy_debt_add": (_ADMIN, "DRAFT adding a pre-system unpaid debt (amount UZS, months, label e.g. 'Sentyabr-Oktyabr 2026', optional lesson dates). 'Alisherning eski 3 oylik qarzini qo'sh' -> months=3 (amount optional = months x group fee). Always split by the group's monthly fee into separate one-month old months (1-eski oy, 2-eski oy ...; a lump sum like 1,275,000 in a 425,000 group = 3 months; a remainder becomes the oldest partial month), settled FIFO.", _schema({"student": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["student"]), tool_prepare_legacy_debt_add),
     "prepare_legacy_debt_edit": (_ADMIN, "DRAFT editing a legacy debt by debt_id (only the fields that change).", _schema({"debt_id": _S, "amount": _S, "months": _I, "label": _S, "dates": _S}, ["debt_id"]), tool_prepare_legacy_debt_edit),
+    "analyze_student_debts": (_ADMIN, "📊 Eski qarzlar tahlili of a student ('Muhammadning eski qarzlarini tahlil qil'): number of unpaid old months, total amount, and each old month (#1, #2 ... oldest first) with its exact DD.MM.YYYY — DD.MM.YYYY range and spanned month(s), or 'Sana kiritilmagan'.", _schema({"student": _S}, ["student"]), tool_analyze_student_debts),
+    "prepare_set_legacy_debt_dates": (_ADMIN, "DRAFT setting the exact lesson dates of an old (legacy) debt month: index = #N old month (1 = oldest). 'Bahodirov Muhammadning 1-eski qarzi 15-oktabrdan boshlangan' -> index=1, start_date='15-oktabr'. Only a start date -> the end date and spanned month(s) are calculated from the group's lesson days and monthly lesson count; end_date = explicit range end. cascade=true also fills every following old month back to back ('keyingilarini ham').", _schema({"student": _S, "index": _I, "start_date": _S, "end_date": _S, "cascade": _B}, ["student", "start_date"]), tool_prepare_set_legacy_debt_dates),
     "prepare_legacy_debt_delete": (_ADMIN, "DRAFT permanently deleting a legacy debt by debt_id.", _schema({"debt_id": _S}, ["debt_id"]), tool_prepare_legacy_debt_delete),
     "prepare_lead_delete": (_ADMIN, "DRAFT deleting a spam/invalid lead (row in Qiziquvchilar_Lidlar + SQLite).", _schema({"lead": _S}, ["lead"]), tool_prepare_lead_delete),
     "list_admins": (_ADMIN, "Main admins and added admins.", _schema({}), tool_list_admins),
@@ -4245,6 +4347,7 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "legacy_add": ("📜 <b>Avvalgi qarz qo‘shish</b>", "📜 <b>Аввалги қарз қўшиш</b>"),
     "legacy_edit": ("📜 <b>Avvalgi qarzni tahrirlash</b>", "📜 <b>Аввалги қарзни таҳрирлаш</b>"),
     "legacy_delete": ("🗑 <b>Avvalgi qarzni o‘chirish</b>", "🗑 <b>Аввалги қарзни ўчириш</b>"),
+    "legacy_dates": ("📅 <b>Eski qarz sanalari</b>", "📅 <b>Эски қарз саналари</b>"),
     "lead_delete": ("🗑 <b>Lidni o‘chirish</b>", "🗑 <b>Лидни ўчириш</b>"),
     "announcement": ("📢 <b>E'lon</b>", "📢 <b>Эълон</b>"),
     "homework": ("📚 <b>Uyga vazifa</b>", "📚 <b>Уйга вазифа</b>"),
@@ -4577,6 +4680,13 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         for key, label in (("amount", "💰"), ("months", "🗓"), ("cycle_label", "🏷"), ("lesson_dates", "📅")):
             if key in ch:
                 lines.append(f"{label} {esc(str(old.get(key) or '—'))} ➡️ <b>{esc(str(ch[key]))}</b>")
+    elif action == "legacy_dates":
+        lines.append(student_line)
+        for item in payload.get("items") or []:
+            lines.append(
+                f"#{int(item.get('index') or 0)} — " + ("эски ой" if cy else "eski oy")
+                + f": <b>{esc(item['range'])}</b> · <b>{esc(item['label_cyrl' if cy else 'label_latn'])}</b>"
+            )
     elif action == "legacy_delete":
         lines += [
             student_line + f" | #{payload['debt_id']}",
@@ -4772,6 +4882,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "legacy_add": _ADMIN,
     "legacy_edit": _ADMIN,
     "legacy_delete": _ADMIN,
+    "legacy_dates": _ADMIN,
     "lead_delete": _ADMIN,
     "announcement": _ADMIN,
     "homework": _BOTH,
@@ -5516,6 +5627,29 @@ async def _execute_draft_inner(
             actor_name=actor_name,
         )
         return tr("done_legacy_edit", lang, debt_id=int(payload["debt_id"]))
+
+    if action == "legacy_dates":
+        from app.services.legacy_dates import apply_legacy_dates
+
+        updated = await apply_legacy_dates(
+            str(payload["student_id"]),
+            int(payload["index"]),
+            payload.get("start"),
+            payload.get("end") or None,
+            cascade=bool(payload.get("cascade")),
+        )
+        if not updated:
+            return tr("exec_failed", lang, reason="legacy_debt_not_found")
+        await log_audit_event(
+            actor_id=actor_id,
+            action=database.AUDIT_LEGACY_DEBT,
+            target=f"{payload['student_name']} ({payload['student_id']})",
+            details="Sanalar: " + "; ".join(
+                f"#{r.get('id')} {r.get('period_start_date')} — {r.get('period_end_date')}" for r in updated
+            ),
+            actor_name=actor_name,
+        )
+        return tr("done_legacy_dates", lang, student=esc(str(payload["student_name"])), count=len(updated))
 
     if action == "legacy_delete":
         ok = await database.delete_legacy_debt(int(payload["debt_id"]))

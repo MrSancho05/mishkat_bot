@@ -47,6 +47,8 @@ class FakeBot:
             m.text
             for m in self.sent
             if ("Yangi o‘quv oyi boshlandi" in m.text or "Янги ўқув ойи бошланди" in m.text)
+            # 📢 = the separate new-cycle announcement (dates only, no fee).
+            and not m.text.startswith("📢")
             and (chat_id is None or m.chat_id == chat_id)
         ]
 
@@ -301,7 +303,11 @@ def test_auto_attendance_first_lesson_is_neutral_and_still_charges(monkeypatch):
     result = _submit(env, name, FIRST_LESSON, {"S1": "✅", "S2": "✅"}, auto=True)
     assert result["lesson_number"] == 1
 
-    group_msgs = env.bot.to(GROUP_CHAT)
+    # Progress summary FIRST, then the one-time new-cycle announcement.
+    all_group_msgs = env.bot.to(GROUP_CHAT)
+    assert len(all_group_msgs) == 2
+    assert all_group_msgs[1].startswith("📢 <b>Yangi o'quv oyi boshlandi!</b> | <b>Fee Auto</b>")
+    group_msgs = [m for m in all_group_msgs if not m.startswith("📢")]
     assert len(group_msgs) == 1
     assert "📘 <b>Dars yakunlandi</b> | <b>Fee Auto</b>" in group_msgs[0]
     assert "📅 Sana: <b>14.12.2026</b>" in group_msgs[0]

@@ -177,6 +177,8 @@ class LegacyDebtStates(StatesGroup):
     entering_months = State()
     entering_amount = State()
     confirming = State()
+    entering_period = State()
+    confirming_period = State()
 
 
 class GuestLeadStates(StatesGroup):

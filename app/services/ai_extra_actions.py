@@ -477,7 +477,7 @@ async def exec_legacy_paid(bot: Any, actor_id: int, actor_name: str, payload: di
         prefix = f"{res['lock_notice_' + lang]}\n" if res.get("rerouted") else ""
         return prefix + _l(lang, f"✅ Avvalgi qarz #{debt_id} ({label}) to‘landi deb belgilandi.", f"✅ Аввалги қарз #{debt_id} ({label}) тўланди деб белгиланди.")
     await database.set_legacy_debt_paid(debt_id, False)
-    await _legacy_unpaid_history(actor_id, actor_name, debt)
+    await _legacy_unpaid_history(actor_id, actor_name, debt, bot=bot)
     label = html.escape(str(debt.get("cycle_label") or payload.get("label") or ""))
     return _l(lang, f"↩️ Avvalgi qarz #{debt_id} ({label}) qayta to‘lanmagan qilindi.", f"↩️ Аввалги қарз #{debt_id} ({label}) қайта тўланмаган қилинди.")
 

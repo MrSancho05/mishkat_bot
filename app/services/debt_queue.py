@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from app import database
 from app.services.fin_texts import ft, money
+from app.services.period_span import period_phrase, span_from_row, spanned_months_label
 from app.utils import now_tashkent
 
 logger = logging.getLogger(__name__)
@@ -277,13 +278,15 @@ async def send_old_debt_receipt(
         cid = _chat_id(student.get(col))
         if cid is not None and cid not in recipients:
             recipients.append(cid)
+    span = settlement.get("span") or {}
+    closed = bool(settlement.get("closed"))
     sent = 0
     for cid in recipients:
         try:
             lang = await get_user_lang(cid)
             state = (
                 ft("fifo_state_closed", lang)
-                if settlement.get("closed")
+                if closed
                 else ft("fifo_state_partial", lang, remaining=money(settlement.get("remaining"), lang))
             )
             await bot.send_message(
@@ -300,23 +303,106 @@ async def send_old_debt_receipt(
                     when=when,
                     count=remaining_count,
                     summa=money(remaining_sum, lang),
+                    closed_line=ft("fifo_closed_line", lang) if closed else "",
+                    period_lines=old_debt_period_lines(span, lang),
                 ),
                 parse_mode="HTML",
             )
             sent += 1
         except Exception:
             logger.exception("Old-debt receipt failed for chat_id=%s", cid)
+    rest = {
+        lg: ft("fifo_done_rest", lg, count=remaining_count, summa=money(remaining_sum, lg))
+        for lg in ("latn", "cyrl")
+    }
     sent += await family_links.notify_family_links(
         bot,
         sid,
-        "payment",
+        "old_closed" if closed else "payment",
         student_name=name,
         group=group_name,
         period=f"{settlement.get('label', '')} — {settlement.get('source', '')}",
         amount=int(settlement.get("applied") or 0),
         exclude=recipients + ([actor_id] if actor_id else []),
+        span=span or None,
+        details_by_lang=rest if closed else None,
+        details=rest["latn"] if closed else "",
     )
     return sent
+
+
+async def send_old_debt_revert_notice(
+    bot: Any,
+    student: dict[str, Any],
+    group_name: str,
+    payload: dict[str, Any],
+    actor_id: Optional[int] = None,
+) -> int:
+    """'✅ Ha, xabar yuborilsin' after an old-debt payment was reverted:
+    student + parents + linked family bot users (DMs only)."""
+    if bot is None:
+        return 0
+    from app.database import get_user_lang
+    from app.services import family_links
+
+    name = str(student.get("F.I.O.") or student.get("Talaba_ID") or "").strip()
+    sid = str(student.get("Talaba_ID") or "").strip()
+    when = now_tashkent().strftime("%d.%m.%Y %H:%M")
+    span = payload.get("span") or {}
+    amount = int(payload.get("amount") or 0)
+    label = str(payload.get("label") or "—")
+    recipients: list[int] = []
+    for col in ("Talaba_Chat_ID", "Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
+        cid = _chat_id(student.get(col))
+        if cid is not None and cid not in recipients and cid != actor_id:
+            recipients.append(cid)
+    sent = 0
+    for cid in recipients:
+        try:
+            lang = await get_user_lang(cid)
+            await bot.send_message(
+                chat_id=cid,
+                text=ft(
+                    "fifo_revert_notice",
+                    lang,
+                    student_name=html.escape(name),
+                    group=html.escape(group_name or "—"),
+                    label=html.escape(label),
+                    period_lines=old_debt_period_lines(span, lang),
+                    applied=money(amount, lang),
+                    when=when,
+                ),
+                parse_mode="HTML",
+            )
+            sent += 1
+        except Exception:
+            logger.exception("Old-debt revert notice failed for chat_id=%s", cid)
+    sent += await family_links.notify_family_links(
+        bot,
+        sid,
+        "revert",
+        student_name=name,
+        group=group_name,
+        period=label,
+        amount=amount,
+        exclude=recipients + ([actor_id] if actor_id else []),
+        span=span or None,
+    )
+    return sent
+
+
+def old_debt_period_lines(span: Optional[dict[str, Any]], lang: str) -> str:
+    """'🗓 Oy(lar): <b>Oktabr – Noyabr 2026</b>\n📅 <b>15.10.2026 sanadan
+    12.11.2026 sanagacha bo'lib o'tgan darslar uchun</b>\n' (or 'Sana
+    kiritilmagan')."""
+    if not span or not span.get("start"):
+        return ft("fifo_period_none", lang) + "\n"
+    return ft(
+        "fifo_period_lines",
+        lang,
+        months=html.escape(spanned_months_label(span["start"], span.get("end"), lang)),
+        phrase=html.escape(period_phrase(span["start"], span.get("end"), lang), quote=False),
+    ) + "\n"
 
 
 # ----------------------------------------------------------------------
@@ -391,10 +477,12 @@ async def settle_fifo(
                 ),
                 actor_name=actor_name,
             )
+            item_span = span_from_row(item.get("row") or {})
             await payment_history.record_payment(
                 student_id, applied, label,
                 actor_id=actor_id, actor_name=actor_name, actor_role=role,
                 student_name=student_name, group_name=group_name, sheets=sheets,
+                period_start=item_span.get("start"), period_end=item_span.get("end"),
             )
         else:
             res = await P.execute_partial_payment(
@@ -423,6 +511,7 @@ async def settle_fifo(
             "closed": closed,
             "is_old": bool(item.get("is_old")),
             "period_label": label,
+            "span": span_from_row(item.get("row") or {}) if item["kind"] == "legacy" else {},
         }
         result["settlements"].append(settlement)
         if item.get("is_old"):
@@ -560,10 +649,12 @@ async def close_legacy_head(
         sheets = P.get_sheets_manager()
     except Exception:
         sheets = None
+    head_span = span_from_row(row) or span_from_row(head.get("row") or {})
     await payment_history.record_payment(
         student_id, int(res["applied"]), label,
         actor_id=actor_id, actor_name=actor_name, actor_role=role,
         student_name=student_name, group_name=group_name, sheets=sheets,
+        period_start=head_span.get("start"), period_end=head_span.get("end"),
     )
     await sync_legacy_sheet(student_id, student_name, group_name)
     await database.sync_student_debt_everywhere(
@@ -571,7 +662,7 @@ async def close_legacy_head(
     )
     out.update(
         ok=True, row=row, applied=int(res["applied"]),
-        label=head["label"], source=head["source"],
+        label=head["label"], source=head["source"], span=head_span,
     )
     return out
 
