@@ -17,6 +17,7 @@ from typing import Any, Optional
 import aiosqlite
 from aiogram import F, Router
 from aiogram.enums import ChatType
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -309,6 +310,7 @@ async def cmd_more_menu(message: Message, state: FSMContext) -> None:
 
 
 @router.message(F.text.in_(HOME_TEXTS))
+@router.message(Command("menu"), F.chat.type == ChatType.PRIVATE)
 async def cmd_home_menu(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

@@ -209,10 +209,6 @@ TEXTS: dict[str, dict[str, str]] = {
         "self_marker": "(siz)",
 
         # FSM Lock Middleware
-        "fsm_lock_warning": (
-            "⚠️ Sizda tugallanmagan jarayon bor. Davom eting yoki "
-            "«❌ Bekor qilish» tugmasini bosing."
-        ),
         "fsm_cancelled": "❌ Joriy jarayon bekor qilindi.",
 
         # Roles & welcome
@@ -1924,10 +1920,6 @@ TEXTS: dict[str, dict[str, str]] = {
         "self_marker": "(сиз)",
 
         # FSM Lock Middleware
-        "fsm_lock_warning": (
-            "⚠️ Сизда тугалланмаган жараён бор. Давом этинг ёки "
-            "«❌ Бекор қилиш» тугмасини босинг."
-        ),
         "fsm_cancelled": "❌ Жорий жараён бекор қилинди.",
 
         # Roles & welcome

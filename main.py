@@ -24,6 +24,7 @@ from app.handlers.payments import router as payments_router
 from app.handlers.schedule import router as schedule_router
 from app.handlers.start import router as start_router
 from app.handlers.students import router as students_router
+from app.middlewares.fsm_switch import FsmSwitchMiddleware
 from app.middlewares import (
     CallbackAnswerGuardRequestMiddleware,
     OutboundMessageSafetyRequestMiddleware,
@@ -36,7 +37,6 @@ from app.middlewares import (
     LoadingTouchTrackerRequestMiddleware,
     ObserverMirrorRequestMiddleware,
     ObserverReadOnlyMiddleware,
-    StateGuardMiddleware,
     TeacherScopeMiddleware,
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
@@ -126,7 +126,9 @@ async def main() -> None:
     bot.session.middleware(OutboundMessageSafetyRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
 
-    state_guard = StateGuardMiddleware()
+    # A menu button / command pressed during a half-finished form clears
+    # that form and runs the new operation at once (no dead-end warning).
+    fsm_switch = FsmSwitchMiddleware()
     in_flight = InFlightLockMiddleware()
     observer_guard = ObserverReadOnlyMiddleware()
     # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
@@ -137,8 +139,8 @@ async def main() -> None:
     # Anti-double-click layer 1: an identical message sent again while the
     # first one is still being processed is ignored (all roles).
     dp.message.outer_middleware(in_flight)
-    dp.message.outer_middleware(state_guard)
-    # Token resolver must run BEFORE the state guard so it sees real payloads.
+    dp.message.outer_middleware(fsm_switch)
+    # Token resolver must run BEFORE the flow switch so it sees real payloads.
     # Buttons never spin: answered within 0.3 s even while Sheets is busy.
     dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
     dp.callback_query.outer_middleware(CallbackTokenResolverMiddleware())
@@ -146,7 +148,7 @@ async def main() -> None:
     dp.callback_query.outer_middleware(teacher_scope)
     # Layer 1: one running button action per user, extra taps -> "⏳".
     dp.callback_query.outer_middleware(in_flight)
-    dp.callback_query.outer_middleware(state_guard)
+    dp.callback_query.outer_middleware(fsm_switch)
     # Layer 2: slow buttons answer "⏳ Ma'lumotlar yuklanmoqda..." at once and
     # swap their keyboard for "⏳ Yuklanmoqda..." (restored if left untouched).
     dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
