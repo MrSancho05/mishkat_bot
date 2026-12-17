@@ -52,7 +52,17 @@ _DIGEST: "contextvars.ContextVar[Optional[ObserverDigest]]" = contextvars.Contex
     "observer_digest_active", default=None
 )
 _PENDING_TASKS: set[asyncio.Task] = set()
-_OBSERVER_LOCKS: dict[int, asyncio.Lock] = {}
+_OBSERVER_LOCKS: dict[int, tuple[Any, asyncio.Lock]] = {}
+
+
+def _observer_lock(obs_id: int) -> asyncio.Lock:
+    """Per-observer delivery lock, bound to the running event loop."""
+    loop = asyncio.get_running_loop()
+    entry = _OBSERVER_LOCKS.get(obs_id)
+    if entry is None or entry[0] is not loop:
+        entry = (loop, asyncio.Lock())
+        _OBSERVER_LOCKS[obs_id] = entry
+    return entry[1]
 # (chat_id, message_id) of transient bubbles ("🧠 Tahlil qilyapman...") whose
 # final content arrives later as an edit; mirrored once the real text lands.
 _DEFERRED: "OrderedDict[tuple[int, int], bool]" = OrderedDict()
@@ -452,7 +462,7 @@ async def _deliver_one(
     name: str,
     edited: bool,
 ) -> None:
-    lock = _OBSERVER_LOCKS.setdefault(obs_id, asyncio.Lock())
+    lock = _observer_lock(obs_id)
     async with lock:
         try:
             lang = await database.get_user_lang(obs_id)
@@ -570,7 +580,7 @@ async def flush_digest(bot: Any, digest: ObserverDigest) -> int:
     token = _IN_MIRROR.set(True)
     try:
         for obs_id in observers:
-            lock = _OBSERVER_LOCKS.setdefault(obs_id, asyncio.Lock())
+            lock = _observer_lock(obs_id)
             async with lock:
                 try:
                     lang = await database.get_user_lang(obs_id)

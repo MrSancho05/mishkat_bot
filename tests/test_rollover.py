@@ -35,7 +35,7 @@ def _setup(monkeypatch, kids_group):
     monkeypatch.setattr(attendance, "get_sheets_manager", lambda: sm)
     calls = []
 
-    async def fake_completion(bot, sheets, group, group_name, cycle_title, ref_date, students, uid):
+    async def fake_completion(bot, sheets, group, group_name, cycle_title, ref_date, students, uid, **_kw):
         # What the real completion does to the sheet: open the next cycle
         # starting at the first lesson day after `ref_date`.
         calls.append((group_name, cycle_title, ref_date))

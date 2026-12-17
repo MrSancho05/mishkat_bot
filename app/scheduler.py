@@ -700,6 +700,14 @@ async def handle_cycle_completion(
             sheets.create_cycle_table, group_name, next_start_date
         )
 
+    # "🔔 O‘quv oyi yakunlandi!" is sent ONCE per cycle: when the last lesson's
+    # attendance already announced it, this fallback only does the bookkeeping.
+    from app.database import claim_cycle_event
+
+    if not await claim_cycle_event(group_name, cycle_title, "cycle_ended"):
+        logger.info("[CYCLE_END] %s %r end notice already sent", group_name, cycle_title)
+        return
+
     card_number, card_owner = _get_payment_card_info()
     monthly_fee = _parse_group_fee(group)
     grp_escaped = html.escape(group_name)
@@ -745,54 +753,65 @@ async def handle_cycle_completion(
                 return int(ov["custom_amount"])
         return monthly_fee
 
-    for uid in unpaid_ids:
-        student = students_by_id.get(uid)
-        if not student:
-            continue
-        stu_name_raw = student.get("F.I.O.", "").strip() or uid
-
-        stu_chat_id = _parse_int_chat_id(student.get("Talaba_Chat_ID"))
-        parent_cids = _collect_parent_chat_ids(
-            student, exclude_chat_id=stu_chat_id, phone_to_parent_cids=phone_map
+    student_bodies = {
+        lg: t(
+            "cycle_completed_remind_student",
+            lg,
+            group=grp_escaped,
+            cycle_title=cyc_escaped,
+            card_number=card_esc,
+            card_owner=owner_esc,
         )
+        for lg in ("latn", "cyrl")
+    }
+    # Identical student notices: one Kuzatuvchi copy for the whole group
+    # (parents' combined messages are personal and stay individually mirrored).
+    async with observers.digest_scope(bot) as digest:
+        for uid in unpaid_ids:
+            student = students_by_id.get(uid)
+            if not student:
+                continue
+            stu_name_raw = student.get("F.I.O.", "").strip() or uid
 
-        if stu_chat_id and stu_chat_id not in parent_cids:
-            s_lang = await get_user_lang(stu_chat_id)
-            s_prefix = (
-                dual_role_header("student", s_lang)
-                if await has_dual_student_parent_role(stu_chat_id)
-                else ""
-            )
-            await _safe_send_message(
-                bot,
-                stu_chat_id,
-                s_prefix
-                + t(
-                    "cycle_completed_remind_student",
-                    s_lang,
-                    group=grp_escaped,
-                    cycle_title=cyc_escaped,
-                    card_number=card_esc,
-                    card_owner=owner_esc,
-                ),
+            stu_chat_id = _parse_int_chat_id(student.get("Talaba_Chat_ID"))
+            parent_cids = _collect_parent_chat_ids(
+                student, exclude_chat_id=stu_chat_id, phone_to_parent_cids=phone_map
             )
 
-        for par_chat_id in parent_cids:
-            bucket = local_parent_payloads.setdefault(par_chat_id, [])
-            if not any(
-                x["student_id"] == uid and x["group_name"].lower() == group_name.lower()
-                for x in bucket
-            ):
-                bucket.append(
-                    {
-                        "student_id": uid,
-                        "student_name": stu_name_raw,
-                        "group_name": group_name,
-                        "cycle_title": cycle_title,
-                        "monthly_fee": monthly_fee,
-                        "amount": _owed_amount(uid),
-                    }
+            if stu_chat_id and stu_chat_id not in parent_cids:
+                s_lang = await get_user_lang(stu_chat_id)
+                s_prefix = (
+                    dual_role_header("student", s_lang)
+                    if await has_dual_student_parent_role(stu_chat_id)
+                    else ""
                 )
+                if await _safe_send_message(
+                    bot, stu_chat_id, s_prefix + student_bodies.get(s_lang, student_bodies["latn"])
+                ):
+                    digest.add(
+                        group=group_name,
+                        kind="cycle_ended",
+                        when=str(cycle_title or ""),
+                        bodies=student_bodies,
+                        recipient=uid,
+                    )
+
+            for par_chat_id in parent_cids:
+                bucket = local_parent_payloads.setdefault(par_chat_id, [])
+                if not any(
+                    x["student_id"] == uid and x["group_name"].lower() == group_name.lower()
+                    for x in bucket
+                ):
+                    bucket.append(
+                        {
+                            "student_id": uid,
+                            "student_name": stu_name_raw,
+                            "group_name": group_name,
+                            "cycle_title": cycle_title,
+                            "monthly_fee": monthly_fee,
+                            "amount": _owed_amount(uid),
+                        }
+                    )
 
     if defer_parent_payloads is None:
         for par_chat_id, p_items in local_parent_payloads.items():

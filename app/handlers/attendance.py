@@ -37,7 +37,9 @@ from app.scheduler import (
     send_group_chat_message,
 )
 from app.database import (
+    claim_cycle_event,
     get_all_dynamic_admins,
+    get_cycle_period,
     get_lesson_topic,
     get_teacher_by_telegram_id,
     get_user,
@@ -199,6 +201,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🔔 <b>O‘quv oyi yakunlandi!</b>\n\n"
             "📚 Guruh: <b>{group}</b>\n"
             "🗓 Yakunlangan o‘quv oyi: <b>{cycle_title}</b>"
+            "{period_line}"
             "{next_cycle_line}\n\n"
             "Joriy o‘quv oyi yakunlandi.\n\n"
             "💳 To‘lov uchun karta: <code>{card_number}</code>\n"
@@ -206,6 +209,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
+        "cycle_end_period_line": "\n📅 Davr: <b>{start} – {end}</b>",
         "cycle_end_next_line": (
             "\n🆕 Navbatdagi o‘quv oyi: <b>{next_cycle_title}</b> "
             "(1-dars: <b>{next_start_date}</b>)"
@@ -231,6 +235,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "🔔 <b>Ўқув ойи якунланди!</b>\n\n"
             "📚 Гуруҳ: <b>{group}</b>\n"
             "🗓 Якунланган ўқув ойи: <b>{cycle_title}</b>"
+            "{period_line}"
             "{next_cycle_line}\n\n"
             "Жорий ўқув ойи якунланди.\n\n"
             "💳 Тўлов учун карта: <code>{card_number}</code>\n"
@@ -238,6 +243,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
             "Мишкат НТМ Маъмурияти"
         ),
+        "cycle_end_period_line": "\n📅 Давр: <b>{start} – {end}</b>",
         "cycle_end_next_line": (
             "\n🆕 Навбатдаги ўқув ойи: <b>{next_cycle_title}</b> "
             "(1-дарс: <b>{next_start_date}</b>)"
@@ -607,7 +613,8 @@ def _extract_last_cycle_date_and_unpaid(
     group_name: str,
     cycle_title: str,
     reference_date: date,
-) -> tuple[date, list[str]]:
+) -> tuple[date, list[str], Optional[date]]:
+    """(last lesson date, unpaid active student ids, first lesson date or None)."""
     with sheets._lock:
         ss = sheets._get_spreadsheet()
         for year_candidate in (reference_date.year, reference_date.year - 1):
@@ -619,6 +626,7 @@ def _extract_last_cycle_date_and_unpaid(
                 if cycle["title"].strip() != cycle_title.strip():
                     continue
                 prev_d: Optional[date] = None
+                first_d: Optional[date] = None
                 running_year = year_candidate
                 for dc in cycle["date_columns"]:
                     try:
@@ -628,6 +636,8 @@ def _extract_last_cycle_date_and_unpaid(
                     if prev_d and m_val < prev_d.month:
                         running_year += 1
                     prev_d = date(running_year, m_val, d_val)
+                    if first_d is None:
+                        first_d = prev_d
 
                 paid_ids = {
                     row["student_id"].strip()
@@ -649,12 +659,12 @@ def _extract_last_cycle_date_and_unpaid(
                 last_date = (
                     prev_d if (prev_d and prev_d > reference_date) else reference_date
                 )
-                return last_date, unpaid_ids
+                return last_date, unpaid_ids, first_d
 
         active_students = sheets.get_all_students(
             group_name=group_name, active_only=True
         )
-        return reference_date, [s["Talaba_ID"].strip() for s in active_students]
+        return reference_date, [s["Talaba_ID"].strip() for s in active_students], None
 
 
 def _collect_parent_chat_ids(
@@ -1135,8 +1145,17 @@ async def _trigger_cycle_completion(
     lesson_date: date,
     students_by_id: dict[str, dict[str, Any]],
     initiating_teacher_id: int,
+    notify: bool = True,
 ) -> None:
-    last_cycle_date, unpaid_ids = await asyncio.to_thread(
+    """
+    Closes a finished cycle (debts, counter reset, next cycle table) and — only
+    when ``notify`` (the LAST lesson's attendance was just saved) — sends
+    "🔔 O‘quv oyi yakunlandi!" ONCE per cycle (SQLite claim), with the ended
+    cycle's exact range and one deduplicated Kuzatuvchi copy. The rollover path
+    (a date after the cycle's end = the NEW month's 1st lesson) passes
+    notify=False: that moment only gets the "📅 Yangi o'quv oyi boshlandi!".
+    """
+    last_cycle_date, unpaid_ids, first_cycle_date = await asyncio.to_thread(
         _extract_last_cycle_date_and_unpaid,
         sheets,
         group_name,
@@ -1162,13 +1181,43 @@ async def _trigger_cycle_completion(
             sheets.create_cycle_table, group_name, next_start
         )
 
+    if not notify:
+        logger.info(
+            "[CYCLE_END] %s %r closed on the new month's 1st lesson: no end notice",
+            group_name, cycle_title,
+        )
+        return
+    if not await claim_cycle_event(group_name, cycle_title, "cycle_ended"):
+        logger.info("[CYCLE_END] %s %r end notice already sent", group_name, cycle_title)
+        return
+
     card_number, card_owner = _get_card_info()
     grp_esc = html.escape(group_name)
     cyc_esc = html.escape(cycle_title)
     card_esc = html.escape(card_number)
     owner_esc = html.escape(card_owner)
+    period_start = first_cycle_date
+    period_end = last_cycle_date
+    try:
+        rec = await get_cycle_period(group_name, cycle_title)
+    except Exception:
+        rec = None
+    if rec:
+        from app.services.period_span import to_date as _to_date
+
+        period_start = _to_date(rec.get("period_start_date")) or period_start
+    if period_start and period_start > period_end:
+        period_start = None
 
     def _build_cycle_end_text(target_lang: str) -> str:
+        period_line = ""
+        if period_start:
+            period_line = _lt(
+                "cycle_end_period_line",
+                target_lang,
+                start=period_start.strftime("%d.%m.%Y"),
+                end=period_end.strftime("%d.%m.%Y"),
+            )
         next_line = ""
         if next_cycle_info:
             next_start_fmt = format_uz_date(
@@ -1187,6 +1236,7 @@ async def _trigger_cycle_completion(
             target_lang,
             group=grp_esc,
             cycle_title=cyc_esc,
+            period_line=period_line,
             next_cycle_line=next_line,
             card_number=card_esc,
             card_owner=owner_esc,
@@ -1226,24 +1276,40 @@ async def _trigger_cycle_completion(
     group_key = group_name.strip().lower()
     seen_dm_group: set[tuple[int, str]] = set()
     seen_parent_group: set[tuple[int, str]] = set()
+    bodies = {lg: _build_cycle_end_text(lg) for lg in ("latn", "cyrl")}
 
-    for student in active_students:
-        stu_cid = _parse_int(student.get("Talaba_Chat_ID"))
-        if stu_cid:
-            stu_key = (stu_cid, group_key)
-            if stu_key not in seen_dm_group:
-                seen_dm_group.add(stu_key)
-                s_lang = await get_user_lang(stu_cid)
-                await _safe_send(bot, stu_cid, _build_cycle_end_text(s_lang))
+    # Identical body for every student / parent: individual DMs, but the
+    # Kuzatuvchi gets ONE copy ("… (N ta talabaga yuborildi)").
+    from app.services import observers as _observers
 
-        for par_cid in _collect_parent_chat_ids(student, stu_cid):
-            parent_key = (par_cid, group_key)
-            if parent_key in seen_parent_group or parent_key in seen_dm_group:
-                continue
-            seen_parent_group.add(parent_key)
-            seen_dm_group.add(parent_key)
-            p_lang = await get_user_lang(par_cid)
-            await _safe_send(bot, par_cid, _build_cycle_end_text(p_lang))
+    async with _observers.digest_scope(bot) as digest:
+        for student in active_students:
+            sid = str(student.get("Talaba_ID") or "").strip()
+            reached = False
+            stu_cid = _parse_int(student.get("Talaba_Chat_ID"))
+            if stu_cid:
+                stu_key = (stu_cid, group_key)
+                if stu_key not in seen_dm_group:
+                    seen_dm_group.add(stu_key)
+                    s_lang = await get_user_lang(stu_cid)
+                    reached = bool(await _safe_send(bot, stu_cid, _build_cycle_end_text(s_lang))) or reached
+
+            for par_cid in _collect_parent_chat_ids(student, stu_cid):
+                parent_key = (par_cid, group_key)
+                if parent_key in seen_parent_group or parent_key in seen_dm_group:
+                    continue
+                seen_parent_group.add(parent_key)
+                seen_dm_group.add(parent_key)
+                p_lang = await get_user_lang(par_cid)
+                reached = bool(await _safe_send(bot, par_cid, _build_cycle_end_text(p_lang))) or reached
+            if reached:
+                digest.add(
+                    group=group_name,
+                    kind="cycle_ended",
+                    when=str(cycle_title or ""),
+                    bodies=bodies,
+                    recipient=sid or str(stu_cid),
+                )
 
     ustoz_cid = _parse_int(group.get("Ustoz_Chat_ID")) or initiating_teacher_id
     if ustoz_cid and next_cycle_info:
@@ -1311,6 +1377,8 @@ async def ensure_lesson_date_ready(
         students_by_id = {str(s["Talaba_ID"]).strip(): s for s in all_students}
         # reference = the day before -> the next cycle starts on the first
         # lesson day ON/AFTER lesson_date (lesson_date itself on a lesson day).
+        # A date after the cycle's end = the NEW month's 1st lesson: close the
+        # old cycle silently (its end notice belongs to its last lesson).
         await _trigger_cycle_completion(
             bot,
             sheets,
@@ -1320,6 +1388,7 @@ async def ensure_lesson_date_ready(
             lesson_date - timedelta(days=1),
             students_by_id,
             user_id,
+            notify=False,
         )
         sheets.invalidate_all_caches()
         logger.info(
@@ -2331,7 +2400,11 @@ async def submit_attendance(
             else:
                 absent_items.append(item_payload)
 
-        if (not is_resubmit) and group and new_count >= limit:
+        # The cycle ends on its LAST lesson (8 / 8, 12 / 12): decided by the
+        # lesson's exact ordinal inside its own cycle, never by a running
+        # counter that could still be high when a NEW cycle's 1st lesson is saved.
+        lesson_ordinal = _parse_int(mark_result.get("lesson_number")) or new_count
+        if (not is_resubmit) and group and limit > 0 and lesson_ordinal >= limit:
             await _trigger_cycle_completion(
                 bot=bot,
                 sheets=sheets,

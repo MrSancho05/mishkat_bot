@@ -6080,3 +6080,35 @@ async def list_keyboard_user_ids() -> list[int]:
         ) as cur:
             rows = await cur.fetchall()
     return [int(r[0]) for r in rows]
+
+
+async def claim_cycle_event(group_name: str, cycle_title: str, event: str) -> bool:
+    """
+    True exactly once per (group, cycle, event) — e.g. "cycle_ended": the
+    "🔔 O‘quv oyi yakunlandi!" notice is sent once per finished cycle, whichever
+    path (last-lesson attendance or the scheduler fallback) gets there first.
+    The cycle title carries the month, year and cycle number ("NOYABR 2026 (Sikl #1)").
+    """
+    gkey = " ".join(str(group_name or "").split()).casefold()
+    ckey = " ".join(str(cycle_title or "").split()).casefold()
+    ev = str(event or "").strip()
+    if not gkey or not ckey or not ev:
+        return False
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cycle_events (
+                group_key TEXT NOT NULL,
+                cycle_key TEXT NOT NULL,
+                event TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (group_key, cycle_key, event)
+            );
+            """
+        )
+        cur = await db.execute(
+            "INSERT OR IGNORE INTO cycle_events (group_key, cycle_key, event, created_at) VALUES (?, ?, ?, ?);",
+            (gkey, ckey, ev, now_tashkent().isoformat()),
+        )
+        await db.commit()
+        return (cur.rowcount or 0) > 0
