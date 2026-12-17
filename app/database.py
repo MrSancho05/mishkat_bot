@@ -6024,3 +6024,59 @@ async def list_family_link_candidates() -> list[dict[str, Any]]:
             row["roles"] = sorted(roles)
             result.append(row)
     return result
+
+
+# ----------------------------------------------------------------------
+# Reply keyboard state: last main-menu keyboard signature sent per user
+# ----------------------------------------------------------------------
+
+
+async def _ensure_keyboard_state_table(db: Any) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_keyboard_state (
+            telegram_id INTEGER PRIMARY KEY,
+            last_kb_sig TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+
+
+async def get_keyboard_sig(telegram_id: int) -> str:
+    """Signature of the last main keyboard successfully delivered ('' = none)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_keyboard_state_table(db)
+        async with db.execute(
+            "SELECT last_kb_sig FROM user_keyboard_state WHERE telegram_id = ?;", (int(telegram_id),)
+        ) as cur:
+            row = await cur.fetchone()
+    return str(row[0] or "") if row else ""
+
+
+async def set_keyboard_sig(telegram_id: int, sig: str, role: str = "") -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_keyboard_state_table(db)
+        await db.execute(
+            """
+            INSERT INTO user_keyboard_state (telegram_id, last_kb_sig, role, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                last_kb_sig = excluded.last_kb_sig,
+                role = excluded.role,
+                updated_at = excluded.updated_at;
+            """,
+            (int(telegram_id), str(sig or ""), str(role or ""), now_tashkent().isoformat()),
+        )
+        await db.commit()
+
+
+async def list_keyboard_user_ids() -> list[int]:
+    """Every private bot user (positive telegram_id) known to the users table."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT telegram_id FROM users WHERE telegram_id > 0 ORDER BY telegram_id;"
+        ) as cur:
+            rows = await cur.fetchall()
+    return [int(r[0]) for r in rows]

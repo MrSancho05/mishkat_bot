@@ -41,6 +41,11 @@ from app.middlewares import (
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
 from app.services import group_freeze
+from app.services.keyboard_refresh import (
+    KeyboardRefreshMiddleware,
+    KeyboardRefreshRequestMiddleware,
+    refresh_all_keyboards,
+)
 from app.sheets import get_sheets_manager
 from app.utils import send_annual_archive_document, to_tashkent
 
@@ -117,6 +122,9 @@ async def main() -> None:
     # Outermost: after a message is delivered, private messages of Ustoz /
     # Talaba / Ota-ona are mirrored once to every 👁 Kuzatuvchi (background).
     bot.session.middleware(ObserverMirrorRequestMiddleware())
+    # 🔄 Records every delivered main keyboard (sees it before the main-admin
+    # role-switch row is added) and gives stale users the fresh keyboard.
+    bot.session.middleware(KeyboardRefreshRequestMiddleware())
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
     bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
     bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
@@ -140,6 +148,10 @@ async def main() -> None:
     # first one is still being processed is ignored (all roles).
     dp.message.outer_middleware(in_flight)
     dp.message.outer_middleware(fsm_switch)
+    # 🔄 Stale bottom keyboard (deploy changed the buttons): the next plain
+    # reply carries the current role's keyboard — no /start needed.
+    keyboard_refresh_mw = KeyboardRefreshMiddleware()
+    dp.message.outer_middleware(keyboard_refresh_mw)
     # Token resolver must run BEFORE the flow switch so it sees real payloads.
     # Buttons never spin: answered within 0.3 s even while Sheets is busy.
     dp.callback_query.outer_middleware(CallbackAutoAnswerMiddleware())
@@ -149,6 +161,7 @@ async def main() -> None:
     # Layer 1: one running button action per user, extra taps -> "⏳".
     dp.callback_query.outer_middleware(in_flight)
     dp.callback_query.outer_middleware(fsm_switch)
+    dp.callback_query.outer_middleware(keyboard_refresh_mw)
     # Layer 2: slow buttons answer "⏳ Ma'lumotlar yuklanmoqda..." at once and
     # swap their keyboard for "⏳ Yuklanmoqda..." (restored if left untouched).
     dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
@@ -197,6 +210,9 @@ async def main() -> None:
     rollover_check = asyncio.create_task(startup_year_rollover_check(bot))
     # ❄️ Guruhlar.Holat <-> SQLite group_status (frozen groups survive restarts).
     freeze_sync = asyncio.create_task(group_freeze.sync_group_status_from_sheets())
+    # 🔄 One silent message with the new bottom keyboard, only to users whose
+    # stored keyboard signature differs (unchanged restarts send nothing).
+    keyboard_sync = asyncio.create_task(refresh_all_keyboards(bot))
 
     try:
         await dp.start_polling(
@@ -207,7 +223,7 @@ async def main() -> None:
         logger.info("Shutting down scheduler and bot session...")
         watchdog.cancel()
         scheduler.shutdown(wait=False)
-        for task in (rollover_check, freeze_sync):
+        for task in (rollover_check, freeze_sync, keyboard_sync):
             if not task.done():
                 task.cancel()
         await bot.session.close()

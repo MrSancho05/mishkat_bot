@@ -320,7 +320,14 @@ async def cmd_home_menu(message: Message, state: FSMContext) -> None:
     role = await _active_role(user_id)
     if role not in {"admin", "teacher", "student", "parent"}:
         role = "admin" if await _is_admin(user_id) else "guest"
-    await message.answer(t("home_menu_title", lang), reply_markup=get_main_menu_kb(role, lang))
+    dual = False
+    if role in {"student", "parent"}:
+        from app.database import has_dual_student_parent_role
+
+        dual = await has_dual_student_parent_role(user_id)
+    await message.answer(
+        t("home_menu_title", lang), reply_markup=get_main_menu_kb(role, lang, has_dual_role=dual)
+    )
 
 
 @router.message(F.text.in_(MONEY_TEXTS))

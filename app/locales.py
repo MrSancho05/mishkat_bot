@@ -221,6 +221,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_admin_observers": "👁 Kuzatuvchilar",
         "observer_mirror_header": "👁 Kuzatuvchi nusxasi | {role}: {name} ({chat_id})",
         "observer_digest_header": "👁 Kuzatuvchi nusxasi | Guruh: {group} ({count} ta talabaga yuborildi)",
+        "kb_refreshed_notice": "🔄 Bot yangilandi — pastki tugmalar yangi holatga moslashtirildi.",
         "observer_mirror_edited": "✏️ Tahrirlangan xabar",
         "observer_mirror_media": "📎 Media xabar",
         "observer_readonly": (
@@ -1933,6 +1934,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_admin_observers": "👁 Кузатувчилар",
         "observer_mirror_header": "👁 Кузатувчи нусхаси | {role}: {name} ({chat_id})",
         "observer_digest_header": "👁 Кузатувчи нусхаси | Гуруҳ: {group} ({count} та талабага юборилди)",
+        "kb_refreshed_notice": "🔄 Бот янгиланди — пастки тугмалар янги ҳолатга мослаштирилди.",
         "observer_mirror_edited": "✏️ Таҳрирланган хабар",
         "observer_mirror_media": "📎 Медиа хабар",
         "observer_readonly": (
