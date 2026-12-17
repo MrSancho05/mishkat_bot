@@ -23,9 +23,11 @@ swallowed and logged.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import html
 import logging
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -43,6 +45,12 @@ OFFICIAL_SIGNATURE = {"latn": "Mishkat NTM Ma'muriyati", "cyrl": "Мишкат �
 
 # True inside an observer delivery task: those requests are never mirrored again.
 _IN_MIRROR: contextvars.ContextVar[bool] = contextvars.ContextVar("observer_mirror_active", default=False)
+# Active ObserverDigest while an identical broadcast (lesson reminders, new
+# cycle announcement) is being fanned out: individual private-chat mirrors are
+# suppressed and ONE copy per unique payload is sent when the scope closes.
+_DIGEST: "contextvars.ContextVar[Optional[ObserverDigest]]" = contextvars.ContextVar(
+    "observer_digest_active", default=None
+)
 _PENDING_TASKS: set[asyncio.Task] = set()
 _OBSERVER_LOCKS: dict[int, asyncio.Lock] = {}
 # (chat_id, message_id) of transient bubbles ("🧠 Tahlil qilyapman...") whose
@@ -377,6 +385,8 @@ def schedule_mirror(bot: Any, method: Any, result: Any) -> None:
     try:
         if _IN_MIRROR.get():
             return
+        if _DIGEST.get() is not None:
+            return  # identical broadcast: one digest copy is sent on scope exit
         kind = type(method).__name__
         if kind not in {"SendMessage", "EditMessageText", "DeleteMessage", "SendMediaGroup"} | _CAPTION_MEDIA | _PLAIN_MEDIA:
             return
@@ -491,8 +501,129 @@ async def _deliver_media(
         await bot.copy_message(chat_id=obs_id, from_chat_id=chat_id, message_id=msg_ids[0])
 
 
+# ----------------------------------------------------------------------
+# Digest: one observer copy per identical broadcast payload
+# ----------------------------------------------------------------------
+
+_WS_RE = re.compile(r"\s+")
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def normalize_body(body: str) -> str:
+    """Dedup key of a message body: tags stripped, whitespace collapsed, lower-cased."""
+    return _WS_RE.sub(" ", _TAG_RE.sub("", str(body or ""))).strip().lower()
+
+
+class ObserverDigest:
+    """
+    Collects identical per-recipient messages so observers get ONE copy per
+    unique (group, kind, date/time, normalized body) payload with the number of
+    students it reached, instead of one copy per student.
+    """
+
+    def __init__(self) -> None:
+        self.payloads: "OrderedDict[tuple[str, str, str, str], dict[str, Any]]" = OrderedDict()
+
+    def add(
+        self,
+        *,
+        group: str,
+        kind: str,
+        when: str,
+        bodies: dict[str, str],
+        recipient: Any,
+    ) -> None:
+        latn = str(bodies.get("latn") or next(iter(bodies.values()), "") or "")
+        key = (str(group or "").strip().lower(), str(kind or ""), str(when or ""), normalize_body(latn))
+        entry = self.payloads.get(key)
+        if entry is None:
+            entry = {"group": str(group or "").strip(), "bodies": dict(bodies), "recipients": set()}
+            self.payloads[key] = entry
+        entry["recipients"].add(str(recipient))
+
+    def entries(self) -> list[dict[str, Any]]:
+        return [e for e in self.payloads.values() if e["recipients"]]
+
+
+def current_digest() -> Optional[ObserverDigest]:
+    return _DIGEST.get()
+
+
+def compose_digest_copy(group: str, count: int, body: str, lang: str) -> str:
+    safe_group = html.escape(enforce_script(group, lang), quote=False)
+    header = t("observer_digest_header", lang, group=safe_group, count=count)
+    localized = enforce_script(body, lang) if body else ""
+    return f"<b>{header}</b>\n\n{localized}" if localized else f"<b>{header}</b>"
+
+
+async def flush_digest(bot: Any, digest: ObserverDigest) -> int:
+    """Sends every collected payload ONCE to every active observer; returns copies sent."""
+    entries = digest.entries()
+    if not entries:
+        return 0
+    try:
+        observers = list(await database.get_active_observer_ids())
+    except Exception:
+        logger.exception("[OBSERVER] digest: observer listing failed")
+        return 0
+    sent = 0
+    token = _IN_MIRROR.set(True)
+    try:
+        for obs_id in observers:
+            lock = _OBSERVER_LOCKS.setdefault(obs_id, asyncio.Lock())
+            async with lock:
+                try:
+                    lang = await database.get_user_lang(obs_id)
+                except Exception:
+                    lang = "latn"
+                for entry in entries:
+                    bodies = entry["bodies"]
+                    body = str(bodies.get(lang) or bodies.get("latn") or next(iter(bodies.values()), ""))
+                    text = compose_digest_copy(entry["group"], len(entry["recipients"]), body, lang)
+                    try:
+                        await bot.send_message(
+                            chat_id=obs_id, text=text, parse_mode="HTML", disable_web_page_preview=True
+                        )
+                        await database.bump_observer_stats(obs_id)
+                        sent += 1
+                    except Exception:
+                        logger.warning("[OBSERVER] digest copy to %s failed", obs_id, exc_info=True)
+    finally:
+        _IN_MIRROR.reset(token)
+    return sent
+
+
+@contextlib.asynccontextmanager
+async def digest_scope(bot: Any):
+    """
+    ``async with digest_scope(bot) as digest:`` — private-chat mirrors inside the
+    block are suppressed; register each delivered payload with ``digest.add``.
+    Nested scopes reuse the outer collector (flushed once, by the outer scope).
+    """
+    outer = _DIGEST.get()
+    if outer is not None:
+        yield outer
+        return
+    digest = ObserverDigest()
+    token = _DIGEST.set(digest)
+    try:
+        yield digest
+    finally:
+        _DIGEST.reset(token)
+        try:
+            await flush_digest(bot, digest)
+        except Exception:
+            logger.exception("[OBSERVER] digest flush failed")
+
+
 __all__ = [
     "OBSERVER_ROLE",
+    "ObserverDigest",
+    "compose_digest_copy",
+    "current_digest",
+    "digest_scope",
+    "flush_digest",
+    "normalize_body",
     "OBSERVER_LINK_PREFIX",
     "assign_observer",
     "build_header",

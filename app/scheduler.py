@@ -19,7 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.services import group_freeze
+from app.services import group_freeze, observers, remaining_payments
 from app.services.money_input import format_amount as _money_format_amount
 from app import config
 from app.utils import (
@@ -1139,9 +1139,11 @@ async def process_lesson_reminders(bot: Bot) -> None:
                     ):
                         s_bucket.append(
                             {
+                                "student_id": stu_id,
                                 "group_name": group_name,
                                 "reminder_key": reminder_key,
                                 "time_str": time_str,
+                                "lesson_date": target_advance_date.isoformat(),
                             }
                         )
 
@@ -1160,6 +1162,7 @@ async def process_lesson_reminders(bot: Bot) -> None:
                                 "group_name": group_name,
                                 "reminder_key": reminder_key,
                                 "time_str": time_str,
+                                "lesson_date": target_advance_date.isoformat(),
                             }
                         )
 
@@ -1192,9 +1195,11 @@ async def process_lesson_reminders(bot: Bot) -> None:
                         ):
                             s_bucket.append(
                                 {
+                                    "student_id": stu_id,
                                     "group_name": group_name,
                                     "reminder_key": "reminder_1h_before",
                                     "time_str": time_str,
+                                    "lesson_date": today.isoformat(),
                                 }
                             )
 
@@ -1213,6 +1218,7 @@ async def process_lesson_reminders(bot: Bot) -> None:
                                     "group_name": group_name,
                                     "reminder_key": "reminder_1h_before",
                                     "time_str": time_str,
+                                    "lesson_date": today.isoformat(),
                                 }
                             )
 
@@ -1220,6 +1226,33 @@ async def process_lesson_reminders(bot: Bot) -> None:
                     group_name, last_1h_reminded_date=today.isoformat()
                 )
 
+    # Flush: every student / parent still gets an individual DM, but observers
+    # receive ONE copy per unique group reminder (digest) instead of one per DM.
+    async with observers.digest_scope(bot) as digest:
+        await _flush_lesson_reminder_dms(bot, student_payloads, parent_payloads, digest)
+
+
+def _register_reminder_digest(digest: Any, item: dict[str, Any], recipient: str) -> None:
+    group_name = str(item.get("group_name") or "")
+    bodies = {
+        lang: t(item["reminder_key"], lang, group=html.escape(group_name), time=item["time_str"])
+        for lang in ("latn", "cyrl")
+    }
+    digest.add(
+        group=group_name,
+        kind=str(item["reminder_key"]),
+        when=f"{item.get('lesson_date') or ''} {item.get('time_str') or ''}".strip(),
+        bodies=bodies,
+        recipient=recipient,
+    )
+
+
+async def _flush_lesson_reminder_dms(
+    bot: Bot,
+    student_payloads: dict[int, list[dict[str, Any]]],
+    parent_payloads: dict[int, list[dict[str, Any]]],
+    digest: Any,
+) -> None:
     # Flush student DMs (1 message per student)
     for stu_cid, s_items in student_payloads.items():
         s_lang = await get_user_lang(stu_cid)
@@ -1238,7 +1271,9 @@ async def process_lesson_reminders(bot: Bot) -> None:
             for it in s_items
         ]
         combined_stu = f"{s_prefix}" + "\n\n━━━━━━━━━━━━━━\n\n".join(blocks)
-        await _safe_send_message(bot, stu_cid, combined_stu)
+        if await _safe_send_message(bot, stu_cid, combined_stu):
+            for it in s_items:
+                _register_reminder_digest(digest, it, str(it.get("student_id") or f"chat:{stu_cid}"))
 
     # Flush parent DMs (Strictly 1 message per parent)
     for p_cid, p_items in parent_payloads.items():
@@ -1247,7 +1282,9 @@ async def process_lesson_reminders(bot: Bot) -> None:
         combined_par = _format_lesson_parent_combined_message(
             items=p_items, lang=p_lang, has_dual_role=is_dual
         )
-        await _safe_send_message(bot, p_cid, combined_par)
+        if await _safe_send_message(bot, p_cid, combined_par):
+            for it in p_items:
+                _register_reminder_digest(digest, it, str(it.get("student_id") or f"chat:{p_cid}"))
 
 
 # ----------------------------------------------------------------------
@@ -1850,6 +1887,21 @@ async def _resolve_weekly_parent_name(
     return "ota-ona" if lang != "cyrl" else "ота-она"
 
 
+_SIGNATURE_LINES = ("Mishkat NTM Ma'muriyati", "Мишкат НТМ Маъмурияти")
+
+
+def insert_before_signature(text: str, block: str) -> str:
+    """Puts ``block`` above the official signature line (or at the end)."""
+    if not block:
+        return text
+    lines = text.rstrip().split("\n")
+    for idx in range(len(lines) - 1, -1, -1):
+        if any(sig in lines[idx] for sig in _SIGNATURE_LINES):
+            head = "\n".join(lines[:idx]).rstrip()
+            return f"{head}\n\n{block}\n\n" + "\n".join(lines[idx:])
+    return f"{text.rstrip()}\n\n{block}"
+
+
 async def weekly_debt_reminder(bot: Bot) -> None:
     sheets = get_sheets_manager()
     try:
@@ -1978,6 +2030,18 @@ async def weekly_debt_reminder(bot: Bot) -> None:
         except Exception:
             logger.exception("Family weekly reminder failed for %s", stu_id)
 
+    # ⚠️ "Qolgan to'lovlar" (exact DD.MM.YYYY – DD.MM.YYYY ranges) per child.
+    remaining_cache: dict[str, list[dict[str, Any]]] = {}
+
+    async def _remaining_entries(it: dict[str, Any]) -> list[dict[str, Any]]:
+        sid = str(it.get("student_id") or "")
+        if sid not in remaining_cache:
+            stu_row = dict(students_by_id.get(sid) or {"Talaba_ID": sid, "F.I.O.": it.get("student_name")})
+            remaining_cache[sid] = await remaining_payments.student_entries(
+                stu_row, str(it.get("group_name") or ""), sheets
+            )
+        return remaining_cache[sid]
+
     # 1) Student DMs (one reminder per unpaid group, upfront Lesson-1 wording)
     for stu_cid, s_items in student_payloads.items():
         s_lang = await get_user_lang(stu_cid)
@@ -2001,6 +2065,10 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                 card_number=card_esc,
                 card_owner=owner_esc,
             )
+            s_block = remaining_payments.render_block(
+                [(it["student_name"], await _remaining_entries(it))], s_lang
+            )
+            s_msg = insert_before_signature(s_msg, s_block)
             await _safe_send_message(bot, stu_cid, f"{s_prefix}{s_msg}")
             await asyncio.sleep(0.05)
 
@@ -2062,6 +2130,10 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                 card_number=card_esc,
                 card_owner=owner_esc,
             )
+        p_block = remaining_payments.render_block(
+            [(it["student_name"], await _remaining_entries(it)) for it in p_items], p_lang
+        )
+        p_msg = insert_before_signature(p_msg, p_block)
         await _safe_send_message(bot, par_chat_id, f"{p_prefix}{p_msg}")
         await asyncio.sleep(0.05)
 

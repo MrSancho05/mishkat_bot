@@ -19,7 +19,7 @@ from aiogram.types import (
 )
 
 from app.services import money_input
-from app.services import debt_queue, family_links, payment_history
+from app.services import debt_queue, family_links, payment_history, payment_notice, remaining_payments
 from app.services.fin_texts import ft as fin_ft
 from app.services.period_span import period_full, span_from_cycle, span_from_row
 from app.services.fin_texts import money as fin_money
@@ -1003,6 +1003,27 @@ def _build_parent_payment_context_lines(
     return "\n".join(lines)
 
 
+def _family_students_of_parent(
+    parent_cid: int, target_student: dict[str, Any], all_students: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Every active child whose parent chat is ``parent_cid`` (target first)."""
+    out: list[dict[str, Any]] = [target_student]
+    seen = {str(target_student.get("Talaba_ID") or "").strip()}
+    for row in all_students or []:
+        sid = str(row.get("Talaba_ID") or "").strip()
+        if not sid or sid in seen:
+            continue
+        if str(row.get("Status") or "O'qiyapti").strip() != "O'qiyapti":
+            continue
+        if any(
+            _parse_chat_id(row.get(col)) == parent_cid
+            for col in ("Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID")
+        ):
+            seen.add(sid)
+            out.append(row)
+    return out
+
+
 def _humanize_delivery_error(exc: BaseException) -> str:
     """Telegram delivery errors in plain Uzbek for the admin alert."""
     raw = str(exc).lower()
@@ -1115,24 +1136,39 @@ async def _broadcast_payment_event(
                 if s_lang == "cyrl"
                 else f"👤 Talaba: <b>{html.escape(stu_name)}</b>\n"
             )
-            stu_body = t(
-                stu_key,
-                s_lang,
-                group=html.escape(group_name),
-                cycle_title=html.escape(cycle_title),
-                student_name=html.escape(stu_name),
-            )
-            first_break = stu_body.find("\n\n")
-            if first_break != -1 and html.escape(stu_name) not in stu_body:
-                stu_body = (
-                    stu_body[: first_break + 2] + stu_name_line + stu_body[first_break + 2 :]
+            if is_confirm:
+                # ONE clean confirmation (+ "⚠️ Qolgan to'lovlar" when anything
+                # is still owed) — no separate old-debt follow-up.
+                stu_text = payment_notice.confirmation_text(
+                    s_lang,
+                    stu_name,
+                    group_name,
+                    cycle_title,
+                    span=period_span,
+                    remaining_block=await remaining_payments.block_for_student(
+                        student, s_lang, group_name=group_name, sheets=sheets
+                    ),
                 )
-            s_span = _span_line(period_span, s_lang)
-            if s_span:
-                stu_body = f"{stu_body.rstrip()}\n{s_span}"
+            else:
+                stu_body = t(
+                    stu_key,
+                    s_lang,
+                    group=html.escape(group_name),
+                    cycle_title=html.escape(cycle_title),
+                    student_name=html.escape(stu_name),
+                )
+                first_break = stu_body.find("\n\n")
+                if first_break != -1 and html.escape(stu_name) not in stu_body:
+                    stu_body = (
+                        stu_body[: first_break + 2] + stu_name_line + stu_body[first_break + 2 :]
+                    )
+                s_span = _span_line(period_span, s_lang)
+                if s_span:
+                    stu_body = f"{stu_body.rstrip()}\n{s_span}"
+                stu_text = stu_body + _signature(s_lang)
             await bot.send_message(
                 chat_id=stu_cid,
-                text=s_prefix + stu_body + _signature(s_lang),
+                text=s_prefix + stu_text,
                 parse_mode="HTML",
             )
         except Exception as exc:
@@ -1212,6 +1248,12 @@ async def _broadcast_payment_event(
             p_span = _span_line(period_span, p_lang)
             if p_span:
                 base_par_text = f"{base_par_text.rstrip()}\n{p_span}"
+            if is_confirm:
+                family_block = await remaining_payments.block_for_family(
+                    _family_students_of_parent(p_cid, student, all_students), p_lang, sheets=sheets
+                )
+                if family_block:
+                    context_block = f"{context_block}\n\n{family_block}"
             await bot.send_message(
                 chat_id=p_cid,
                 text=f"{p_prefix}{base_par_text}\n\n{context_block}{_signature(p_lang)}",

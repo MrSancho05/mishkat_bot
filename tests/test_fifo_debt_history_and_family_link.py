@@ -332,13 +332,14 @@ def test_settle_fifo_pays_oldest_first_spills_and_sends_receipts(env, monkeypatc
     assert [c[0] for c in calls] == ["C3 2026 (Sikl #3)"] and calls[0][2] is False
     assert res["old_after_count"] == 1 and res["old_after_sum"] == 200_000
     assert run(database.get_legacy_debts(sid)) == []
-    # Receipts (student + father) for every old-month settlement.
+    # Receipts (student + father) for every old-DEBT-row settlement; the old
+    # cycle month is confirmed by its own payment flow (no second receipt).
     receipts = bot.to(9103001)
-    assert len(receipts) == 3 and all("Eski qarz bo‘yicha to‘lov qabul qilindi" in r for r in receipts)
+    assert len(receipts) == 2 and all("Eski qarz bo‘yicha to‘lov qabul qilindi" in r for r in receipts)
     assert "1-eski oy qarzi" in receipts[0] and "400,000 so'm" in receipts[0]
     assert re.search(r"Sana va vaqt: <b>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}</b>", receipts[0])
     assert "Qolgan eski qarz: <b>2 oy</b>" in receipts[0]
-    assert len(bot.to(9103002)) == 3
+    assert len(bot.to(9103002)) == 2
     text = debt_queue.render_settlement(res, "latn")
     assert "Qolgan eski qarz: <b>1 oy</b>, <b>200,000 so'm</b>" in text
     # History rows for the two legacy months (cycle rows are written by the cycle flow).

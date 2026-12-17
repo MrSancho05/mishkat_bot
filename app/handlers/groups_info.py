@@ -4388,8 +4388,11 @@ async def create_group_from_data(
         except Exception:
             pass
 
-    await _notify_upfront_cycle_payment(
-        bot, sheets, group_name, cycle_info
+    # The new month is announced ONLY after its 1st lesson attendance is saved
+    # (app/services/cycle_start_notice.py) — never pre-announced at creation.
+    logging.getLogger(__name__).info(
+        "[CYCLE_START] %s created (%s): announcement waits for the 1st lesson attendance",
+        group_name, str(cycle_info.get("cycle_title") or "").strip() or "—",
     )
 
     bot_me = await bot.get_me()

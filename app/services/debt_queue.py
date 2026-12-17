@@ -280,6 +280,8 @@ async def send_old_debt_receipt(
             recipients.append(cid)
     span = settlement.get("span") or {}
     closed = bool(settlement.get("closed"))
+    if closed and int(remaining_count or 0) <= 0 and int(remaining_sum or 0) <= 0:
+        return await _send_clean_closure(bot, student, group_name, settlement, recipients, actor_id)
     sent = 0
     for cid in recipients:
         try:
@@ -327,6 +329,59 @@ async def send_old_debt_receipt(
         span=span or None,
         details_by_lang=rest if closed else None,
         details=rest["latn"] if closed else "",
+    )
+    return sent
+
+
+async def _send_clean_closure(
+    bot: Any,
+    student: dict[str, Any],
+    group_name: str,
+    settlement: dict[str, Any],
+    recipients: list[int],
+    actor_id: Optional[int] = None,
+) -> int:
+    """
+    The last old month is paid (0 old months left): ONE clean
+    "✅ To'lovingiz tasdiqlandi!" per chat (+ "⚠️ Qolgan to'lovlar" when the
+    current months still owe), never "Qolgan eski qarz: 0 oy, 0 so'm".
+    """
+    from app.database import get_user_lang
+    from app.services import family_links, payment_notice, remaining_payments
+
+    name = str(student.get("F.I.O.") or student.get("Talaba_ID") or "").strip()
+    sid = str(student.get("Talaba_ID") or "").strip()
+    span = settlement.get("span") or {}
+    cycle_label = str(settlement.get("source") or "").strip()
+    if cycle_label.startswith("#"):
+        cycle_label = ""
+    blocks: dict[str, str] = {}
+    sent = 0
+    for cid in recipients:
+        try:
+            lang = "cyrl" if await get_user_lang(cid) == "cyrl" else "latn"
+            if lang not in blocks:
+                blocks[lang] = await remaining_payments.block_for_student(student, lang, group_name=group_name)
+            await bot.send_message(
+                chat_id=cid,
+                text=payment_notice.confirmation_text(
+                    lang, name, group_name, cycle_label, span=span or None, remaining_block=blocks[lang]
+                ),
+                parse_mode="HTML",
+            )
+            sent += 1
+        except Exception:
+            logger.exception("Old-debt closure confirmation failed for chat_id=%s", cid)
+    sent += await family_links.notify_family_links(
+        bot,
+        sid,
+        "payment",
+        student_name=name,
+        group=group_name,
+        period=cycle_label or str(settlement.get("label") or ""),
+        amount=int(settlement.get("applied") or 0),
+        exclude=recipients + ([actor_id] if actor_id else []),
+        span=span or None,
     )
     return sent
 
@@ -396,7 +451,7 @@ def old_debt_period_lines(span: Optional[dict[str, Any]], lang: str) -> str:
     12.11.2026 sanagacha bo'lib o'tgan darslar uchun</b>\n' (or 'Sana
     kiritilmagan')."""
     if not span or not span.get("start"):
-        return ft("fifo_period_none", lang) + "\n"
+        return ""  # unknown dates: the line is omitted (no "Sana kiritilmagan")
     return ft(
         "fifo_period_lines",
         lang,
@@ -518,9 +573,12 @@ async def settle_fifo(
             remaining_old[item["key"]] = remaining
             after_count = sum(1 for v in remaining_old.values() if v > 0)
             after_sum = sum(remaining_old.values())
-            await send_old_debt_receipt(
-                bot, student, group_name, settlement, after_count, after_sum, actor_id
-            )
+            # Old cycle months are confirmed by the normal payment flow above
+            # (one clean "✅ To'lovingiz tasdiqlandi!"): no second receipt.
+            if item["kind"] == "legacy":
+                await send_old_debt_receipt(
+                    bot, student, group_name, settlement, after_count, after_sum, actor_id
+                )
         if not closed:
             break
 

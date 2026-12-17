@@ -362,7 +362,8 @@ def test_admin_and_teacher_button_confirmation_receipts_and_history(penv):
     run(P.cb_payment_confirm(cb, FakeState(base, "PaymentStates:confirming")))
     phrase = "16.10.2026 sanadan 11.11.2026 sanagacha bo'lib o'tgan darslar uchun"
     student_msg = bot.to(9_204_001)[-1]
-    assert f"📅 Davr: <b>Oktabr – Noyabr 2026 ({phrase})</b>" in student_msg
+    assert f"🗓 Davr: <b>Oktabr – Noyabr 2026</b> ({phrase})" in student_msg
+    assert student_msg.startswith("✅ <b>To'lovingiz tasdiqlandi!</b>\n\n👤 Talaba: <b>Lola 9204</b>")
     assert "📅 Давр: <b>Октябр – Ноябр 2026 (16.10.2026 санадан 11.11.2026 санагача" in bot.to(9_204_002)[-1]
     assert phrase in bot.to(TEACHER)[-1]
     fam = bot.to(uncle)[-1]
@@ -398,8 +399,8 @@ def test_ai_confirmation_uses_stored_cycle_period_and_returns_span(penv):
     bot = FakeBot()
     res = run(P.execute_payment_confirmation(bot, ADMIN, "Admin", GROUP, sid, "DEKABR 2026 (Sikl #5)"))
     assert res["ok"] and res["span"] == {"start": "14.12.2026", "end": "08.01.2027"}
-    assert ("Dekabr 2026 – Yanvar 2027 (14.12.2026 sanadan 08.01.2027 sanagacha bo'lib o'tgan "
-            "darslar uchun)") in bot.to(9_206_001)[-1]
+    assert ("🗓 Davr: <b>Dekabr 2026 – Yanvar 2027</b> (14.12.2026 sanadan 08.01.2027 sanagacha "
+            "bo'lib o'tgan darslar uchun)") in bot.to(9_206_001)[-1]
     hist = run(database.list_payment_history(sid))
     assert hist[-1]["spanned_months_label"] == "Dekabr 2026 – Yanvar 2027"
 
@@ -414,9 +415,8 @@ def test_partial_and_fifo_receipts_carry_the_span(penv):
     assert "16.10.2026 sanadan 11.11.2026 sanagacha" in bot.to(9_207_001)[-1]
     hist = run(database.list_payment_history(sid))
     assert hist[-1]["period_start_date"] == "16.10.2026"
-    # FIFO old-month receipt: months + range (or "Sana kiritilmagan").
-    text_none = debt_queue.old_debt_period_lines({}, "latn")
-    assert text_none.strip() == "📅 Sana kiritilmagan"
+    # FIFO old-month receipt: months + range; unknown dates -> no line at all.
+    assert debt_queue.old_debt_period_lines({}, "latn") == ""
     lines = debt_queue.old_debt_period_lines({"start": date(2026, 10, 15), "end": date(2026, 11, 11)}, "cyrl")
     assert "Октябр – Ноябр 2026" in lines and "санадан" in lines
     assert period_full("15.10.2026", "11.11.2026") == f"Oktabr – Noyabr 2026 ({PHRASE_OCT})"
@@ -449,24 +449,26 @@ def test_new_cycle_announcement_to_roles_and_group_chat_once(penv):
     post = bot.to(GROUP_CHAT)
     assert len(post) == 1
     assert post[0] == (
-        "📢 <b>Янги ўқув ойи бошланди!</b> | <b>Span Kids</b>\n"
-        "🗓 Давр: <b>Декабр 2026 – Январ 2027 (Сикл #7)</b>\n"
-        "📅 Дарслар оралиғи: <b>14.12.2026 санадан 08.01.2027 санагача (12 та дарс)</b>\n"
-        "⏰ Дарс кунлари ва вақти: <b>Душанба, Чоршанба, Жума · 14:00</b>\n"
-        "👨‍🏫 Гуруҳ устози: <b>Aziza Rahimova</b>\n"
-        "— Мишкат НТМ Маъмурияти"
+        "📅 <b>Янги ўқув ойи бошланди!</b>\n"
+        "📚 Гуруҳ: <b>Span Kids</b>\n"
+        "🗓 Давр: <b>14.12.2026 – 08.01.2027</b> (12 та дарс)\n"
+        "💵 Ойлик тўлов: <b>425,000 сўм</b>\n\n"
+        "Мишкат НТМ Маъмурияти"
     )
     for cid in (9_208_001, 9_208_002, 9_208_101):
         msgs = bot.to(cid)
         assert len(msgs) == 1, cid
-        assert "📢 <b>Yangi o'quv oyi boshlandi!</b>" in msgs[0]
-        assert "14.12.2026 sanadan 08.01.2027 sanagacha (12 ta dars)" in msgs[0]
-        assert "Dekabr 2026 – Yanvar 2027 (Sikl #7)" in msgs[0]
-        assert msgs[0].endswith("Mishkat NTM Ma'muriyati")
-    assert "14.12.2026 санадан 08.01.2027 санагача" in bot.to(9_208_102)[0]
+        assert msgs[0] == (
+            "📅 <b>Yangi o'quv oyi boshlandi!</b>\n"
+            "📚 Guruh: <b>Span Kids</b>\n"
+            "🗓 Davr: <b>14.12.2026 – 08.01.2027</b> (12 ta dars)\n"
+            "💵 Oylik to'lov: <b>425,000 so'm</b>\n\n"
+            "Mishkat NTM Ma'muriyati"
+        )
+    assert "🗓 Давр: <b>14.12.2026 – 08.01.2027</b> (12 та дарс)" in bot.to(9_208_102)[0]
     assert bot.to(9_208_201) == [] and bot.to(9_208_202) == []
     fam = bot.to(aunt)
-    assert len(fam) == 1 and "yangi o‘quv oyi boshlandi" in fam[0] and "14.12.2026 sanadan" in fam[0]
+    assert len(fam) == 1 and "yangi o‘quv oyi boshlandi" in fam[0] and "14.12.2026 – 08.01.2027" in fam[0]
     # Stored as the active cycle record.
     rec = run(database.get_cycle_period(GROUP, title))
     assert (rec["period_start_date"], rec["period_end_date"]) == ("14.12.2026", "08.01.2027")
@@ -475,7 +477,7 @@ def test_new_cycle_announcement_to_roles_and_group_chat_once(penv):
         bot, group, GROUP, title, students, teacher_name="Aziza Rahimova",
         first_lesson_date=date(2026, 12, 14), lesson_count=12))
     assert not again["announced"] and len(bot.sent) == 6
-    assert again["period_lines"]["latn"].startswith("📅 Darslar oralig'i:")
+    assert again["period_lines"]["latn"] == "🗓 Davr: <b>14.12.2026 – 08.01.2027</b> (12 ta dars)"
 
 
 def test_new_cycle_latin_group_post_and_charged_students_get_one_message(penv):
@@ -489,10 +491,13 @@ def test_new_cycle_latin_group_post_and_charged_students_get_one_message(penv):
         first_lesson_date=date(2027, 1, 11), lesson_count=12, skip_student_ids={sid1}))
     assert out["announced"]
     post = bot.to(GROUP_CHAT)[0]
-    assert post.startswith("📢 <b>Yangi o'quv oyi boshlandi!</b> | <b>Span Kids</b>\n🗓 Davr: <b>Yanvar – Fevral 2027 (Sikl #1)</b>")
-    assert "📅 Darslar oralig'i: <b>11.01.2027 sanadan 05.02.2027 sanagacha (12 ta dars)</b>" in post
-    assert "⏰ Dars kunlari va vaqti: <b>Dushanba, Chorshanba, Juma · 14:00</b>" in post
-    assert post.endswith("👨‍🏫 Guruh ustozi: <b>Aziza</b>\n— Mishkat NTM Ma'muriyati")
+    assert post == (
+        "📅 <b>Yangi o'quv oyi boshlandi!</b>\n"
+        "📚 Guruh: <b>Span Kids</b>\n"
+        "🗓 Davr: <b>11.01.2027 – 05.02.2027</b> (12 ta dars)\n"
+        "💵 Oylik to'lov: <b>425,000 so'm</b>\n\n"
+        "Mishkat NTM Ma'muriyati"
+    )
     # sid1 is charged now: its fee notice carries the lines, no 2nd DM here.
     assert bot.to(9_209_001) == [] and len(bot.to(9_209_101)) == 1
     # Same cycle number next year is a NEW announcement.
