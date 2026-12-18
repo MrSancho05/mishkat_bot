@@ -1707,7 +1707,7 @@ _SPAN_LINE = {
 
 def _span_line(span: Optional[dict[str, Any]], lang: str) -> str:
     """'📅 Davr: Oktabr – Noyabr 2026 (15.10.2026 sanadan 12.11.2026 sanagacha
-    bo'lib o'tgan darslar uchun)' or '' when the dates are unknown."""
+    bo'lib o'tgan/o'tadigan darslar uchun)' or '' when the dates are unknown."""
     if not span or not span.get("start"):
         return ""
     text = period_full(span["start"], span.get("end"), lang)

@@ -448,7 +448,7 @@ async def send_old_debt_revert_notice(
 
 def old_debt_period_lines(span: Optional[dict[str, Any]], lang: str) -> str:
     """'🗓 Oy(lar): <b>Oktabr – Noyabr 2026</b>\n📅 <b>15.10.2026 sanadan
-    12.11.2026 sanagacha bo'lib o'tgan darslar uchun</b>\n' (or 'Sana
+    12.11.2026 sanagacha bo'lib o'tgan/o'tadigan darslar uchun</b>\n' (or 'Sana
     kiritilmagan')."""
     if not span or not span.get("start"):
         return ""  # unknown dates: the line is omitted (no "Sana kiritilmagan")

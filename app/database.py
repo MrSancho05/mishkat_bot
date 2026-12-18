@@ -6112,3 +6112,44 @@ async def claim_cycle_event(group_name: str, cycle_title: str, event: str) -> bo
         )
         await db.commit()
         return (cur.rowcount or 0) > 0
+
+
+# ----------------------------------------------------------------------
+# Bot-wide key/value state (e.g. last_notified_commit for deploy notices)
+# ----------------------------------------------------------------------
+
+
+async def _ensure_bot_state_table(db: Any) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bot_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+
+
+async def get_bot_state(key: str) -> str:
+    """Stored value for ``key`` ('' when never set)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_bot_state_table(db)
+        async with db.execute("SELECT value FROM bot_state WHERE key = ?;", (str(key),)) as cur:
+            row = await cur.fetchone()
+    return str(row[0] or "") if row else ""
+
+
+async def set_bot_state(key: str, value: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_bot_state_table(db)
+        await db.execute(
+            """
+            INSERT INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at;
+            """,
+            (str(key), str(value or ""), now_tashkent().isoformat()),
+        )
+        await db.commit()

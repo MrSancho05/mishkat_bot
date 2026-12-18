@@ -124,7 +124,7 @@ async def render_history(
         span = span_from_row(row)
         if span:
             # "✅ 425,000 so'm | Oktabr – Noyabr 2026 (15.10.2026 sanadan
-            #  12.11.2026 sanagacha bo'lib o'tgan darslar uchun) | Tasdiqlandi: ..."
+            #  12.11.2026 sanagacha bo'lib o'tgan/o'tadigan darslar uchun) | Tasdiqlandi: ..."
             line += "\n" + ft(
                 "hist_span_line",
                 lang,

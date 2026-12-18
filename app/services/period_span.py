@@ -48,11 +48,13 @@ _WORD_DATE_RE = re.compile(
 TEXTS: dict[str, dict[str, str]] = {
     "latn": {
         "phrase": "{start} sanadan {end} sanagacha bo'lib o'tgan darslar uchun",
+        "phrase_future": "{start} sanadan {end} sanagacha bo'lib o'tadigan darslar uchun",
         "range": "{start} sanadan {end} sanagacha",
         "no_dates": "Sana kiritilmagan",
     },
     "cyrl": {
         "phrase": "{start} санадан {end} санагача бўлиб ўтган дарслар учун",
+        "phrase_future": "{start} санадан {end} санагача бўлиб ўтадиган дарслар учун",
         "range": "{start} санадан {end} санагача",
         "no_dates": "Сана киритилмаган",
     },
@@ -110,12 +112,44 @@ def spanned_months_label(start: Any, end: Any = None, lang: str = "latn") -> str
     return f"{month_name(s.month, lg)} {s.year} – {month_name(e.month, lg)} {e.year}"
 
 
-def period_phrase(start: Any, end: Any, lang: str = "latn") -> str:
-    """'15.10.2026 sanadan 12.11.2026 sanagacha bo'lib o'tgan darslar uchun'."""
+def today_tashkent_date() -> date:
+    """Today's date in Asia/Tashkent (the center's calendar)."""
+    from app.utils import today_tashkent
+
+    return today_tashkent()
+
+
+def is_period_completed(end: Any, today: Optional[date] = None, completed: Optional[bool] = None) -> bool:
+    """True when the period is over: explicitly marked completed, or its last
+    lesson date is before today (Asia/Tashkent). Ongoing / upcoming -> False."""
+    if completed:
+        return True
+    e = to_date(end)
+    if e is None:
+        return False
+    return e < (today or today_tashkent_date())
+
+
+def period_phrase(
+    start: Any,
+    end: Any,
+    lang: str = "latn",
+    today: Optional[date] = None,
+    completed: Optional[bool] = None,
+) -> str:
+    """
+    THE lesson-period phrase used by every payment / receipt / history text:
+    * finished (today > end, or ``completed``):
+      '15.10.2026 sanadan 12.11.2026 sanagacha bo'lib o'tgan darslar uchun';
+    * ongoing or upcoming (today <= end):
+      '15.12.2026 sanadan 09.01.2027 sanagacha bo'lib o'tadigan darslar uchun'.
+    """
     s, e = to_date(start), to_date(end)
     if s is None:
         return ""
-    return TEXTS[_lang(lang)]["phrase"].format(start=fmt_date(s), end=fmt_date(e or s))
+    end_d = e or s
+    key = "phrase" if is_period_completed(end_d, today, completed) else "phrase_future"
+    return TEXTS[_lang(lang)][key].format(start=fmt_date(s), end=fmt_date(end_d))
 
 
 def period_range(start: Any, end: Any, lang: str = "latn") -> str:
@@ -134,13 +168,19 @@ def period_dash(start: Any, end: Any) -> str:
     return f"{fmt_date(s)} — {fmt_date(e or s)}"
 
 
-def period_full(start: Any, end: Any, lang: str = "latn") -> str:
+def period_full(
+    start: Any,
+    end: Any,
+    lang: str = "latn",
+    today: Optional[date] = None,
+    completed: Optional[bool] = None,
+) -> str:
     """'Oktabr – Noyabr 2026 (15.10.2026 sanadan 12.11.2026 sanagacha bo'lib
-    o'tgan darslar uchun)'; '' when no dates are known."""
+    o'tgan / o'tadigan darslar uchun)'; '' when no dates are known."""
     s = to_date(start)
     if s is None:
         return ""
-    return f"{spanned_months_label(s, end, lang)} ({period_phrase(s, end, lang)})"
+    return f"{spanned_months_label(s, end, lang)} ({period_phrase(s, end, lang, today, completed)})"
 
 
 def no_dates_text(lang: str = "latn") -> str:

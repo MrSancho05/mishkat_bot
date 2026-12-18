@@ -7,7 +7,7 @@ child's name, to parents) when a payment is approved:
     👤 Talaba: {student_name}
     📚 Guruh: {group_name}
     📅 O'quv oyi: {cycle_label}
-    🗓 Davr: {period_text} ({start_date} sanadan {end_date} sanagacha bo'lib o'tgan darslar uchun)
+    🗓 Davr: {period_text} ({start_date} sanadan {end_date} sanagacha bo'lib o'tgan / o'tadigan darslar uchun)
 
     Rahmat! O'qishlaringizda omad tilaymiz.
     Mishkat NTM Ma'muriyati

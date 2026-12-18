@@ -183,3 +183,19 @@ def kids_group() -> dict:
         "Otilgan_Dars_Hisoblagich": "2",
         "Oylik_Dars_Soni": "8",
     }
+
+
+@pytest.fixture(autouse=True)
+def _frozen_period_today(monkeypatch):
+    """
+    Lesson-period phrases are tense-aware ("bo'lib o'tgan" once the period's
+    last date is before today, "bo'lib o'tadigan" otherwise). Freeze "today"
+    far in the future so existing receipt/history expectations stay
+    deterministic; tense tests override it explicitly.
+    """
+    from datetime import date as _date
+
+    from app.services import period_span
+
+    monkeypatch.setattr(period_span, "today_tashkent_date", lambda: _date(2099, 1, 1))
+    yield
