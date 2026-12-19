@@ -204,7 +204,8 @@ async def apply_legacy_dates(
     cascade: bool = False,
     group: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    """Writes the plan; returns the updated legacy rows (with their spans)."""
+    """Writes the plan; returns the updated legacy rows (with their spans).
+    Each row carries ``history_synced`` = re-labelled To'lov tarixi entries."""
     rows = await database.get_legacy_debts(str(student_id), include_paid=True)
     if group is None:
         from app.sheets import get_sheets_manager
@@ -220,6 +221,15 @@ async def apply_legacy_dates(
             spanned_months_label(span["start"], span["end"], "latn"),
         )
         if saved:
+            # 🔄 Already (partly) paid month: its 📜 To'lov tarixi entries now
+            # name the exact months / dates instead of "Avvalgi qarz".
+            try:
+                from app.services.debt_queue import sync_legacy_history
+
+                saved["history_synced"] = await sync_legacy_history(saved)
+            except Exception:
+                logger.exception("[LEGACY_DATES] history sync failed for #%s", saved.get("id"))
+                saved["history_synced"] = 0
             updated.append(saved)
     logger.info(
         "[LEGACY_DATES] %s #%s start=%s end=%s cascade=%s -> %s row(s)",

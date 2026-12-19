@@ -3416,6 +3416,19 @@ async def tool_prepare_mark_legacy_paid(ctx: ToolContext, debt_id: str = "", pai
                 "oldest_amount": int(head.get("amount") or 0),
                 "hint": "Old months are paid strictly oldest first: mark oldest_debt_id paid first.",
             }
+        # 🛡 The oldest unpaid old month must know its dates (which month)
+        # before it is confirmed: never a vague "Avvalgi qarz" confirmation.
+        rows_all = await database.get_legacy_debts(str(row.get("student_id") or ""), include_paid=True)
+        head, head_idx = debt_queue.legacy_fifo_head(rows_all)
+        if head is not None and not debt_queue.legacy_has_dates(head):
+            return {
+                "error": "dates_missing",
+                "message": debt_queue.ft("legacy_dates_missing", "latn"),
+                "debt_id": int(head["id"]),
+                "index": head_idx,
+                "hint": "Ask the admin for this old month's lesson dates and set them first "
+                "(legacy dates tool, index above), then prepare the payment again.",
+            }
     return await _make_draft(
         ctx,
         "legacy_paid",
@@ -5649,7 +5662,16 @@ async def _execute_draft_inner(
             ),
             actor_name=actor_name,
         )
-        return tr("done_legacy_dates", lang, student=esc(str(payload["student_name"])), count=len(updated))
+        done = tr("done_legacy_dates", lang, student=esc(str(payload["student_name"])), count=len(updated))
+        from app.services import debt_queue as _dq
+        from app.services.fin_texts import ft as _fin_ft
+
+        for _row in updated:
+            if int(_row.get("history_synced") or 0) > 0:
+                done += "\n" + _fin_ft(
+                    "legacy_history_synced", lang, period=esc(_dq.legacy_dated_label(_row, lang))
+                )
+        return done
 
     if action == "legacy_delete":
         ok = await database.delete_legacy_debt(int(payload["debt_id"]))

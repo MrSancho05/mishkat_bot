@@ -199,6 +199,9 @@ def test_fully_paid_old_debt_sends_only_clean_confirmation(penv):
     penv.install([stu], [], teacher_cid=None)
     run(database.add_legacy_debts_split(sid, "Sentyabr 2026", 425_000, months=1,
                                         student_name=stu["F.I.O."], group_name=GROUP, monthly_fee=425_000))
+    from tests.conftest import date_legacy_rows
+
+    date_legacy_rows(sid, start=date(2026, 9, 22))  # -> 22.09.2026 – 17.10.2026
     bot = MirrorBot()
     res = run(debt_queue.settle_fifo(bot, ADMIN, "Admin", GROUP, sid, 425_000))
     assert res["ok"] and res["old_after_count"] == 0 and res["old_after_sum"] == 0
@@ -210,7 +213,8 @@ def test_fully_paid_old_debt_sends_only_clean_confirmation(penv):
             "✅ <b>To'lovingiz tasdiqlandi!</b>\n\n"
             "👤 Talaba: <b>Madina 9302</b>\n"
             f"📚 Guruh: <b>{GROUP}</b>\n"
-            "📅 O'quv oyi: <b>Sentyabr 2026</b>\n\n"
+            "📅 O'quv oyi: <b>Avvalgi qarz — Sentabr – Oktabr 2026 (22.09.2026 sanadan "
+            "17.10.2026 sanagacha bo'lib o'tgan darslar uchun)</b>\n\n"
             "Rahmat! O'qishlaringizda omad tilaymiz.\n"
             "Mishkat NTM Ma'muriyati"
         )

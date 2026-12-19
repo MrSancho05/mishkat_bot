@@ -199,3 +199,29 @@ def _frozen_period_today(monkeypatch):
 
     monkeypatch.setattr(period_span, "today_tashkent_date", lambda: _date(2099, 1, 1))
     yield
+
+
+def date_legacy_rows(student_id, start=None):
+    """
+    Gives every undated old-debt row of ``student_id`` a consecutive 4-week
+    lesson range (an old month is never confirmed before its dates exist).
+    """
+    import asyncio as _asyncio
+    from datetime import date as _date, timedelta as _td
+
+    from app import database
+    from app.services.period_span import spanned_months_label
+
+    async def _go():
+        cur = start or _date(2025, 9, 1)
+        for row in await database.get_legacy_debts(str(student_id), include_paid=True):
+            if str(row.get("period_start_date") or "").strip():
+                continue
+            end = cur + _td(days=25)
+            await database.set_legacy_debt_period(
+                int(row["id"]), cur.strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y"),
+                spanned_months_label(cur, end, "latn"),
+            )
+            cur = end + _td(days=3)
+
+    _asyncio.run(_go())

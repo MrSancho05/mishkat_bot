@@ -790,6 +790,9 @@ def test_group_settings_tools_and_executors(monkeypatch):
 def test_mark_legacy_paid(monkeypatch):
     _setup(monkeypatch, "admin")
     debt = run(database.add_legacy_debt("T-1", "Sentyabr 2026", 400000, student_name="Ali"))
+    from tests.conftest import date_legacy_rows
+
+    date_legacy_rows("T-1")
     ctx = _ctx("admin", [], [], user_id=1)
     assert run(ai.tool_prepare_mark_legacy_paid(ctx, debt_id=f"#{debt['id']}"))["draft_created"]
     notified = []

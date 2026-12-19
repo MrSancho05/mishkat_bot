@@ -16,6 +16,7 @@ from app.handlers import family_history as FH
 from app.handlers import payments as P
 from app.services import debt_queue, family_links, payment_history
 from app.services.fin_texts import relation_debt_title, relation_title, resolve_relation
+from tests.conftest import date_legacy_rows
 
 ADMIN = 9_100_001
 STRANGER = 9_100_099
@@ -302,6 +303,7 @@ def test_settle_fifo_pays_oldest_first_spills_and_sends_receipts(env, monkeypatc
     sid = "FQ-SETTLE"
     run(database.add_legacy_debts_split(sid, "Sentyabr 2025", 800_000, months=2, student_name="Ali 9103",
                                         group_name="FIFO Kids", monthly_fee=400_000))
+    date_legacy_rows(sid)
     sheets = env.install(
         [_student(sid, "Ali 9103", Talaba_Chat_ID="9103001", Otasi_Chat_ID="9103002")],
         [_cycle(3), _cycle(4)],
@@ -345,9 +347,11 @@ def test_settle_fifo_pays_oldest_first_spills_and_sends_receipts(env, monkeypatc
     # History rows for the two legacy months (cycle rows are written by the cycle flow).
     hist = run(database.list_payment_history(sid))
     assert [h["target_period_label"] for h in hist] == [
-        "1-eski oy qarzi — Sentyabr 2025 (1/2)",
-        "2-eski oy qarzi — Sentyabr 2025 (2/2)",
+        # Dated old months: the exact months + lesson range, never a vague label.
+        "1-eski oy qarzi — Sentabr 2025 · 01.09.2025 – 26.09.2025",
+        "2-eski oy qarzi — Sentabr – Oktabr 2025 · 29.09.2025 – 24.10.2025",
     ]
+    assert [int(h["legacy_debt_id"] or 0) > 0 for h in hist] == [True, True]
     assert all(STAMP_RE.match(h["confirmed_at"]) and h["confirmed_by_role"] == "Admin" for h in hist)
     assert len(sheets.history_rows) == 2  # Tolov_Tarixi sheet mirror
 
@@ -355,6 +359,7 @@ def test_settle_fifo_pays_oldest_first_spills_and_sends_receipts(env, monkeypatc
 def test_overpayment_unlocks_and_reaches_current_month(env, monkeypatch):
     sid = "FQ-UNLOCK"
     run(database.add_legacy_debt(sid, "Avgust 2025", 300_000, student_name="Vali 9104", group_name="FIFO Kids"))
+    date_legacy_rows(sid)
     sheets = env.install([_student(sid, "Vali 9104")], [_cycle(5)])
 
     async def fake_partial(bot_, actor_id, actor_name, group, s, title, amount, enforce_fifo=True, period_label=None):
@@ -493,6 +498,7 @@ def test_legacy_paid_button_and_ai_close_the_oldest_row_first(monkeypatch):
     sid = "FQ-LEGPAID"
     first = run(database.add_legacy_debt(sid, "Mart 2025", 200_000, student_name="Nodir 9109"))
     second = run(database.add_legacy_debt(sid, "Aprel 2025", 300_000, student_name="Nodir 9109"))
+    date_legacy_rows(sid)
     import app.handlers.students as S
 
     notified = []
@@ -508,7 +514,8 @@ def test_legacy_paid_button_and_ai_close_the_oldest_row_first(monkeypatch):
     assert notified == [(first["id"], 200_000)]
     assert [r["id"] for r in run(database.get_legacy_debts(sid))] == [second["id"]]
     hist = run(database.list_payment_history(sid))
-    assert hist[-1]["target_period_label"] == "1-eski oy qarzi — Mart 2025" and int(hist[-1]["amount"]) == 200_000
+    assert hist[-1]["target_period_label"] == "1-eski oy qarzi — Sentabr 2025 · 01.09.2025 – 26.09.2025"
+    assert int(hist[-1]["amount"]) == 200_000 and int(hist[-1]["legacy_debt_id"]) == first["id"]
 
 
 # ----------------------------------------------------------------------
@@ -1002,6 +1009,7 @@ def test_after_add_keyboard_offers_old_debt_entry():
 def _three_old_months(sid, name, chat="", qarzdor="3"):
     rows = run(database.add_legacy_debts_split(sid, "Sentyabr-Noyabr 2025", 1_275_000, student_name=name,
                                                group_name="FIFO Kids", monthly_fee=FEE))
+    date_legacy_rows(sid)
     return rows, _student(sid, name, Talaba_Chat_ID=chat, Qarzdor_Oylar=qarzdor)
 
 

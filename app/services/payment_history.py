@@ -48,9 +48,11 @@ async def record_payment(
     sheets: Any = None,
     period_start: Any = None,
     period_end: Any = None,
+    legacy_debt_id: int = 0,
 ) -> dict[str, Any]:
     """Appends the ledger row (SQLite first, then the Sheets mirror). Never raises.
-    period_start / period_end: the exact lesson range the payment covers."""
+    period_start / period_end: the exact lesson range the payment covers;
+    legacy_debt_id links an old-debt settlement to its legacy_debts row."""
     from app.services.period_span import fmt_date, spanned_months_label, to_date
 
     p_start, p_end = to_date(period_start), to_date(period_end)
@@ -67,6 +69,7 @@ async def record_payment(
             period_start_date=fmt_date(p_start),
             period_end_date=fmt_date(p_end or p_start),
             spanned_months_label=spanned_months_label(p_start, p_end, "latn") if p_start else "",
+            legacy_debt_id=int(legacy_debt_id or 0),
         )
     except Exception:
         logger.exception("payment_history write failed for %s", student_id)

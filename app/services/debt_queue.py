@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from app import database
 from app.services.fin_texts import ft, money
-from app.services.period_span import period_phrase, span_from_row, spanned_months_label
+from app.services.period_span import fmt_date, period_phrase, span_from_row, spanned_months_label
 from app.utils import now_tashkent
 
 logger = logging.getLogger(__name__)
@@ -162,10 +162,102 @@ def blocks(queue: dict[str, Any], cycle_title: str) -> bool:
 
 
 def period_label_for(queue: dict[str, Any], item: dict[str, Any], lang: str = "latn") -> str:
-    """History label: '1-eski oy qarzi — Sentyabr 2026' or the cycle title."""
+    """History label: '1-eski oy qarzi — Sentabr – Oktabr 2026 · 22.09.2026 –
+    17.10.2026' (dated old month), '1-eski oy qarzi — Sentyabr 2026' or the
+    cycle title."""
     if item.get("is_old"):
+        if item.get("kind") == "legacy":
+            return legacy_history_label(item["label"], item.get("row") or {}, lang)
         return f"{item['label']} — {item['source']}"
     return str(item.get("source") or item.get("cycle_title") or "")
+
+
+# ----------------------------------------------------------------------
+# Old-debt (legacy) month / date labels
+# ----------------------------------------------------------------------
+
+
+def legacy_has_dates(row: Optional[dict[str, Any]]) -> bool:
+    """True when the old-debt row knows WHICH lessons it covers."""
+    return bool(span_from_row(row or {}))
+
+
+def legacy_dated_label(row: Optional[dict[str, Any]], lang: str = "latn") -> str:
+    """'Sentabr – Oktabr 2026 · 22.09.2026 – 17.10.2026' or '' (no dates)."""
+    span = span_from_row(row or {})
+    if not span:
+        return ""
+    lg = "cyrl" if lang == "cyrl" else "latn"
+    return (
+        f"{spanned_months_label(span['start'], span['end'], lg)} · "
+        f"{fmt_date(span['start'])} – {fmt_date(span['end'])}"
+    )
+
+
+def legacy_source(row: Optional[dict[str, Any]], lang: str = "latn") -> str:
+    """The old month's identity: its dated label, else its stored label."""
+    row = row or {}
+    return legacy_dated_label(row, lang) or str(row.get("cycle_label") or "").strip() or f"#{row.get('id')}"
+
+
+def legacy_history_label(index_label: str, row: Optional[dict[str, Any]], lang: str = "latn") -> str:
+    """'1-eski oy qarzi — Sentabr – Oktabr 2026 · 22.09.2026 – 17.10.2026'."""
+    return f"{index_label} — {legacy_source(row, lang)}"
+
+
+def legacy_confirm_label(row: Optional[dict[str, Any]], lang: str = "latn") -> str:
+    """
+    "📅 O'quv oyi" value of an old-debt confirmation:
+    'Avvalgi qarz — Sentabr – Oktabr 2026 (22.09.2026 sanadan 17.10.2026
+    sanagacha bo'lib o'tgan darslar uchun)'. Never a bare 'Avvalgi qarz'
+    while the row has dates.
+    """
+    lg = "cyrl" if lang == "cyrl" else "latn"
+    row = row or {}
+    span = span_from_row(row)
+    prefix = ft("legacy_prefix", lg)
+    if not span:
+        return str(row.get("cycle_label") or "").strip() or prefix
+    months = spanned_months_label(span["start"], span["end"], lg)
+    return f"{prefix} — {months} ({period_phrase(span['start'], span['end'], lg)})"
+
+
+async def legacy_index(student_id: str, debt_id: int) -> int:
+    """#N of an old-debt row in the 📅 Sanalarni tahlil / kiritish picker."""
+    rows = await database.get_legacy_debts(str(student_id), include_paid=True)
+    return next((i for i, r in enumerate(rows, start=1) if int(r["id"]) == int(debt_id)), 0)
+
+
+async def dates_missing_result(row: dict[str, Any], base: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Guard result: the old month cannot be confirmed before its dates exist."""
+    out = dict(base or {})
+    sid = str(row.get("student_id") or "")
+    out.update(
+        ok=False,
+        reason="dates_missing",
+        debt_id=int(row.get("id") or 0),
+        student_id=sid,
+        index=await legacy_index(sid, int(row.get("id") or 0)),
+        amount=int(row.get("amount") or 0),
+        label=str(row.get("cycle_label") or ""),
+    )
+    return out
+
+
+def dates_missing_text(result: dict[str, Any], lang: str = "latn", student_name: str = "") -> str:
+    """'⚠️ Bu avvalgi qarzning sanalari ... kiritilmagan.' (+ who / which row)."""
+    text = ft("legacy_dates_missing", lang)
+    if student_name or result.get("label"):
+        idx = int(result.get("index") or 0)
+        label = ft("fifo_old_label", lang, n=idx) if idx else str(result.get("label") or "")
+        text += "\n\n" + ft(
+            "legacy_dates_missing_who",
+            lang,
+            student_name=html.escape(student_name or str(result.get("student_id") or "")),
+            label=html.escape(label),
+            amount=money(result.get("amount"), lang),
+        )
+    return text
 
 
 def label_for_cycle(queue: dict[str, Any], cycle_title: str, fallback: str = "") -> str:
@@ -299,7 +391,7 @@ async def send_old_debt_receipt(
                     student_name=html.escape(name),
                     group=html.escape(group_name),
                     label=settlement.get("label_" + lang) or settlement.get("label", ""),
-                    source=html.escape(str(settlement.get("source") or "")),
+                    source=html.escape(_settlement_source(settlement, lang)),
                     applied=money(settlement.get("applied"), lang),
                     state=state,
                     when=when,
@@ -323,7 +415,11 @@ async def send_old_debt_receipt(
         "old_closed" if closed else "payment",
         student_name=name,
         group=group_name,
-        period=f"{settlement.get('label', '')} — {settlement.get('source', '')}",
+        period=f"{settlement.get('label', '')} — {_settlement_source(settlement, 'latn')}",
+        period_by_lang={
+            lg: f"{settlement.get('label_' + lg) or settlement.get('label', '')} — {_settlement_source(settlement, lg)}"
+            for lg in ("latn", "cyrl")
+        },
         amount=int(settlement.get("applied") or 0),
         exclude=recipients + ([actor_id] if actor_id else []),
         span=span or None,
@@ -331,6 +427,23 @@ async def send_old_debt_receipt(
         details=rest["latn"] if closed else "",
     )
     return sent
+
+
+def _settlement_source(settlement: dict[str, Any], lang: str = "latn") -> str:
+    """Old-debt settlements name the exact months / dates, not 'Avvalgi qarz'."""
+    row = settlement.get("row")
+    if row and settlement.get("kind", "legacy") == "legacy" and legacy_has_dates(row):
+        return legacy_dated_label(row, lang)
+    return str(settlement.get("source") or "")
+
+
+def _settlement_cycle_label(settlement: dict[str, Any], lang: str = "latn") -> str:
+    """"📅 O'quv oyi" of a confirmation: old debts -> 'Avvalgi qarz — months (dates…)'."""
+    row = settlement.get("row")
+    if row and settlement.get("kind", "legacy") == "legacy":
+        return legacy_confirm_label(row, lang)
+    label = str(settlement.get("source") or "").strip()
+    return "" if label.startswith("#") else label
 
 
 async def _send_clean_closure(
@@ -352,9 +465,12 @@ async def _send_clean_closure(
     name = str(student.get("F.I.O.") or student.get("Talaba_ID") or "").strip()
     sid = str(student.get("Talaba_ID") or "").strip()
     span = settlement.get("span") or {}
-    cycle_label = str(settlement.get("source") or "").strip()
-    if cycle_label.startswith("#"):
-        cycle_label = ""
+    legacy_row = settlement.get("row") if settlement.get("kind", "legacy") == "legacy" else None
+    labels = {lg: _settlement_cycle_label(settlement, lg) for lg in ("latn", "cyrl")}
+    # A dated old month carries its months + phrase inside "📅 O'quv oyi";
+    # the separate "🗓 Davr" line would only repeat it.
+    conf_span = None if (legacy_row and legacy_has_dates(legacy_row)) else (span or None)
+    cycle_label = labels["latn"]
     blocks: dict[str, str] = {}
     sent = 0
     for cid in recipients:
@@ -365,7 +481,7 @@ async def _send_clean_closure(
             await bot.send_message(
                 chat_id=cid,
                 text=payment_notice.confirmation_text(
-                    lang, name, group_name, cycle_label, span=span or None, remaining_block=blocks[lang]
+                    lang, name, group_name, labels[lang], span=conf_span, remaining_block=blocks[lang]
                 ),
                 parse_mode="HTML",
             )
@@ -379,6 +495,7 @@ async def _send_clean_closure(
         student_name=name,
         group=group_name,
         period=cycle_label or str(settlement.get("label") or ""),
+        period_by_lang={lg: labels[lg] or str(settlement.get("label") or "") for lg in labels},
         amount=int(settlement.get("applied") or 0),
         exclude=recipients + ([actor_id] if actor_id else []),
         span=span or None,
@@ -506,6 +623,11 @@ async def settle_fifo(
         result["reason"] = "invalid_amount"
         return result
     student_name = str(student.get("F.I.O.") or student_id).strip()
+    # 🛡 An old month is never confirmed before its dates (which month) are
+    # known: otherwise the student / history would only say "Avvalgi qarz".
+    undated = first_undated_legacy(queue["items"], left)
+    if undated is not None:
+        return await dates_missing_result(undated, result)
     role = "Admin" if await P._is_admin(actor_id) else "Ustoz"
     remaining_old = {i["key"]: i["due"] for i in queue["old"]}
 
@@ -538,6 +660,7 @@ async def settle_fifo(
                 actor_id=actor_id, actor_name=actor_name, actor_role=role,
                 student_name=student_name, group_name=group_name, sheets=sheets,
                 period_start=item_span.get("start"), period_end=item_span.get("end"),
+                legacy_debt_id=int(item["debt_id"] or 0),
             )
         else:
             res = await P.execute_partial_payment(
@@ -567,6 +690,7 @@ async def settle_fifo(
             "is_old": bool(item.get("is_old")),
             "period_label": label,
             "span": span_from_row(item.get("row") or {}) if item["kind"] == "legacy" else {},
+            "row": item.get("row") if item["kind"] == "legacy" else None,
         }
         result["settlements"].append(settlement)
         if item.get("is_old"):
@@ -597,9 +721,29 @@ async def settle_fifo(
     return result
 
 
+def first_undated_legacy(items: list[dict[str, Any]], amount: int) -> Optional[dict[str, Any]]:
+    """The first old-debt row the payment would touch that has no dates."""
+    left = int(amount or 0)
+    for item in items:
+        if left <= 0:
+            break
+        due = int(item.get("due") or 0)
+        pay = min(left, due)
+        if pay <= 0:
+            continue
+        if item.get("kind") == "legacy" and not legacy_has_dates(item.get("row")):
+            return item.get("row") or {"id": item.get("debt_id")}
+        left -= pay
+        if pay < due:
+            break
+    return None
+
+
 def render_settlement(result: dict[str, Any], lang: str = "latn") -> str:
     """Admin / Ustoz summary of a FIFO settlement."""
     if not result.get("ok"):
+        if result.get("reason") == "dates_missing":
+            return dates_missing_text(result, lang)
         if result.get("reason") == "no_debt":
             return ft("fifo_no_debt", lang)
         return ft("fifo_failed", lang)
@@ -669,11 +813,13 @@ async def close_legacy_head(
     actor_name: str,
     student_id: str,
     requested_debt_id: Optional[int] = None,
+    require_dates: bool = True,
 ) -> dict[str, Any]:
     """
     "✅ To‘landi" on a legacy debt (button or AI) under FIFO: the OLDEST unpaid
     legacy month is closed in full, even when a newer one was tapped
     (``rerouted`` = True then). Writes the payment history row.
+    Refused with reason "dates_missing" while that month has no dates.
     Returns {"ok", "reason", "rerouted", "row", "applied", "label", "source"}.
     """
     from app.handlers import payments as P
@@ -690,6 +836,8 @@ async def close_legacy_head(
         out["reason"] = "no_debt"
         return out
     out["rerouted"] = bool(requested_debt_id) and int(requested_debt_id) != head["debt_id"]
+    if require_dates and not legacy_has_dates(head.get("row")):
+        return await dates_missing_result(head.get("row") or {"id": head["debt_id"]}, out)
     res = await database.apply_legacy_debt_payment(head["debt_id"], head["due"])
     if not res:
         out["reason"] = "failed"
@@ -713,6 +861,7 @@ async def close_legacy_head(
         actor_id=actor_id, actor_name=actor_name, actor_role=role,
         student_name=student_name, group_name=group_name, sheets=sheets,
         period_start=head_span.get("start"), period_end=head_span.get("end"),
+        legacy_debt_id=int(head["debt_id"] or 0),
     )
     await sync_legacy_sheet(student_id, student_name, group_name)
     await database.sync_student_debt_everywhere(
@@ -741,3 +890,159 @@ async def remaining_old_after(student: dict[str, Any]) -> tuple[int, int]:
         except Exception:
             return 0, 0
     return int(queue["old_count"]), int(queue["old_sum"])
+
+
+# ----------------------------------------------------------------------
+# 🔄 To'lov tarixi <-> old-debt dates (dates entered / edited after payment)
+# ----------------------------------------------------------------------
+
+_OLD_LABEL_MARKERS = ("eski oy qarzi", "эски ой қарзи")
+
+
+def _index_label_of(history_label: str, fallback: str) -> str:
+    """'1-eski oy qarzi — Avvalgi qarz' -> '1-eski oy qarzi'."""
+    head = str(history_label or "").split(" — ", 1)[0].strip()
+    if any(m in head.casefold() for m in _OLD_LABEL_MARKERS):
+        return head
+    return fallback
+
+
+async def _backfill_history_link(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Ledger rows written before entries were linked to their old-debt row:
+    the N-th paid-but-unlinked old month of the student <-> the N-th
+    unlinked, undated "k-eski oy qarzi" payment (FIFO keeps both in order).
+    """
+    sid = str(row.get("student_id") or "")
+    debt_id = int(row.get("id") or 0)
+    history = await database.list_payment_history(sid)
+    linked_ids = {int(h.get("legacy_debt_id") or 0) for h in history} - {0}
+    candidates = [
+        h for h in history
+        if not int(h.get("legacy_debt_id") or 0)
+        and int(h.get("amount") or 0) > 0
+        and not str(h.get("period_start_date") or "").strip()
+        and any(m in str(h.get("target_period_label") or "").casefold() for m in _OLD_LABEL_MARKERS)
+    ]
+    if not candidates:
+        return []
+    debts = await database.get_legacy_debts(sid, include_paid=True)
+    settled = [
+        d for d in debts
+        if int(d["id"]) not in linked_ids
+        and (int(d.get("is_paid") or 0) or int(d.get("original_amount") or 0) > int(d.get("amount") or 0))
+    ]
+    rank = next((i for i, d in enumerate(settled) if int(d["id"]) == debt_id), None)
+    if rank is None or rank >= len(candidates):
+        return []
+    return [candidates[rank]]
+
+
+async def sync_legacy_history(row: dict[str, Any]) -> int:
+    """
+    Re-labels every 📜 To'lov tarixi entry of one old-debt row with its
+    current dates ('1-eski oy qarzi — Sentabr – Oktabr 2026 · 22.09.2026 –
+    17.10.2026'), linking pre-existing unlinked entries first.
+    Returns the number of updated ledger rows.
+    """
+    if not row or not row.get("id"):
+        return 0
+    debt_id = int(row["id"])
+    entries = await database.list_legacy_payment_history(debt_id)
+    if not entries:
+        entries = await _backfill_history_link(row)
+    if not entries:
+        return 0
+    span = span_from_row(row)
+    start = fmt_date(span["start"]) if span else ""
+    end = fmt_date(span["end"]) if span else ""
+    months = spanned_months_label(span["start"], span["end"], "latn") if span else ""
+    idx = await legacy_index(str(row.get("student_id") or ""), debt_id)
+    fallback = ft("fifo_old_label", "latn", n=idx or 1)
+    for entry in entries:
+        amount = int(entry.get("amount") or 0)
+        if amount < 0:
+            label = ft("hist_revert_label", "latn", period=legacy_source(row, "latn"))
+        else:
+            label = legacy_history_label(
+                _index_label_of(str(entry.get("target_period_label") or ""), fallback), row, "latn"
+            )
+        await database.update_payment_history_period(
+            int(entry["id"]), label, start, end, months, legacy_debt_id=debt_id
+        )
+    logger.info("[LEGACY_HISTORY] debt #%s -> %d ledger row(s) re-labelled", debt_id, len(entries))
+    return len(entries)
+
+
+async def send_legacy_clarification(bot: Any, debt_id: int, actor_id: Optional[int] = None) -> int:
+    """
+    "📨 Talabaga aniqlashtirilgan tasdiq yuborish": ONE clean confirmation
+    with the exact month / date range of an already-paid old month to the
+    student, parents and linked family users (observers get the mirror).
+    """
+    row = await database.get_legacy_debt(int(debt_id))
+    if not row or bot is None:
+        return 0
+    from app.sheets import get_sheets_manager
+
+    student = await get_sheets_manager().a_get_student_by_id(str(row.get("student_id") or ""))
+    if not student:
+        return 0
+    recipients: list[int] = []
+    for col in ("Talaba_Chat_ID", "Otasi_Chat_ID", "Onasi_Chat_ID", "OtaOna_Chat_ID"):
+        cid = _chat_id(student.get(col))
+        if cid is not None and cid not in recipients:
+            recipients.append(cid)
+    paid = int(row.get("paid_amount") or 0) or max(
+        0, int(row.get("original_amount") or 0) - int(row.get("amount") or 0)
+    )
+    settlement = {
+        "kind": "legacy",
+        "row": row,
+        "span": span_from_row(row),
+        "label": str(row.get("cycle_label") or ""),
+        "source": str(row.get("cycle_label") or ""),
+        "applied": paid or int(row.get("original_amount") or 0),
+        "closed": bool(int(row.get("is_paid") or 0)),
+    }
+    group_name = str(row.get("group_name") or student.get("Guruh") or "")
+    return await _send_clean_closure(bot, student, group_name, settlement, recipients, actor_id)
+
+
+def dates_missing_kb(debt_id: int, lang: str = "latn", mode: str = "c", cancel_cb: str = "", can_edit: bool = True) -> Any:
+    """
+    [📅 Sanalarni kiritish] [❌ Bekor qilish] under the dates-missing warning.
+    mode "c" = card "✅ To‘landi" flow, "f" = payment-menu FIFO flow; after the
+    dates are saved the Admin lands straight back on the confirmation step.
+    """
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    row = []
+    if can_edit:
+        row.append(
+            InlineKeyboardButton(
+                text=ft("btn_legacy_enter_dates", lang),
+                callback_data=f"legacy:gdates:{int(debt_id)}:{mode}",
+            )
+        )
+    row.append(
+        InlineKeyboardButton(
+            text=ft("btn_legacy_guard_cancel", lang),
+            callback_data=cancel_cb or f"legacy:gcancel:{int(debt_id)}",
+        )
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def clarify_kb(debt_id: int, lang: str = "latn") -> Any:
+    """Single optional [📨 Talabaga aniqlashtirilgan tasdiq yuborish] button."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(
+                text=ft("btn_legacy_send_clarified", lang),
+                callback_data=f"legacy:clarify:{int(debt_id)}",
+            )
+        ]]
+    )

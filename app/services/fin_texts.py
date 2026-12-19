@@ -23,6 +23,25 @@ FT: dict[str, dict[str, str]] = {
             "Avval 1-eski oy qarzi ({summa}) yopiladi."
         ),
         "fifo_old_label": "{n}-eski oy qarzi",
+        # ---------------- Old-debt dates guard / clarification ----------------
+        "legacy_prefix": "Avvalgi qarz",
+        "legacy_dates_missing": (
+            "⚠️ Bu avvalgi qarzning sanalari (qaysi oy ekanligi) hali kiritilmagan.\n"
+            "Talabaga va tarixga aniq oy/sana bilan borishi uchun avval sanalarni kiriting."
+        ),
+        "legacy_dates_missing_who": "👤 {student_name} — <b>{label}</b> ({amount})",
+        "btn_legacy_enter_dates": "📅 Sanalarni kiritish",
+        "btn_legacy_guard_cancel": "❌ Bekor qilish",
+        "legacy_guard_cancelled": "❌ Bekor qilindi. To‘lov tasdiqlanmadi.",
+        "legacy_dates_ready": (
+            "✅ Sanalar saqlandi: <b>{period}</b>\n\n"
+            "Endi to‘lovni tasdiqlang — talabaga aniq oy va sana bilan boradi."
+        ),
+        "btn_legacy_confirm_now": "✅ To‘lovni tasdiqlash",
+        "legacy_history_synced": "🔄 To‘lov tarixi yangilandi: <b>{period}</b>",
+        "btn_legacy_send_clarified": "📨 Talabaga aniqlashtirilgan tasdiq yuborish",
+        "legacy_clarified_sent": "📨 Aniqlashtirilgan tasdiq yuborildi ({count} ta).",
+        "legacy_clarified_none": "ℹ️ Yuborish uchun bog‘langan chat topilmadi.",
         "fifo_head_card": (
             "{notice}\n\n"
             "👤 Talaba: <b>{student_name}</b>\n"
@@ -203,6 +222,24 @@ FT: dict[str, dict[str, str]] = {
             "Аввал 1-эски ой қарзи ({summa}) ёпилади."
         ),
         "fifo_old_label": "{n}-эски ой қарзи",
+        "legacy_prefix": "Аввалги қарз",
+        "legacy_dates_missing": (
+            "⚠️ Бу аввалги қарзнинг саналари (қайси ой эканлиги) ҳали киритилмаган.\n"
+            "Талабага ва тарихга аниқ ой/сана билан бориши учун аввал саналарни киритинг."
+        ),
+        "legacy_dates_missing_who": "👤 {student_name} — <b>{label}</b> ({amount})",
+        "btn_legacy_enter_dates": "📅 Саналарни киритиш",
+        "btn_legacy_guard_cancel": "❌ Бекор қилиш",
+        "legacy_guard_cancelled": "❌ Бекор қилинди. Тўлов тасдиқланмади.",
+        "legacy_dates_ready": (
+            "✅ Саналар сақланди: <b>{period}</b>\n\n"
+            "Энди тўловни тасдиқланг — талабага аниқ ой ва сана билан боради."
+        ),
+        "btn_legacy_confirm_now": "✅ Тўловни тасдиқлаш",
+        "legacy_history_synced": "🔄 Тўлов тарихи янгиланди: <b>{period}</b>",
+        "btn_legacy_send_clarified": "📨 Талабага аниқлаштирилган тасдиқ юбориш",
+        "legacy_clarified_sent": "📨 Аниқлаштирилган тасдиқ юборилди ({count} та).",
+        "legacy_clarified_none": "ℹ️ Юбориш учун боғланган чат топилмади.",
         "fifo_head_card": (
             "{notice}\n\n"
             "👤 Талаба: <b>{student_name}</b>\n"

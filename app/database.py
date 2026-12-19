@@ -4748,6 +4748,12 @@ async def _migrate_period_span_schema(db: aiosqlite.Connection) -> None:
                 await db.execute(
                     f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT '';"
                 )
+        if table == "payment_history" and "legacy_debt_id" not in cols:
+            # 🔗 The old-debt row a ledger entry settled (0 = not an old debt):
+            # dates entered later re-label the entry ("Avvalgi qarz" -> months).
+            await db.execute(
+                "ALTER TABLE payment_history ADD COLUMN legacy_debt_id INTEGER NOT NULL DEFAULT 0;"
+            )
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS cycle_periods (
@@ -4971,9 +4977,11 @@ async def add_payment_history(
     period_start_date: str = "",
     period_end_date: str = "",
     spanned_months_label: str = "",
+    legacy_debt_id: int = 0,
 ) -> dict[str, Any]:
     """Appends one ledger row; confirmed_at is DD.MM.YYYY HH:MM (Asia/Tashkent).
-    period_* = the exact lesson range (DD.MM.YYYY) the payment covers."""
+    period_* = the exact lesson range (DD.MM.YYYY) the payment covers;
+    legacy_debt_id = the old-debt row it settled (0 = none)."""
     when = to_tashkent(confirmed_at) if confirmed_at else now_tashkent()
     stamp = when.strftime(PAYMENT_HISTORY_FMT)
     async with aiosqlite.connect(DB_PATH) as db:
@@ -4984,8 +4992,8 @@ async def add_payment_history(
             INSERT INTO payment_history (
                 student_id, student_name, group_name, amount, target_period_label,
                 confirmed_at, confirmed_by_name, confirmed_by_role, created_ts,
-                period_start_date, period_end_date, spanned_months_label
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                period_start_date, period_end_date, spanned_months_label, legacy_debt_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 str(student_id).strip(),
@@ -5000,6 +5008,7 @@ async def add_payment_history(
                 (period_start_date or "").strip(),
                 (period_end_date or "").strip(),
                 (spanned_months_label or "").strip(),
+                int(legacy_debt_id or 0),
             ),
         )
         await db.commit()
@@ -5023,6 +5032,46 @@ async def list_payment_history(
         db.row_factory = aiosqlite.Row
         async with db.execute(sql + ";", params) as cur:
             return [dict(r) for r in await cur.fetchall()]
+
+
+async def list_legacy_payment_history(debt_id: int) -> list[dict[str, Any]]:
+    """Ledger rows linked to one old-debt row (payments and reverts)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        async with db.execute(
+            "SELECT * FROM payment_history WHERE legacy_debt_id = ? ORDER BY created_ts ASC, id ASC;",
+            (int(debt_id),),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def update_payment_history_period(
+    history_id: int,
+    target_period_label: str,
+    period_start_date: str,
+    period_end_date: str,
+    spanned_months_label: str,
+    legacy_debt_id: Optional[int] = None,
+) -> None:
+    """Re-labels one ledger row (e.g. old-debt dates entered after payment)."""
+    sql = (
+        "UPDATE payment_history SET target_period_label = ?, period_start_date = ?, "
+        "period_end_date = ?, spanned_months_label = ?"
+    )
+    params: list[Any] = [
+        (target_period_label or "").strip(),
+        (period_start_date or "").strip(),
+        (period_end_date or "").strip(),
+        (spanned_months_label or "").strip(),
+    ]
+    if legacy_debt_id is not None:
+        sql += ", legacy_debt_id = ?"
+        params.append(int(legacy_debt_id))
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+        await db.execute(sql + " WHERE id = ?;", params + [int(history_id)])
+        await db.commit()
 
 
 async def count_payment_history(student_id: str) -> int:

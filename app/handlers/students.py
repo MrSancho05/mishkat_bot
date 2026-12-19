@@ -4159,7 +4159,9 @@ async def cb_legacy_dates_pick(callback: CallbackQuery, state: FSMContext) -> No
     amount = int(row.get("amount") or 0) if not int(row.get("is_paid") or 0) else max(
         int(row.get("amount") or 0), int(row.get("original_amount") or 0)
     )
-    await state.update_data(student_id=sid, legacy_sid=sid, legacy_dates_idx=idx)
+    await state.update_data(
+        student_id=sid, legacy_sid=sid, legacy_dates_idx=idx, legacy_then_pay=None
+    )
     await state.set_state(LegacyDebtStates.entering_period)
     await callback.message.edit_text(
         _st("legacy_dates_enter", lang, idx=idx, amount=_fmt_sum(amount)),
@@ -4180,15 +4182,54 @@ async def _legacy_dates_save(
     idx = int(data.get("legacy_dates_idx") or 0)
     start = _to_date(data.get("legacy_dates_start"))
     end = _to_date(data.get("legacy_dates_end"))
+    from app.services import debt_queue
+    from app.services.fin_texts import ft as fin_ft
+
     updated = await apply_legacy_dates(sid, idx, start, end, cascade=cascade)
     await state.set_state(StudentManageStates.viewing_student)
     await state.update_data(
         student_id=sid, legacy_dates_idx=None, legacy_dates_start=None, legacy_dates_end=None
     )
+    then = data.get("legacy_then_pay") or {}
+    if then and updated:
+        # 🛡 Came from the dates-missing guard: straight back to confirmation.
+        row = next(
+            (r for r in updated if int(r.get("id") or 0) == int(then.get("debt_id") or 0)), updated[0]
+        )
+        text = fin_ft(
+            "legacy_dates_ready", lang, period=html.escape(debt_queue.legacy_dated_label(row, lang))
+        )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[[
+                InlineKeyboardButton(text=fin_ft("btn_legacy_confirm_now", lang), callback_data="legacy:payresume"),
+                InlineKeyboardButton(
+                    text=fin_ft("btn_legacy_guard_cancel", lang),
+                    callback_data=f"legacy:gcancel:{int(then.get('debt_id') or 0)}",
+                ),
+            ]]
+        )
+        try:
+            await (target.edit_text if edit else target.answer)(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            await target.answer(text, reply_markup=kb, parse_mode="HTML")
+        return
     await _show_legacy_list(
         target, sid, lang, edit=edit,
         notice=_st("legacy_dates_saved", lang, count=len(updated)),
     )
+    # 🔄 Already-paid months: history was re-labelled; the family is told
+    # only if the Admin taps the single optional button (no auto spam).
+    for row in updated:
+        if int(row.get("history_synced") or 0) <= 0:
+            continue
+        await target.answer(
+            fin_ft(
+                "legacy_history_synced", lang,
+                period=html.escape(debt_queue.legacy_dated_label(row, lang)),
+            ),
+            reply_markup=debt_queue.clarify_kb(int(row["id"]), lang),
+            parse_mode="HTML",
+        )
 
 
 @router.message(LegacyDebtStates.entering_period, F.text)
@@ -4279,6 +4320,7 @@ async def cb_legacy_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
     sid = str((await state.get_data()).get("legacy_sid") or "").strip()
+    await state.update_data(legacy_then_pay=None)
     if sid and await _is_admin(user_id):
         await _show_student_card_after_legacy(
             callback.message, state, sid, lang, user_id, notice=_st("action_cancelled", lang)
@@ -4286,6 +4328,190 @@ async def cb_legacy_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     else:
         await state.clear()
         await callback.message.edit_text(_st("action_cancelled", lang))
+    await callback.answer()
+
+
+# ---- 🛡 Old-debt confirmation guard: dates first, then confirm ---------------
+
+
+async def _show_legacy_dates_guard(
+    message: Message, result: dict[str, Any], lang: str, mode: str = "c", cancel_cb: str = "",
+    can_edit: bool = True,
+) -> None:
+    """⚠️ dates missing -> [📅 Sanalarni kiritish] [❌ Bekor qilish]; nothing is confirmed."""
+    from app.services import debt_queue
+
+    debt = await get_legacy_debt(int(result.get("debt_id") or 0)) or {}
+    text = debt_queue.dates_missing_text(result, lang, str(debt.get("student_name") or ""))
+    kb = debt_queue.dates_missing_kb(
+        int(result.get("debt_id") or 0), lang, mode=mode, cancel_cb=cancel_cb, can_edit=can_edit
+    )
+    try:
+        await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("legacy:gdates:"))
+async def cb_legacy_guard_dates(callback: CallbackQuery, state: FSMContext) -> None:
+    """📅 Sanalarni kiritish from the guard: date entry, then back to confirming."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    parts = (callback.data or "").split(":")
+    try:
+        debt_id = int(parts[2])
+    except (IndexError, ValueError):
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    mode = parts[3] if len(parts) > 3 and parts[3] in ("c", "f") else "c"
+    debt = await get_legacy_debt(debt_id)
+    if not debt:
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    from app.services import debt_queue
+
+    sid = str(debt.get("student_id") or "")
+    idx = await debt_queue.legacy_index(sid, debt_id)
+    if idx <= 0:
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    data = await state.get_data()
+    then = {"mode": mode, "debt_id": debt_id, "sid": sid}
+    if mode == "f":
+        then.update(
+            group=str(data.get("fifo_pending_group") or debt.get("group_name") or ""),
+            amount=data.get("fifo_pending_amount"),
+        )
+    amount = int(debt.get("amount") or 0) if not int(debt.get("is_paid") or 0) else max(
+        int(debt.get("amount") or 0), int(debt.get("original_amount") or 0)
+    )
+    await state.update_data(
+        student_id=sid, legacy_sid=sid, legacy_dates_idx=idx, legacy_then_pay=then
+    )
+    await state.set_state(LegacyDebtStates.entering_period)
+    await callback.message.edit_text(
+        _st("legacy_dates_enter", lang, idx=idx, amount=_fmt_sum(amount)),
+        reply_markup=_legacy_nav_kb(lang),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("legacy:gcancel:"))
+async def cb_legacy_guard_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    """❌ Bekor qilish: nothing confirmed, nothing sent."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    from app.services.fin_texts import ft as fin_ft
+
+    await state.update_data(legacy_then_pay=None, fifo_pending_amount=None, fifo_pending_group=None)
+    try:
+        debt_id = int((callback.data or "").split(":")[2])
+    except (IndexError, ValueError):
+        debt_id = 0
+    debt = await get_legacy_debt(debt_id) if debt_id else None
+    if debt and await _is_admin(user_id):
+        await state.set_state(StudentManageStates.viewing_student)
+        await _show_legacy_list(
+            callback.message, str(debt.get("student_id") or ""), lang, edit=True,
+            notice=fin_ft("legacy_guard_cancelled", lang),
+        )
+    else:
+        await callback.message.edit_text(fin_ft("legacy_guard_cancelled", lang))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "legacy:payresume")
+async def cb_legacy_pay_resume(callback: CallbackQuery, state: FSMContext) -> None:
+    """✅ To‘lovni tasdiqlash after the dates were saved from the guard."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    from app.services import debt_queue
+
+    data = await state.get_data()
+    then = dict(data.get("legacy_then_pay") or {})
+    await state.update_data(legacy_then_pay=None, fifo_pending_amount=None, fifo_pending_group=None)
+    debt = await get_legacy_debt(int(then.get("debt_id") or 0)) if then else None
+    if not debt:
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    actor_name = callback.from_user.full_name or ""
+    sid = str(debt.get("student_id") or "")
+    if then.get("mode") == "f":
+        amount = then.get("amount")
+        res = await debt_queue.settle_fifo(
+            callback.bot, user_id, actor_name,
+            str(then.get("group") or debt.get("group_name") or ""), sid,
+            int(amount) if amount else None,
+        )
+        if res.get("reason") == "dates_missing":
+            await state.update_data(
+                fifo_pending_amount=amount, fifo_pending_group=then.get("group")
+            )
+            await _show_legacy_dates_guard(callback.message, res, lang, mode="f")
+        else:
+            await callback.message.edit_text(debt_queue.render_settlement(res, lang), parse_mode="HTML")
+        await callback.answer()
+        return
+    if int(debt.get("is_paid") or 0):
+        await _show_legacy_list(callback.message, sid, lang, edit=True)
+        await callback.answer()
+        return
+    res = await _legacy_close_fifo(callback.bot, user_id, actor_name, debt, int(debt["id"]))
+    if res.get("reason") == "dates_missing":
+        await _show_legacy_dates_guard(callback.message, res, lang, mode="c")
+        await callback.answer()
+        return
+    if not res.get("ok"):
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    await state.set_state(StudentManageStates.viewing_student)
+    await _show_legacy_list(callback.message, sid, lang, edit=True, notice=_st("legacy_paid_ok", lang))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("legacy:clarify:"))
+async def cb_legacy_send_clarified(callback: CallbackQuery) -> None:
+    """📨 Talabaga aniqlashtirilgan tasdiq yuborish (optional, Admin-triggered)."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    try:
+        debt_id = int((callback.data or "").split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    from app.services import debt_queue
+    from app.services.fin_texts import ft as fin_ft
+
+    sent = await debt_queue.send_legacy_clarification(callback.bot, debt_id, actor_id=user_id)
+    note = fin_ft("legacy_clarified_sent", lang, count=sent) if sent else fin_ft("legacy_clarified_none", lang)
+    try:
+        await callback.message.edit_text(
+            f"{callback.message.html_text or ''}\n\n{note}".strip(), parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.answer(note, parse_mode="HTML")
     await callback.answer()
 
 
@@ -4596,6 +4822,8 @@ async def _notify_legacy_paid(bot: Any, debt: dict[str, Any], applied: Optional[
         "remaining": 0,
         "closed": True,
         "span": span_from_row(debt),
+        "kind": "legacy",
+        "row": debt,
     }
     group_name = str(debt.get("group_name") or student.get("Guruh") or "")
     await debt_queue.send_old_debt_receipt(bot, student, group_name, settlement, count, total)
@@ -4640,6 +4868,10 @@ async def cb_legacy_toggle_paid(callback: CallbackQuery) -> None:
         res = await _legacy_close_fifo(
             callback.bot, user_id, callback.from_user.full_name or "", debt, debt_id
         )
+        if res.get("reason") == "dates_missing":
+            await _show_legacy_dates_guard(callback.message, res, lang, mode="c")
+            await callback.answer()
+            return
         if not res.get("ok"):
             await callback.answer(t("error_generic", lang), show_alert=True)
             return
@@ -4695,10 +4927,12 @@ async def _legacy_unpaid_history(
 
     amount = int(debt.get("paid_amount") or debt.get("original_amount") or debt.get("amount") or 0)
     span = span_from_row(debt)
+    from app.services.debt_queue import legacy_source
+
     await payment_history.record_payment(
         str(debt.get("student_id") or ""),
         -amount,
-        fin_ft("hist_revert_label", "latn", period=str(debt.get("cycle_label") or "")),
+        fin_ft("hist_revert_label", "latn", period=legacy_source(debt, "latn")),
         actor_id=actor_id,
         actor_name=actor_name,
         actor_role="Admin",
@@ -4706,6 +4940,7 @@ async def _legacy_unpaid_history(
         group_name=str(debt.get("group_name") or ""),
         period_start=span.get("start"),
         period_end=span.get("end"),
+        legacy_debt_id=int(debt.get("id") or 0),
     )
     await sync_student_debt_everywhere(sid, reason="old month reverted")
     if bot is not None:

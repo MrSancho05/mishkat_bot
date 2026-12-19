@@ -469,6 +469,8 @@ async def exec_legacy_paid(bot: Any, actor_id: int, actor_name: str, payload: di
         if lock:
             return _l(lang, f"🔒 Avval #{lock['head_idx']} to‘lansin", f"🔒 Аввал #{lock['head_idx']} тўлансин")
         res = await _legacy_close_fifo(bot, actor_id, actor_name, debt, debt_id)
+        if res.get("reason") == "dates_missing":
+            return debt_queue.dates_missing_text(res, lang, str(debt.get("student_name") or ""))
         if not res.get("ok"):
             return _fail(lang, "avvalgi qarz topilmadi", "аввалги қарз топилмади")
         closed = res.get("row") or debt

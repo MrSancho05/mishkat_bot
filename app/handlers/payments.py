@@ -2701,6 +2701,23 @@ async def _apply_fifo_amount(
     res = await debt_queue.settle_fifo(
         target.bot, user_id, actor_name, group_name, student_id, amount
     )
+    if res.get("reason") == "dates_missing":
+        # 🛡 Old month without dates: nothing confirmed / sent. Admin enters
+        # the dates and lands back on the confirmation (same amount).
+        await state.update_data(fifo_pending_amount=amount, fifo_pending_group=group_name)
+        can_edit = await _is_admin(user_id)
+        text = debt_queue.dates_missing_text(res, lang, str(data.get("student_name") or ""))
+        kb = debt_queue.dates_missing_kb(
+            int(res.get("debt_id") or 0), lang, mode="f", cancel_cb="pay_cancel", can_edit=can_edit
+        )
+        if edit:
+            try:
+                await target.edit_text(text, reply_markup=kb, parse_mode="HTML")
+                return res
+            except Exception:
+                logger.debug("Dates guard edit failed; sending a new message", exc_info=True)
+        await target.answer(text, reply_markup=kb, parse_mode="HTML")
+        return res
     await _refresh_payment_cycles(state)
     await state.set_state(PaymentStates.confirming)
     text = debt_queue.render_settlement(res, lang)
