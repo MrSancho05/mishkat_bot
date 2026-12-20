@@ -6,7 +6,6 @@ import re
 import sqlite3
 import threading
 import time as _time
-from collections import Counter
 from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 
@@ -810,15 +809,13 @@ def first_lesson_date_on_or_after(start: date, lesson_days: list[int]) -> date:
 
 
 def format_cycle_title(dates: list[date], cycle_number: int) -> str:
+    """'DEKABR 2026 (Sikl #1)' from the cycle's FIRST lesson date
+    (app.services.cycle_title.derive_cycle_title is the single source)."""
+    from app.services.cycle_title import derive_cycle_title
+
     if not dates:
-        today = today_tashkent()
-        month_name = MONTHS_UPPER_LATN[today.month]
-        return f"{month_name} {today.year} (Sikl #{cycle_number})"
-    dominant_year, dominant_month = Counter(
-        (d.year, d.month) for d in dates
-    ).most_common(1)[0][0]
-    month_name = MONTHS_UPPER_LATN[dominant_month]
-    return f"{month_name} {dominant_year} (Sikl #{cycle_number})"
+        return derive_cycle_title(today_tashkent(), cycle_number)
+    return derive_cycle_title(min(dates), cycle_number)
 
 
 # Google Sheets forbids these characters in worksheet (tab) titles. Group display
@@ -6539,6 +6536,11 @@ class SheetsManager:
                         )
 
                 self._execute_with_retry(ss.batch_update, {"requests": requests})
+                old_title = str(active_cycle.get("title") or "").strip()
+                if old_title and old_title != cycle_title:
+                    # The banner above already carries the new title; the debt
+                    # keys (Qarzdor_Oylar + SQLite) follow it.
+                    self._rename_cycle_keys(group["Guruh_Nomi"], old_title, cycle_title)
                 return date_strs
 
             # Mid-cycle change: completed_lessons > 0. The completed lessons keep
@@ -7431,7 +7433,9 @@ class SheetsManager:
           '{Safe_Group_Tab}_{Year}' (and the To'lov column position if the
           lesson count differs). Every enrolled student row, its Talaba_ID /
           F.I.O., attendance marks (kept by lesson order) and payment status are
-          preserved; the cycle title (debt key) is left untouched.
+          preserved. The cycle title follows the new first lesson date
+          ('NOYABR 2026 (Sikl #1)' -> 'DEKABR 2026 (Sikl #1)', same Sikl #N):
+          Row 1 banner, Qarzdor_Oylar debt keys and SQLite keys move together.
         - Stores Boshlanish_Sanasi and recalculates Otilgan_Dars_Hisoblagich as
           the number of new lesson dates strictly before today (Asia/Tashkent),
           then marks those elapsed columns yellow.
@@ -7489,6 +7493,10 @@ class SheetsManager:
                     }
                 cycle_title = cycle["title"]
                 self._rewrite_cycle_date_headers(ws, cycle, date_strs)
+                synced = self._apply_cycle_title(
+                    ws, cycle, canonical, lesson_dates, strict=True
+                )
+                cycle_title = synced.get("title") or cycle_title
 
             self.update_group(
                 canonical,
@@ -7516,6 +7524,135 @@ class SheetsManager:
                 "cycle_title": cycle_title,
                 "created": created,
             }
+
+    # ------------------------------------------------------------------
+    # 🗓 Cycle title <-> first lesson date
+    # ------------------------------------------------------------------
+
+    def _rename_cycle_keys(self, group_name: str, old_title: str, new_title: str) -> int:
+        """
+        Moves the cycle's debt key: Talabalar.Qarzdor_Oylar tokens of the
+        group's students and every SQLite key (partial payments, periods, fee
+        ledgers, announcements, events, history labels). Returns the number
+        of students whose Qarzdor_Oylar changed.
+        """
+        old = str(old_title or "").strip()
+        new = str(new_title or "").strip()
+        if not old or not new or old == new:
+            return 0
+        moved = 0
+        with self._lock:
+            try:
+                students = self.get_all_students(group_name=group_name, active_only=False)
+            except Exception:
+                _sheets_logger.exception("[CYCLE_TITLE] students unavailable for %s", group_name)
+                students = []
+            for student in students:
+                full_raw = str(student.get("Qarzdor_Oylar", "") or "").strip()
+                cycle_part = _debt_raw.cycle_raw(full_raw)
+                items = [x.strip() for x in cycle_part.split(";") if x.strip()]
+                if old not in items:
+                    continue
+                renamed: list[str] = []
+                for item in items:
+                    value = new if item == old else item
+                    if value not in renamed:
+                        renamed.append(value)
+                new_raw = _debt_raw.with_cycle_part(full_raw, "; ".join(renamed))
+                if new_raw != full_raw and self.update_student(
+                    str(student.get("Talaba_ID") or ""), {"Qarzdor_Oylar": new_raw}
+                ):
+                    moved += 1
+            self._students_cache = None
+            self._cycle_snapshot_cache.clear()
+        try:
+            from app.database import rename_cycle_title_sync
+
+            rename_cycle_title_sync(group_name, old, new)
+        except Exception:
+            _sheets_logger.exception("[CYCLE_TITLE] SQLite rename failed for %s", group_name)
+        return moved
+
+    def _apply_cycle_title(
+        self,
+        ws: gspread.Worksheet,
+        cycle: dict[str, Any],
+        group_name: str,
+        lesson_dates: list[date],
+        strict: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Makes the cycle's Row 1 banner match its first lesson date.
+        strict=True (dates were just changed): any difference is fixed.
+        strict=False (startup / sync heal): only a banner whose month / year
+        has no lesson in the cycle at all, or a cycle with no attendance yet,
+        is rewritten — a running cycle's title is never churned.
+        Only the banner's top-left cell is written, so merges, colours and
+        lesson columns stay intact. Returns {"changed", "old", "title"}.
+        """
+        from app.services import cycle_title as _ct
+
+        old = str(cycle.get("title") or "").strip()
+        out: dict[str, Any] = {"changed": False, "old": old, "title": old}
+        expected = _ct.expected_title(old, lesson_dates)
+        if not expected or expected == old:
+            return out
+        if not strict:
+            started = any(
+                str(v or "").strip()
+                for s_row in cycle.get("student_rows") or []
+                for v in (s_row.get("marks") or {}).values()
+            )
+            if started and not _ct.title_outside_span(old, lesson_dates):
+                return out
+        title_row_0 = int(cycle["title_row_idx"])
+        self._execute_with_retry(
+            ws.update, f"A{title_row_0 + 1}", [[expected]], value_input_option="RAW"
+        )
+        cycle["title"] = expected
+        moved = self._rename_cycle_keys(group_name, old, expected)
+        _sheets_logger.info(
+            "[CYCLE_TITLE] %s (%s): banner '%s' -> '%s' (first lesson %s; %d debt key(s) moved)",
+            group_name, ws.title, old, expected,
+            min(lesson_dates).strftime("%d.%m.%Y"), moved,
+        )
+        out.update(changed=True, title=expected)
+        return out
+
+    def sync_active_cycle_title(self, group_name: str, strict: bool = False) -> dict[str, Any]:
+        """Heals one group's active-cycle banner from its Row 2 dates (the tab
+        year resolves 13.12 -> 2026 and rolls 03.01 -> 2027)."""
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return {"changed": False}
+            ws, cycle, dated = located
+            dates = [d for _dc, d in dated]
+            if not dates:
+                return {"changed": False, "title": cycle.get("title")}
+            return self._apply_cycle_title(ws, cycle, group_name, dates, strict=strict)
+
+    def heal_all_cycle_titles(self) -> list[dict[str, Any]]:
+        """Startup / sync check over every group: returns the fixed banners."""
+        fixed: list[dict[str, Any]] = []
+        try:
+            groups = self.get_all_groups()
+        except Exception:
+            _sheets_logger.exception("[CYCLE_TITLE] groups unavailable")
+            return fixed
+        for group in groups:
+            name = str(group.get("Guruh_Nomi") or "").strip()
+            if not name or name.lower() == RESERVE_GROUP_NAME.lower():
+                continue
+            try:
+                res = self.sync_active_cycle_title(name, strict=False)
+            except Exception:
+                _sheets_logger.exception("[CYCLE_TITLE] heal failed for %s", name)
+                continue
+            if res.get("changed"):
+                fixed.append({"group": name, "old": res["old"], "title": res["title"]})
+        _sheets_logger.info("[CYCLE_TITLE] startup check: %d banner(s) fixed", len(fixed))
+        return fixed
 
     def _rewrite_cycle_date_headers(
         self, ws: gspread.Worksheet, cycle: dict[str, Any], date_strs: list[str]
@@ -8775,6 +8912,9 @@ class SheetsManager:
             new_days,
             new_time,
         )
+
+    async def a_heal_all_cycle_titles(self) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self.heal_all_cycle_titles)
 
     async def a_reschedule_active_cycle_start(
         self, group_name: str, new_start: date, today: Optional[date] = None

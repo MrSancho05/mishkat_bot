@@ -216,6 +216,9 @@ async def main() -> None:
     keyboard_sync = asyncio.create_task(refresh_all_keyboards(bot))
     # ✅ Admins only: one "Bot muvaffaqiyatli yangilandi!" per new commit.
     deploy_notice = asyncio.create_task(notify_admins_on_deploy(bot))
+    # 🗓 Row 1 cycle banners follow the first lesson date (e.g. a stale
+    # 'NOYABR 2026 (Sikl #1)' above 13.12 … becomes 'DEKABR 2026 (Sikl #1)').
+    cycle_title_heal = asyncio.create_task(_heal_cycle_titles())
 
     try:
         await dp.start_polling(
@@ -226,10 +229,22 @@ async def main() -> None:
         logger.info("Shutting down scheduler and bot session...")
         watchdog.cancel()
         scheduler.shutdown(wait=False)
-        for task in (rollover_check, freeze_sync, keyboard_sync, deploy_notice):
+        for task in (rollover_check, freeze_sync, keyboard_sync, deploy_notice, cycle_title_heal):
             if not task.done():
                 task.cancel()
         await bot.session.close()
+
+
+async def _heal_cycle_titles() -> None:
+    try:
+        fixed = await get_sheets_manager().a_heal_all_cycle_titles()
+    except Exception:
+        logger.exception("Cycle title startup check failed")
+        return
+    for item in fixed:
+        logger.info(
+            "Cycle banner fixed: %s '%s' -> '%s'", item["group"], item["old"], item["title"]
+        )
 
 
 if __name__ == "__main__":

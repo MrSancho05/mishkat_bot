@@ -6202,3 +6202,87 @@ async def set_bot_state(key: str, value: str) -> None:
             (str(key), str(value or ""), now_tashkent().isoformat()),
         )
         await db.commit()
+
+
+# ----------------------------------------------------------------------
+# 🗓 Cycle title rename (start date moved to another month / year)
+# ----------------------------------------------------------------------
+
+
+def rename_cycle_title_sync(group_name: str, old_title: str, new_title: str) -> dict[str, int]:
+    """
+    Moves every SQLite key of one group's cycle from ``old_title`` to
+    ``new_title`` ('NOYABR 2026 (Sikl #1)' -> 'DEKABR 2026 (Sikl #1)'):
+    partial payments, prorated overrides, cycle periods, fee activation /
+    charge ledgers, start announcements, cycle events and the cycle part of
+    payment-history labels. Rows that already exist under the new title are
+    kept (UPDATE OR IGNORE). Blocking: safe to call from the Sheets thread.
+    Returns {table: rows changed}.
+    """
+    import sqlite3
+
+    old = str(old_title or "").strip()
+    new = str(new_title or "").strip()
+    group = str(group_name or "").strip()
+    if not old or not new or old == new or not group:
+        return {}
+    lower = group.lower()
+    folded = _lesson_key(group)
+    ev_old = " ".join(old.split()).casefold()
+    ev_new = " ".join(new.split()).casefold()
+    statements: list[tuple[str, str, tuple[Any, ...]]] = [
+        ("partial_payments",
+         "UPDATE OR IGNORE partial_payments SET cycle_title = ? "
+         "WHERE cycle_title = ? AND lower(trim(group_name)) = ?;", (new, old, lower)),
+        ("student_cycle_overrides",
+         "UPDATE OR IGNORE student_cycle_overrides SET cycle_title = ? "
+         "WHERE cycle_title = ? AND lower(trim(group_name)) = ?;", (new, old, lower)),
+        ("cycle_periods",
+         "UPDATE OR IGNORE cycle_periods SET cycle_title = ? "
+         "WHERE cycle_title = ? AND group_key IN (?, ?);", (new, old, lower, folded)),
+        ("cycle_fee_cycles",
+         "UPDATE OR IGNORE cycle_fee_cycles SET cycle_title = ? "
+         "WHERE cycle_title = ? AND group_key IN (?, ?);", (new, old, lower, folded)),
+        ("cycle_fee_charges",
+         "UPDATE OR IGNORE cycle_fee_charges SET cycle_title = ? "
+         "WHERE cycle_title = ? AND group_key IN (?, ?);", (new, old, lower, folded)),
+        ("cycle_start_announcements",
+         "UPDATE OR IGNORE cycle_start_announcements SET cycle_title = ? "
+         "WHERE cycle_title = ? AND group_key IN (?, ?);", (new, old, lower, folded)),
+        ("cycle_events",
+         "UPDATE OR IGNORE cycle_events SET cycle_key = ? "
+         "WHERE cycle_key = ? AND group_key IN (?, ?);", (ev_new, ev_old, lower, folded)),
+        ("payment_history",
+         "UPDATE payment_history SET target_period_label = REPLACE(target_period_label, ?, ?) "
+         "WHERE lower(trim(group_name)) = ? AND instr(target_period_label, ?) > 0;",
+         (old, new, lower, old)),
+    ]
+    changed: dict[str, int] = {}
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+    except Exception:
+        logger.exception("[CYCLE_TITLE] SQLite unavailable for %s", group)
+        return {}
+    try:
+        existing = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';")
+        }
+        for table, sql, params in statements:
+            if table not in existing:
+                continue
+            try:
+                cur = conn.execute(sql, params)
+            except sqlite3.Error:
+                logger.warning("[CYCLE_TITLE] %s rename skipped", table, exc_info=True)
+                continue
+            if cur.rowcount:
+                changed[table] = int(cur.rowcount)
+        conn.commit()
+    finally:
+        conn.close()
+    logger.info("[CYCLE_TITLE] %s: '%s' -> '%s' in SQLite %s", group, old, new, changed or "{}")
+    return changed
+
+
+async def rename_cycle_title(group_name: str, old_title: str, new_title: str) -> dict[str, int]:
+    return await asyncio.to_thread(rename_cycle_title_sync, group_name, old_title, new_title)
