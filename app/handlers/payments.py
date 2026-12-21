@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import contextvars
 import html
 import logging
 import os
@@ -574,7 +576,37 @@ async def _get_authorized_groups(user_id: int) -> tuple[bool, list[dict[str, Any
     return False, []
 
 
+# 🧾 Receipt confirmations ("✅ Pul tushdi" by the card owner) and advance
+# auto-payments run the normal payment engine as a TRUSTED actor for exactly
+# that call (scoped by a ContextVar, never global).
+_TRUSTED_PAYMENT_ACTOR: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
+    "trusted_payment_actor", default=None
+)
+
+
+_TRUSTED_PAYMENT_ROLE: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "trusted_payment_role", default=None
+)
+
+
+@contextlib.contextmanager
+def trusted_payment_actor(user_id: int, role: Optional[str] = None):
+    """Lets ONE verified non-teacher actor (the card owner confirming a receipt,
+    or the system advance account) run the payment engine for this call only;
+    ``role`` is what the payment history shows (e.g. "Karta egasi")."""
+    token = _TRUSTED_PAYMENT_ACTOR.set(int(user_id))
+    role_token = _TRUSTED_PAYMENT_ROLE.set(role)
+    try:
+        yield
+    finally:
+        _TRUSTED_PAYMENT_ROLE.reset(role_token)
+        _TRUSTED_PAYMENT_ACTOR.reset(token)
+
+
 async def _can_manage_group(user_id: int, group_name: str) -> bool:
+    trusted = _TRUSTED_PAYMENT_ACTOR.get()
+    if trusted is not None and int(user_id) == trusted:
+        return True
     if await _is_admin(user_id):
         return True
     sheets = get_sheets_manager()
@@ -1666,10 +1698,14 @@ async def _record_history(
     span = {"start", "end"}: the exact lesson range the payment covers."""
     if not amount:
         return
-    try:
-        role = "Admin" if await _is_admin(actor_id) else "Ustoz"
-    except Exception:
-        role = "Ustoz"
+    trusted_role = _TRUSTED_PAYMENT_ROLE.get()
+    if trusted_role and _TRUSTED_PAYMENT_ACTOR.get() == int(actor_id):
+        role = trusted_role
+    else:
+        try:
+            role = "Admin" if await _is_admin(actor_id) else "Ustoz"
+        except Exception:
+            role = "Ustoz"
     await payment_history.record_payment(
         student_id,
         int(amount),
@@ -3332,6 +3368,7 @@ async def cmd_student_parent_payments(message: Message) -> None:
                 return
             await _send_parent_payments_single_message(message, target_children, lang)
             await _send_family_block(message, user_id, target_children, lang)
+            await _send_receipt_entry(message, target_children, lang)
             return
 
         students = self_students or parent_children
@@ -3350,9 +3387,20 @@ async def cmd_student_parent_payments(message: Message) -> None:
             recipient_name=str(students[0].get("F.I.O.") or "").strip(),
         )
         await _send_family_block(message, user_id, students, lang)
+        await _send_receipt_entry(message, students, lang)
     except Exception:
         logger.exception("Failed building payments view for user_id=%s", user_id)
         await message.answer(t("error_generic", lang))
+
+
+async def _send_receipt_entry(message: Message, students: list[dict[str, Any]], lang: str) -> None:
+    """«📎 Chek biriktirish» buttons (one per own student / child)."""
+    try:
+        from app.handlers.receipts import send_entry_buttons
+
+        await send_entry_buttons(message, students, lang)
+    except Exception:
+        logger.warning("Receipt entry buttons failed", exc_info=True)
 
 
 async def _send_family_block(

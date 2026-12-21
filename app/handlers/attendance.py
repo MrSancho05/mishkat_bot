@@ -2368,6 +2368,13 @@ async def submit_attendance(
                 )
             except Exception:
                 logger.exception("[CYCLE_FEE] Notices failed for %s %r", group_name, cycle_title)
+            # 💰 Prepaid students: the new month is paid from their advance.
+            try:
+                from app.services.payment_receipts import apply_advance_on_new_cycle
+
+                await apply_advance_on_new_cycle(bot, group_name, cycle_title, cycle_fee_items)
+            except Exception:
+                logger.exception("[ADVANCE] Auto-apply failed for %s %r", group_name, cycle_title)
 
         for sid, mark in marks_map.items():
             student = students_by_id.get(sid)

@@ -6209,6 +6209,9 @@ async def set_bot_state(key: str, value: str) -> None:
 # ----------------------------------------------------------------------
 
 
+_cycle_title_logger = logging.getLogger(__name__)
+
+
 def rename_cycle_title_sync(group_name: str, old_title: str, new_title: str) -> dict[str, int]:
     """
     Moves every SQLite key of one group's cycle from ``old_title`` to
@@ -6261,7 +6264,7 @@ def rename_cycle_title_sync(group_name: str, old_title: str, new_title: str) -> 
     try:
         conn = sqlite3.connect(str(DB_PATH), timeout=15)
     except Exception:
-        logger.exception("[CYCLE_TITLE] SQLite unavailable for %s", group)
+        _cycle_title_logger.exception("[CYCLE_TITLE] SQLite unavailable for %s", group)
         return {}
     try:
         existing = {
@@ -6273,16 +6276,220 @@ def rename_cycle_title_sync(group_name: str, old_title: str, new_title: str) -> 
             try:
                 cur = conn.execute(sql, params)
             except sqlite3.Error:
-                logger.warning("[CYCLE_TITLE] %s rename skipped", table, exc_info=True)
+                _cycle_title_logger.warning("[CYCLE_TITLE] %s rename skipped", table, exc_info=True)
                 continue
             if cur.rowcount:
                 changed[table] = int(cur.rowcount)
         conn.commit()
     finally:
         conn.close()
-    logger.info("[CYCLE_TITLE] %s: '%s' -> '%s' in SQLite %s", group, old, new, changed or "{}")
+    _cycle_title_logger.info("[CYCLE_TITLE] %s: '%s' -> '%s' in SQLite %s", group, old, new, changed or "{}")
     return changed
 
 
 async def rename_cycle_title(group_name: str, old_title: str, new_title: str) -> dict[str, int]:
     return await asyncio.to_thread(rename_cycle_title_sync, group_name, old_title, new_title)
+
+
+# ----------------------------------------------------------------------
+# 🧾 Payment receipts (Cheklar topic) + 💰 advance balance
+# ----------------------------------------------------------------------
+
+_RECEIPT_TABLES_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS payment_receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id TEXT NOT NULL,
+        student_name TEXT NOT NULL DEFAULT '',
+        group_name TEXT NOT NULL DEFAULT '',
+        amount INTEGER NOT NULL DEFAULT 0,
+        detected_amount INTEGER,
+        detected_date TEXT NOT NULL DEFAULT '',
+        is_old_date INTEGER NOT NULL DEFAULT 0,
+        receipt_file_id TEXT NOT NULL DEFAULT '',
+        receipt_file_type TEXT NOT NULL DEFAULT '',
+        target_items TEXT NOT NULL DEFAULT '[]',
+        surplus INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        submitted_by INTEGER NOT NULL DEFAULT 0,
+        submitted_by_name TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_by INTEGER NOT NULL DEFAULT 0,
+        decided_by_name TEXT NOT NULL DEFAULT '',
+        decided_at TEXT NOT NULL DEFAULT '',
+        log_chat_id INTEGER NOT NULL DEFAULT 0,
+        log_message_id INTEGER NOT NULL DEFAULT 0,
+        log_is_media INTEGER NOT NULL DEFAULT 0,
+        result TEXT NOT NULL DEFAULT ''
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS student_advance (
+        student_id TEXT PRIMARY KEY,
+        advance_balance INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT ''
+    );
+    """,
+)
+
+
+async def _ensure_receipt_tables(db: Any) -> None:
+    for sql in _RECEIPT_TABLES_SQL:
+        await db.execute(sql)
+
+
+def _receipt_row(row: Any) -> Optional[dict[str, Any]]:
+    if row is None:
+        return None
+    out = dict(row)
+    try:
+        out["target_items"] = json.loads(out.get("target_items") or "[]")
+    except (TypeError, ValueError):
+        out["target_items"] = []
+    return out
+
+
+async def create_payment_receipt(
+    student_id: str,
+    amount: int,
+    *,
+    student_name: str = "",
+    group_name: str = "",
+    detected_amount: Optional[int] = None,
+    detected_date: str = "",
+    is_old_date: bool = False,
+    receipt_file_id: str = "",
+    receipt_file_type: str = "",
+    target_items: Optional[list[dict[str, Any]]] = None,
+    surplus: int = 0,
+    submitted_by: int = 0,
+    submitted_by_name: str = "",
+) -> dict[str, Any]:
+    """New 'pending' receipt awaiting "✅ Pul tushdi" / "❌ Pul tushmadi"."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_receipt_tables(db)
+        cur = await db.execute(
+            """
+            INSERT INTO payment_receipts (
+                student_id, student_name, group_name, amount, detected_amount,
+                detected_date, is_old_date, receipt_file_id, receipt_file_type,
+                target_items, surplus, status, submitted_by, submitted_by_name, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?);
+            """,
+            (
+                str(student_id).strip(), (student_name or "").strip(), (group_name or "").strip(),
+                int(amount or 0), None if detected_amount is None else int(detected_amount),
+                (detected_date or "").strip(), 1 if is_old_date else 0,
+                (receipt_file_id or "").strip(), (receipt_file_type or "").strip(),
+                json.dumps(target_items or [], ensure_ascii=False, default=str),
+                int(surplus or 0), int(submitted_by or 0), (submitted_by_name or "").strip(),
+                now_tashkent().isoformat(),
+            ),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM payment_receipts WHERE id = ?;", (cur.lastrowid,)) as c2:
+            return _receipt_row(await c2.fetchone()) or {}
+
+
+async def get_payment_receipt(receipt_id: int) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_receipt_tables(db)
+        async with db.execute("SELECT * FROM payment_receipts WHERE id = ?;", (int(receipt_id),)) as cur:
+            return _receipt_row(await cur.fetchone())
+
+
+async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int, is_media: bool) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        await db.execute(
+            "UPDATE payment_receipts SET log_chat_id = ?, log_message_id = ?, log_is_media = ? WHERE id = ?;",
+            (int(chat_id), int(message_id), 1 if is_media else 0, int(receipt_id)),
+        )
+        await db.commit()
+
+
+async def transition_receipt_status(
+    receipt_id: int,
+    from_status: str,
+    to_status: str,
+    actor_id: int = 0,
+    actor_name: str = "",
+    result: Optional[str] = None,
+) -> bool:
+    """Atomic compare-and-set (pending -> processing -> confirmed / rejected).
+    True only for the ONE caller that won the transition (double clicks lose)."""
+    sql = "UPDATE payment_receipts SET status = ?"
+    params: list[Any] = [to_status]
+    if to_status in {"confirmed", "rejected", "processing"}:
+        sql += ", decided_by = ?, decided_by_name = ?, decided_at = ?"
+        params += [int(actor_id or 0), (actor_name or "").strip(), now_tashkent().isoformat()]
+    if result is not None:
+        sql += ", result = ?"
+        params.append(str(result))
+    sql += " WHERE id = ? AND status = ?;"
+    params += [int(receipt_id), from_status]
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        cur = await db.execute(sql, params)
+        await db.commit()
+        return cur.rowcount == 1
+
+
+async def get_advance_balance(student_id: str) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        async with db.execute(
+            "SELECT advance_balance FROM student_advance WHERE student_id = ?;", (str(student_id).strip(),)
+        ) as cur:
+            row = await cur.fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+async def add_advance_balance(student_id: str, amount: int) -> int:
+    """Credits ``amount`` (>0) to the student's advance; returns the new balance."""
+    sid = str(student_id).strip()
+    amount = int(amount or 0)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        if amount > 0:
+            await db.execute(
+                """
+                INSERT INTO student_advance (student_id, advance_balance, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(student_id) DO UPDATE SET
+                    advance_balance = advance_balance + excluded.advance_balance,
+                    updated_at = excluded.updated_at;
+                """,
+                (sid, amount, now_tashkent().isoformat()),
+            )
+            await db.commit()
+        async with db.execute(
+            "SELECT advance_balance FROM student_advance WHERE student_id = ?;", (sid,)
+        ) as cur:
+            row = await cur.fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+async def take_advance_balance(student_id: str, amount: int) -> Optional[int]:
+    """Atomically deducts ``amount`` when the balance covers it; returns the
+    remaining balance, or None (nothing deducted) when it does not."""
+    sid = str(student_id).strip()
+    amount = int(amount or 0)
+    if amount <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        cur = await db.execute(
+            "UPDATE student_advance SET advance_balance = advance_balance - ?, updated_at = ? "
+            "WHERE student_id = ? AND advance_balance >= ?;",
+            (amount, now_tashkent().isoformat(), sid, amount),
+        )
+        await db.commit()
+        if cur.rowcount != 1:
+            return None
+        async with db.execute(
+            "SELECT advance_balance FROM student_advance WHERE student_id = ?;", (sid,)
+        ) as c2:
+            row = await c2.fetchone()
+    return int(row[0] or 0) if row else 0

@@ -216,3 +216,10 @@ class FamilyLinkStates(StatesGroup):
 
     searching_target = State()
     entering_custom_relation = State()
+
+
+class ReceiptStates(StatesGroup):
+    """🧾 Payment receipt: file -> (amount) -> which month(s) -> send to Cheklar."""
+    waiting_file = State()
+    waiting_amount = State()
+    choosing_targets = State()

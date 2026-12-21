@@ -589,10 +589,13 @@ async def settle_fifo(
     group_name: str,
     student_id: str,
     amount: Optional[int] = None,
+    max_items: Optional[int] = None,
+    actor_role: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Applies ``amount`` (default: the head item's full remaining) to the queue,
-    oldest first: legacy rows are reduced / closed, cycle months go through the
+    touching at most ``max_items`` queue items (a receipt's exact target
+    list), oldest first: legacy rows are reduced / closed, cycle months go through the
     normal partial / full confirmation flow. Every settlement is written to the
     payment history; every old-month settlement sends a receipt.
     Returns {"ok", "reason", "settlements", "leftover", "applied",
@@ -625,13 +628,14 @@ async def settle_fifo(
     student_name = str(student.get("F.I.O.") or student_id).strip()
     # 🛡 An old month is never confirmed before its dates (which month) are
     # known: otherwise the student / history would only say "Avvalgi qarz".
-    undated = first_undated_legacy(queue["items"], left)
+    items = list(queue["items"][: int(max_items)] if max_items else queue["items"])
+    undated = first_undated_legacy(items, left)
     if undated is not None:
         return await dates_missing_result(undated, result)
-    role = "Admin" if await P._is_admin(actor_id) else "Ustoz"
+    role = actor_role or ("Admin" if await P._is_admin(actor_id) else "Ustoz")
     remaining_old = {i["key"]: i["due"] for i in queue["old"]}
 
-    for item in queue["items"]:
+    for item in items:
         if left <= 0:
             break
         pay = min(left, int(item["due"]))

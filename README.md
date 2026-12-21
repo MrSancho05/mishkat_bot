@@ -422,6 +422,13 @@ GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 PAYMENT_CARD_NUMBER=8600 0000 0000 0000
 PAYMENT_CARD_OWNER=Ism Familiya
 
+# --- 🧾 To'lov cheklari (admin guruhidagi "Cheklar" bo'limi, ixtiyoriy) ---
+PAYMENT_LOG_CHAT_ID=-1001234567890   # admin guruh ID
+PAYMENT_LOG_THREAD_ID=123            # "Cheklar" topic ID
+CARD_OWNER_ID=333333333              # "✅ Pul tushdi" bosadigan karta egasi
+CARD_OWNER_NAME=Karta egasi
+PAYMENT_LOG_AUTO_SEND=true
+
 # --- Dars davomiyligi (eskalatsiya hisobi uchun, daqiqa) ---
 LESSON_DURATION_MINUTES=90
 
@@ -456,6 +463,9 @@ CENTER_LONGITUDE=69.0000
 | `GEMINI_FALLBACK_MODEL` | — | Zaxira model |
 | `PAYMENT_CARD_NUMBER` / `CARD_NUMBER` | — | Bo‘sh bo‘lsa karta qatori chiqmaydi |
 | `PAYMENT_CARD_OWNER` / `CARD_OWNER` | — | Karta egasi |
+| `PAYMENT_LOG_CHAT_ID`, `PAYMENT_LOG_THREAD_ID` | — | Cheklar yuboriladigan guruh / topic (bo‘lmasa karta egasi yoki asosiy admin lichkasiga) |
+| `CARD_OWNER_ID`, `CARD_OWNER_NAME` | — | Chekda belgilanadigan va «✅ Pul tushdi / ❌ Pul tushmadi» bosa oladigan karta egasi (Adminlar ham bosa oladi) |
+| `PAYMENT_LOG_AUTO_SEND` | — | Standart: `true` |
 | `LESSON_DURATION_MINUTES` | — | Standart: 90 |
 | `BACKUP_CHAT_ID`, `BACKUP_THREAD_ID` | — | Arxiv hisobot manzili (bo‘lmasa birinchi admin) |
 | `CENTER_*` | — | Mehmonlar uchun markaz ma'lumotlari (bo‘shlari ko‘rsatilmaydi) |

@@ -1754,6 +1754,9 @@ def student_actions_kb(
     )
     if has_family_links:
         builder.row(_btn(fin_ft("fam_btn_manage", lang), f"fam:manage:{student_id}"))
+    builder.row(
+        _btn("📎 Чек бириктириш" if lang == "cyrl" else "📎 Chek biriktirish", f"rcpt:start:{student_id}")
+    )
     tail = [_btn(_lbl("show_links", lang), f"stu_act:links:{student_id}")]
     if not has_device:
         tail.append(

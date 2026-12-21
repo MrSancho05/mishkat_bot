@@ -10,6 +10,7 @@ from app.config import BOT_TOKEN
 from app.database import init_db
 from app.errors import on_unhandled_error
 from app.handlers.ai import media_router as ai_media_router
+from app.handlers.receipts import router as receipts_router
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
 from app.handlers.attendance import router as attendance_router
@@ -170,6 +171,9 @@ async def main() -> None:
     # FIRST: voice / audio / video notes of AI users (Admin, Ustoz, Talaba,
     # Ota-ona). A voice command clears any half-finished form (FSM) and runs;
     # everyone else falls through untouched (SkipHandler).
+    # 🧾 Payment receipts: the file step (photo / PDF) must win over the AI
+    # media router; pay_ok / pay_no come from the admin «Cheklar» topic.
+    dp.include_router(receipts_router)
     dp.include_router(ai_media_router)
     dp.include_router(start_router)
     # 👁 Kuzatuvchi: observer status + admin «👁 Kuzatuvchilar» panel.

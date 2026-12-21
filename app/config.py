@@ -70,6 +70,38 @@ if MAIN_ADMIN_ID is not None and MAIN_ADMIN_ID not in ADMIN_IDS:
     ADMIN_IDS.insert(0, MAIN_ADMIN_ID)
 
 
+
+# ----------------------------------------------------------------------
+# 🧾 Payment receipts -> admin group "Cheklar" topic (all optional)
+# ----------------------------------------------------------------------
+
+
+def _optional_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on", "ha"}
+
+
+# Private admin group (-100...) and its "Cheklar" topic (message_thread_id).
+PAYMENT_LOG_CHAT_ID: int | None = _optional_int("PAYMENT_LOG_CHAT_ID")
+PAYMENT_LOG_THREAD_ID: int | None = _optional_int("PAYMENT_LOG_THREAD_ID")
+# The person who sees the card balance and presses "✅ Pul tushdi".
+CARD_OWNER_ID: int | None = _optional_int("CARD_OWNER_ID")
+CARD_OWNER_NAME: str = os.getenv("CARD_OWNER_NAME", "").strip() or "Karta egasi"
+# Post every submitted / attached receipt to the topic automatically.
+PAYMENT_LOG_AUTO_SEND: bool = _env_bool("PAYMENT_LOG_AUTO_SEND", True)
+
 # ----------------------------------------------------------------------
 # Mishkat AI Assistant (Google Gemini via the google-genai SDK)
 # ----------------------------------------------------------------------
