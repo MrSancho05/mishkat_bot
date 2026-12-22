@@ -4,7 +4,7 @@ Guest (unverified new user) experience + Admin course catalog management.
 Guest menu (shown after language selection to users without an approved role):
     📚 Kurslarimiz | ✍️ Kursga yozilish | 📍 Manzil va aloqa | 🌐 Tilni o'zgartirish
 
-Admin menu: 📚 Kurslarni boshqarish (add / edit price / activate / delete, leads).
+Admin menu: 📚 Kurslar (add / edit price / activate / delete, leads).
 """
 
 import html
@@ -55,7 +55,7 @@ from app.keyboards import (
     pair_buttons,
     share_phone_reply_kb,
 )
-from app.locales import t
+from app.locales import button_texts, t
 from app.sheets import get_sheets_manager
 from app.states import CourseManageStates, GuestLeadStates
 from app.utils import (
@@ -76,7 +76,7 @@ SIGNATURE = {
 COURSES_TEXTS = {t("menu_guest_courses", "latn"), t("menu_guest_courses", "cyrl")}
 ENROLL_TEXTS = {t("menu_guest_enroll", "latn"), t("menu_guest_enroll", "cyrl")}
 CONTACT_TEXTS = {t("menu_guest_contact", "latn"), t("menu_guest_contact", "cyrl")}
-ADMIN_COURSES_TEXTS = {t("menu_admin_courses", "latn"), t("menu_admin_courses", "cyrl")}
+ADMIN_COURSES_TEXTS = button_texts("menu_admin_courses")
 CANCEL_TEXTS = {t("btn_cancel", "latn"), t("btn_cancel", "cyrl")}
 BACK_TEXTS = {t("btn_back", "latn"), t("btn_back", "cyrl")}
 

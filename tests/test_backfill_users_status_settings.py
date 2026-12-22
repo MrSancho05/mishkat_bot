@@ -13,12 +13,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app import database
-from app.locales import t
+from app.locales import button_texts, t
 from app.services import lesson_backfill as LB
 from app.services import user_status as U
 from tests.conftest import FakeWS, cycle_rows, make_manager
 
 TODAY = date(2026, 12, 22)
+U_BUTTONS = button_texts("menu_admin_users_status")
 GROUP = "Backfill Kids"
 TAB = f"{GROUP}_2026"
 GROUP_ROW = {
@@ -326,13 +327,12 @@ def test_last_active_is_tracked_and_panel_is_admin_only(monkeypatch):
 
 
 def test_admin_menu_shows_users_status():
-    from app.keyboards import admin_menu_kb, admin_more_menu_kb
+    from app.keyboards import admin_menu_kb
 
-    for kb in (admin_menu_kb("latn"), admin_more_menu_kb("latn")):
-        labels = [b.text for row in kb.keyboard for b in row]
-        assert "👥 Foydalanuvchilar holati" in labels
     labels = [b.text for row in admin_menu_kb("latn").keyboard for b in row]
-    assert t("btn_change_lang", "latn") in labels and t("menu_more", "latn") in labels
+    assert "👥 Foydalanuvchilar" in labels
+    # Old keyboards still on screen keep working.
+    assert "👥 Foydalanuvchilar holati" in U_BUTTONS
 
 
 # ----------------------------------------------------------------------
@@ -360,7 +360,7 @@ def test_student_and_parent_keyboards_use_general_settings():
         assert "🌐 Til" not in flat and "🌐 Тил" not in flat
         assert t("menu_profile", "latn") not in flat and t("menu_profile", "cyrl") not in flat
     assert "⚙️ Умумий созламалар" in [x for row in _labels(student_menu_kb("cyrl")) for x in row]
-    assert _labels(student_menu_kb("latn", True))[-1] == [t("btn_switch_to_parent", "latn")]
+    assert _labels(student_menu_kb("latn", True)) == _labels(student_menu_kb("latn"))
 
 
 def test_general_settings_shows_profile_and_language_buttons(monkeypatch):

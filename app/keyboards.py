@@ -338,48 +338,31 @@ def build_dual_role_approval_kb(
 
 
 def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """Simplified admin home: 6 main sections + ➕ Boshqa (everything else)."""
+    """
+    Admin home: the daily actions on a 2-column grid. The "🔄 Rolni
+    almashtirish" row is appended on send (app.services.role_switch).
+    """
     builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_admin_attendance", lang)),
-        KeyboardButton(text=t("menu_admin_students", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_admin_groups", lang)),
-        KeyboardButton(text=t("menu_admin_money", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_admin_manage_teachers", lang)),
-        KeyboardButton(text=t("menu_admin_reports", lang)),
-    )
-    builder.row(KeyboardButton(text=t("menu_admin_users_status", lang)))
-    builder.row(
-        KeyboardButton(text=t("menu_more", lang)),
-        KeyboardButton(text=t("btn_change_lang", lang)),
-    )
+    for left, right in (
+        ("menu_admin_attendance", "menu_admin_money"),
+        ("menu_admin_students", "menu_admin_groups"),
+        ("menu_admin_manage_teachers", "menu_admin_reports"),
+        ("menu_admin_users_status", "menu_more"),
+    ):
+        builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
 def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """➕ Boshqa (admin): every older admin section stays one tap away."""
+    """➕ Boshqa (admin): everything that is not on the home screen."""
     builder = ReplyKeyboardBuilder()
-    builder.row(KeyboardButton(text=t("menu_admin_users_status", lang)))
-    builder.row(
-        KeyboardButton(text=t("menu_announcement", lang)),
-        KeyboardButton(text=t("menu_homework", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_admin_manage_admins", lang)),
-        KeyboardButton(text=t("btn_archive_group", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_admin_courses", lang)),
-        KeyboardButton(text=t("menu_profile", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("btn_admin_observers", lang)),
-        KeyboardButton(text=t("menu_year_rollover", lang)),
-    )
+    for left, right in (
+        ("menu_announcement", "menu_homework"),
+        ("menu_admin_manage_admins", "btn_admin_observers"),
+        ("menu_admin_courses", "btn_archive_group"),
+        ("menu_year_rollover", "menu_general_settings"),
+    ):
+        builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 
@@ -429,6 +412,7 @@ def student_menu_kb(
     Talaba: [👥 Mening guruhim | 📅 Dars jadvali]
             [💳 To'lov va qarzlar | ⚙️ Umumiy sozlamalar]
     (⚙️ Umumiy sozlamalar = 👤 Ma'lumotlarim / o'zgartirish + 🌐 Til).
+    Dual-role users get "🔄 Rolni almashtirish" on send (services.role_switch).
     """
     builder = ReplyKeyboardBuilder()
     builder.row(
@@ -439,8 +423,6 @@ def student_menu_kb(
         KeyboardButton(text=t("menu_student_payments", lang)),
         KeyboardButton(text=t("menu_general_settings", lang)),
     )
-    if has_dual_role:
-        builder.row(KeyboardButton(text=t("btn_switch_to_parent", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
@@ -457,8 +439,6 @@ def parent_menu_kb(
         KeyboardButton(text=t("menu_parent_payments", lang)),
     )
     builder.row(KeyboardButton(text=t("menu_general_settings", lang)))
-    if has_dual_role:
-        builder.row(KeyboardButton(text=t("btn_switch_to_student", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
@@ -514,12 +494,14 @@ MAIN_ROLE_CHOICES: tuple[str, ...] = ("admin", "teacher", "student", "parent")
 
 
 def main_admin_role_switch_kb(
-    current_role: str = "admin", lang: str = "latn"
+    current_role: str = "admin",
+    lang: str = "latn",
+    roles: tuple[str, ...] = MAIN_ROLE_CHOICES,
 ) -> InlineKeyboardMarkup:
-    """Main admin only: 👑 Admin / 👨‍🏫 Ustoz / 🎓 Talaba / 👨‍👩‍👧 Ota-ona (2 per row)."""
+    """Role picker (2 per row) with the roles this user may switch to."""
     builder = InlineKeyboardBuilder()
     buttons: list[InlineKeyboardButton] = []
-    for role in MAIN_ROLE_CHOICES:
+    for role in roles:
         label = t(f"role_switch_{role}", lang)
         if role == current_role:
             label = f"✅ {label}"

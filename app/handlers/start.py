@@ -32,7 +32,8 @@ from app.utils import (
     make_group_join_slug,
     now_tashkent,
 )
-from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ, is_main_admin
+from app.services import role_switch
+from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ
 from app.database import (
     get_group_name_by_tg_chat_id,
     set_group_tg_chat_id,
@@ -67,7 +68,6 @@ from app.database import (
 )
 from app.debt_view import format_uzs, get_group_monthly_fee
 from app.keyboards import (
-    MAIN_ROLE_CHOICES,
     main_admin_role_switch_kb,
     build_dual_role_approval_kb,
     cancel_reply_kb,
@@ -3057,23 +3057,24 @@ async def handle_switch_active_role(
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_(MAIN_ROLE_SWITCH_TEXTS))
 async def cmd_main_admin_role_switch(message: Message, state: FSMContext) -> None:
-    """Role picker for the MAIN admin only; everyone else is refused."""
+    """Role picker for admins and multi-role users; everyone else is refused."""
     if not message.from_user:
         return
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    if not is_main_admin(user_id):
-        logger.warning("Role switch refused for non-main admin %s", user_id)
+    roles = await role_switch.switchable_roles(user_id)
+    if not roles:
+        logger.warning("Role switch refused for %s", user_id)
         await message.answer(t("role_switch_forbidden", lang), parse_mode="HTML")
         return
     await state.clear()
     db_user = await get_user(user_id)
-    current = str((db_user or {}).get("active_role") or "admin")
-    if current not in MAIN_ROLE_CHOICES:
-        current = "admin"
+    current = str((db_user or {}).get("active_role") or (db_user or {}).get("role") or "")
+    if current not in roles:
+        current = roles[0]
     await message.answer(
         t("role_switch_prompt", lang),
-        reply_markup=main_admin_role_switch_kb(current, lang),
+        reply_markup=main_admin_role_switch_kb(current, lang, roles),
         parse_mode="HTML",
     )
 
@@ -3086,8 +3087,9 @@ async def cb_main_admin_role_switch(
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not is_main_admin(user_id):
-        # Secondary admins / other users can never switch roles.
+    roles = await role_switch.switchable_roles(user_id)
+    if not roles:
+        # Single-role, non-admin users can never switch roles.
         await callback.answer(
             re.sub(r"<[^>]+>", "", t("role_switch_forbidden", lang)), show_alert=True
         )
@@ -3098,14 +3100,21 @@ async def cb_main_admin_role_switch(
             await callback.message.edit_text(t("role_switch_cancelled", lang))
         await callback.answer()
         return
-    if role not in MAIN_ROLE_CHOICES:
+    if role not in roles:
         await callback.answer()
         return
     db_role = role
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE users SET active_role = ? WHERE telegram_id = ?;", (db_role, user_id)
-        )
+        if "admin" in roles:
+            await db.execute(
+                "UPDATE users SET active_role = ? WHERE telegram_id = ?;", (db_role, user_id)
+            )
+        else:
+            # Same as the old Talaba / Ota-ona switch: both columns follow.
+            await db.execute(
+                "UPDATE users SET active_role = ?, role = ? WHERE telegram_id = ?;",
+                (db_role, db_role, user_id),
+            )
         await db.commit()
     sheets_mgr = sheets or get_sheets_manager()
     display_name = callback.from_user.full_name or "Admin"

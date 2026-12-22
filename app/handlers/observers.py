@@ -49,7 +49,8 @@ async def cmd_observer_status(message: Message, state: FSMContext) -> None:
         return
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    if not await is_observer(user_id):
+    # Admins previewing the Kuzatuvchi menu may open the status screen too.
+    if not await is_observer(user_id) and not await _is_admin(user_id):
         await message.answer(t("observer_not_found", lang), parse_mode="HTML")
         return
     await state.clear()

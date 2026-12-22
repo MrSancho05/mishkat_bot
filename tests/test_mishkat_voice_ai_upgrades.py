@@ -865,7 +865,6 @@ def test_main_admin_role_toggle(monkeypatch):
     monkeypatch.setattr(config, "is_main_admin", lambda uid: False)
     assert run(ai.tool_prepare_role_toggle(ctx, "teacher"))["error"] == "only_main_admin_can_switch_roles"
     monkeypatch.setattr(config, "is_main_admin", lambda uid: int(uid) == 1)
-    monkeypatch.setattr(start_mod, "is_main_admin", lambda uid: int(uid) == 1)
 
     async def welcome(*_a):
         return "Xush kelibsiz"

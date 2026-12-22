@@ -47,7 +47,7 @@ def test_teacher_menu_exactly_four_buttons():
 
 def test_admin_menu_sections():
     labels = _labels(admin_menu_kb("latn"))
-    for text in ("📋 Yo‘qlama", "👥 Talabalar & Zaxira", "📚 Guruhlar", "💳 To‘lovlar & Qarzdorlar",
+    for text in ("📋 Yo‘qlama", "👥 Talabalar & Zaxira", "📚 Guruhlar", "💳 To‘lovlar & Qarz",
                  "👨‍🏫 Ustozlar", "📊 Hisobotlar", "➕ Boshqa"):
         assert text in labels
     more = _labels(admin_more_menu_kb("latn"))

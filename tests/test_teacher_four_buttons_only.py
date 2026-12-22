@@ -377,10 +377,10 @@ def test_main_admin_in_teacher_mode_keeps_role_switch():
 
 def test_admin_menu_and_boshqa_unchanged(world):
     admin_labels = _labels(admin_menu_kb("latn"))
-    assert t("menu_more", "latn") in admin_labels and t("btn_change_lang", "latn") in admin_labels
+    assert t("menu_more", "latn") in admin_labels and t("btn_change_lang", "latn") not in admin_labels
     more = _labels(admin_more_menu_kb("latn"))
     for key in ("menu_announcement", "menu_homework", "menu_admin_manage_admins", "btn_archive_group",
-                "menu_admin_courses", "menu_profile", "btn_admin_observers", "menu_year_rollover", "btn_home"):
+                "menu_admin_courses", "menu_general_settings", "btn_admin_observers", "menu_year_rollover", "btn_home"):
         assert t(key, "latn") in more
     bot = FakeBot()
     asyncio.run(menus.cmd_more_menu(_msg(bot, ADMIN, "➕ Boshqa"), FakeState()))

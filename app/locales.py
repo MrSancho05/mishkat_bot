@@ -665,7 +665,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_guest_courses": "📚 Kurslarimiz",
         "menu_guest_enroll": "✍️ Kursga yozilish",
         "menu_guest_contact": "📍 Manzil va aloqa",
-        "menu_admin_courses": "📚 Kurslarni boshqarish",
+        "menu_admin_courses": "📚 Kurslar",
         "guest_welcome": (
             "Assalomu alaykum, <b>{name}</b>! 🌟\n\n"
             "<b>Mishkat NTM</b>ning rasmiy botiga xush kelibsiz!\n\n"
@@ -973,14 +973,14 @@ TEXTS: dict[str, dict[str, str]] = {
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
         "menu_more": "➕ Boshqa",
-        "menu_admin_users_status": "👥 Foydalanuvchilar holati",
+        "menu_admin_users_status": "👥 Foydalanuvchilar",
         "menu_general_settings": "⚙️ Umumiy sozlamalar",
         "general_settings_title": "⚙️ <b>Umumiy sozlamalar</b>\n\nKerakli bo‘limni tanlang:",
         "btn_settings_profile": "👤 Ma'lumotlarim / o'zgartirish",
         "btn_settings_lang": "🌐 Til",
         "btn_home": "🏠 Asosiy menyu",
         "menu_teacher_salary": "💰 Oylik / Darslarim",
-        "menu_admin_money": "💳 To‘lovlar & Qarzdorlar",
+        "menu_admin_money": "💳 To‘lovlar & Qarz",
         "menu_admin_reports": "📊 Hisobotlar",
         "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
         "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash yoki qarzdorlar ro‘yxati:",
@@ -992,7 +992,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Boshqa masalalar bo‘yicha administratorga murojaat qiling."
         ),
         "teacher_scope_blocked_short": "🔒 Bu bo‘lim Ustoz uchun yopiq.",
-        "menu_year_rollover": "🔁 Yil almashuvi",
+        "menu_year_rollover": "🔄 Yil almashuvi",
         "year_rollover_confirm": "🔁 <b>Yil almashuvi: {old} → {new}</b>\n\nNima bo‘ladi:\n• Har bir faol guruh uchun <b>_{new}</b> jadvali ochiladi\n• Faol talabalar, dars jadvali va qarzlar o‘tkaziladi\n• <b>_{old}</b> jadvallari yashiriladi (o‘chirilmaydi)\n\nBoshlaymizmi?",
         "year_rollover_yes": "✅ Ha, boshlash",
         "year_rollover_no": "❌ Bekor qilish",
@@ -1016,9 +1016,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "role_switch_teacher": "👨‍🏫 Ustoz",
         "role_switch_student": "🎓 Talaba",
         "role_switch_parent": "👨‍👩‍👧 Ota-ona",
+        "role_switch_observer": "👁 Kuzatuvchi",
         "role_switch_done": "✅ Rol almashtirildi: <b>{role}</b>",
         "role_switch_cancelled": "❌ Rolni almashtirish bekor qilindi.",
-        "role_switch_forbidden": "⛔️ Rolni almashtirish faqat asosiy admin uchun mavjud.",
+        "role_switch_forbidden": "⛔️ Rolni almashtirish faqat adminlar va bir nechta rolga ega foydalanuvchilar uchun.",
         "group_edit_extra_info": (
             "📅 Boshlanish sanasi: <b>{start}</b>\n"
             "💬 Guruh chat ID: <code>{chat}</code>"
@@ -2383,7 +2384,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_guest_courses": "📚 Курсларимиз",
         "menu_guest_enroll": "✍️ Курсга ёзилиш",
         "menu_guest_contact": "📍 Манзил ва алоқа",
-        "menu_admin_courses": "📚 Курсларни бошқариш",
+        "menu_admin_courses": "📚 Курслар",
         "guest_welcome": (
             "Ассалому алайкум, <b>{name}</b>! 🌟\n\n"
             "<b>Мишкат НТМ</b>нинг расмий ботига хуш келибсиз!\n\n"
@@ -2691,14 +2692,14 @@ TEXTS: dict[str, dict[str, str]] = {
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",
         "menu_more": "➕ Бошқа",
-        "menu_admin_users_status": "👥 Фойдаланувчилар ҳолати",
+        "menu_admin_users_status": "👥 Фойдаланувчилар",
         "menu_general_settings": "⚙️ Умумий созламалар",
         "general_settings_title": "⚙️ <b>Умумий созламалар</b>\n\nКеракли бўлимни танланг:",
         "btn_settings_profile": "👤 Маълумотларим / ўзгартириш",
         "btn_settings_lang": "🌐 Тил",
         "btn_home": "🏠 Асосий меню",
         "menu_teacher_salary": "💰 Ойлик / Дарсларим",
-        "menu_admin_money": "💳 Тўловлар & Қарздорлар",
+        "menu_admin_money": "💳 Тўловлар & Қарз",
         "menu_admin_reports": "📊 Ҳисоботлар",
         "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
         "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш ёки қарздорлар рўйхати:",
@@ -2710,7 +2711,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "Бошқа масалалар бўйича администраторга мурожаат қилинг."
         ),
         "teacher_scope_blocked_short": "🔒 Бу бўлим Устоз учун ёпиқ.",
-        "menu_year_rollover": "🔁 Йил алмашуви",
+        "menu_year_rollover": "🔄 Йил алмашуви",
         "year_rollover_confirm": "🔁 <b>Йил алмашуви: {old} → {new}</b>\n\nНима бўлади:\n• Ҳар бир фаол гуруҳ учун <b>_{new}</b> жадвали очилади\n• Фаол талабалар, дарс жадвали ва қарзлар ўтказилади\n• <b>_{old}</b> жадваллари яширилади (ўчирилмайди)\n\nБошлаймизми?",
         "year_rollover_yes": "✅ Ҳа, бошлаш",
         "year_rollover_no": "❌ Бекор қилиш",
@@ -2734,9 +2735,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "role_switch_teacher": "👨‍🏫 Устоз",
         "role_switch_student": "🎓 Талаба",
         "role_switch_parent": "👨‍👩‍👧 Ота-она",
+        "role_switch_observer": "👁 Кузатувчи",
         "role_switch_done": "✅ Рол алмаштирилди: <b>{role}</b>",
         "role_switch_cancelled": "❌ Ролни алмаштириш бекор қилинди.",
-        "role_switch_forbidden": "⛔️ Ролни алмаштириш фақат асосий админ учун мавжуд.",
+        "role_switch_forbidden": "⛔️ Ролни алмаштириш фақат админлар ва бир нечта ролга эга фойдаланувчилар учун.",
         "group_edit_extra_info": (
             "📅 Бошланиш санаси: <b>{start}</b>\n"
             "💬 Гуруҳ чат ID: <code>{chat}</code>"
@@ -3639,6 +3641,22 @@ LEGACY_BUTTON_TEXTS: dict[str, tuple[str, ...]] = {
         "🌐 Tilni o‘zgartirish",
         "🌐 Tilni o'zgartirish",
         "🌐 Тилни ўзгартириш",
+    ),
+    "menu_admin_money": (
+        "💳 To‘lovlar & Qarzdorlar",
+        "💳 Тўловлар & Қарздорлар",
+    ),
+    "menu_admin_users_status": (
+        "👥 Foydalanuvchilar holati",
+        "👥 Фойдаланувчилар ҳолати",
+    ),
+    "menu_admin_courses": (
+        "📚 Kurslarni boshqarish",
+        "📚 Курсларни бошқариш",
+    ),
+    "menu_year_rollover": (
+        "🔁 Yil almashuvi",
+        "🔁 Йил алмашуви",
     ),
     "menu_admin_students": (
         "👥 Talabalar",
