@@ -362,6 +362,9 @@ async def _exec_group_start_date(bot: Any, actor_id: int, actor_name: str, paylo
     start_str = effective.strftime("%d.%m.%Y")
     await upsert_group_counter(canonical, lesson_count=elapsed)
     await database.set_group_start_date(canonical, start_str)
+    from app.services.lesson_backfill import schedule_group_backfill
+
+    schedule_group_backfill(bot, canonical)
     await log_audit_event(
         actor_id=actor_id,
         action=AUDIT_GROUP_EDITED,

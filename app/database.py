@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 import aiosqlite
@@ -191,6 +191,8 @@ async def init_db() -> None:
             "ALTER TABLE users ADD COLUMN roles TEXT;",
             "ALTER TABLE users ADD COLUMN active_role TEXT;",
             "ALTER TABLE users ADD COLUMN phone TEXT;",
+            # 👥 Foydalanuvchilar holati: last interaction (any message / button).
+            "ALTER TABLE users ADD COLUMN last_active_at TEXT;",
         ):
             try:
                 await db.execute(alter_user_sql)
@@ -6493,3 +6495,144 @@ async def take_advance_balance(student_id: str, amount: int) -> Optional[int]:
         ) as c2:
             row = await c2.fetchone()
     return int(row[0] or 0) if row else 0
+
+
+
+# ----------------------------------------------------------------------
+# 📅 Student enrollment dates (auto-attendance eligibility)
+# ----------------------------------------------------------------------
+# joined_from = first lesson date the student counts in; from_cycle_start = 1
+# for "📚 Oy boshidan beri o‘qiydi" (every lesson of `cycle_title` counts).
+
+_ENROLLMENT_SQL = """
+CREATE TABLE IF NOT EXISTS student_enrollments (
+    student_id TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    cycle_title TEXT NOT NULL DEFAULT '',
+    joined_from TEXT NOT NULL DEFAULT '',
+    from_cycle_start INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, group_name)
+);
+"""
+
+
+async def record_student_enrollment(
+    student_id: str,
+    group_name: str,
+    cycle_title: str = "",
+    joined_from: Optional[date] = None,
+    from_cycle_start: bool = False,
+) -> None:
+    """Upserts when a student joined a group (latest enrollment wins)."""
+    sid = str(student_id or "").strip()
+    key = _lesson_key(group_name)
+    if not sid or not key:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_ENROLLMENT_SQL)
+        await db.execute(
+            """
+            INSERT INTO student_enrollments
+                (student_id, group_name, cycle_title, joined_from, from_cycle_start, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id, group_name) DO UPDATE SET
+                cycle_title = excluded.cycle_title,
+                joined_from = excluded.joined_from,
+                from_cycle_start = excluded.from_cycle_start,
+                created_at = excluded.created_at;
+            """,
+            (
+                sid, key, str(cycle_title or "").strip(),
+                joined_from.isoformat() if joined_from else "",
+                1 if from_cycle_start else 0, now_tashkent().isoformat(),
+            ),
+        )
+        await db.commit()
+
+
+async def get_group_enrollments(group_name: str) -> dict[str, dict[str, Any]]:
+    """{student_id: {"cycle_title", "joined_from": date|None, "from_cycle_start": bool}}."""
+    key = _lesson_key(group_name)
+    if not key:
+        return {}
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_ENROLLMENT_SQL)
+        async with db.execute(
+            "SELECT student_id, cycle_title, joined_from, from_cycle_start "
+            "FROM student_enrollments WHERE group_name = ?;",
+            (key,),
+        ) as cur:
+            rows = await cur.fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for sid, title, joined, from_start in rows:
+        try:
+            joined_d = date.fromisoformat(str(joined)) if joined else None
+        except ValueError:
+            joined_d = None
+        out[str(sid)] = {
+            "cycle_title": str(title or ""),
+            "joined_from": joined_d,
+            "from_cycle_start": bool(from_start),
+        }
+    return out
+
+
+async def list_cancelled_lessons(group_name: str) -> set[tuple[str, int]]:
+    """{(YYYY-MM-DD, session)} of the group's teacher-cancelled lessons."""
+    key = _lesson_key(group_name)
+    if not key:
+        return set()
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT lesson_date, session FROM cancelled_lessons WHERE group_name = ?;", (key,)
+        ) as cur:
+            rows = await cur.fetchall()
+    return {(str(d).strip(), int(s or 0)) for d, s in rows}
+
+
+# ----------------------------------------------------------------------
+# 👥 Foydalanuvchilar holati: activity
+# ----------------------------------------------------------------------
+
+_last_touch: dict[int, float] = {}
+TOUCH_INTERVAL_SECONDS = 300
+
+
+async def touch_user_activity(telegram_id: int, force: bool = False) -> bool:
+    """users.last_active_at = now (Tashkent ISO). Throttled to one write per
+    user per 5 minutes; True when a row was updated."""
+    import time as _t
+
+    try:
+        tid = int(telegram_id)
+    except (TypeError, ValueError):
+        return False
+    now_mono = _t.monotonic()
+    if not force and now_mono - _last_touch.get(tid, -1e9) < TOUCH_INTERVAL_SECONDS:
+        return False
+    _last_touch[tid] = now_mono
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "UPDATE users SET last_active_at = ? WHERE telegram_id = ?;",
+            (now_tashkent().isoformat(), tid),
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def get_users_activity() -> dict[int, dict[str, Any]]:
+    """{telegram_id: {"role", "roles", "full_name", "phone", "linked_student_id", "last_active_at"}}."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT telegram_id, role, roles, active_role, full_name, phone, "
+            "linked_student_id, last_active_at FROM users;"
+        ) as cur:
+            rows = await cur.fetchall()
+    out: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        item = dict(r)
+        item["roles"] = _parse_roles_list(item.get("roles"), item.get("role"))
+        out[int(item["telegram_id"])] = item
+    return out

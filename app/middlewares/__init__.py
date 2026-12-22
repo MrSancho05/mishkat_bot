@@ -881,3 +881,29 @@ class ObserverMirrorRequestMiddleware(BaseRequestMiddleware):
         except Exception:
             _mw_logger.debug("observer mirror hook failed", exc_info=True)
         return result
+
+
+# ----------------------------------------------------------------------
+# 👥 Foydalanuvchilar holati: users.last_active_at on every interaction
+# ----------------------------------------------------------------------
+
+
+class ActivityTouchMiddleware(BaseMiddleware):
+    """Stamps users.last_active_at for every private message / button press
+    (throttled per user, never blocks or fails the update)."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = getattr(event, "from_user", None)
+        if user is not None and not getattr(user, "is_bot", False):
+            try:
+                from app.database import touch_user_activity
+
+                await touch_user_activity(user.id)
+            except Exception:
+                _mw_logger.debug("activity touch failed", exc_info=True)
+        return await handler(event, data)

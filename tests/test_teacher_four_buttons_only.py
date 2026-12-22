@@ -426,10 +426,11 @@ def test_main_admin_gets_role_switch_row_on_teacher_menu():
 
 def test_student_parent_observer_guest_unaffected(world):
     assert _labels(get_main_menu_kb("student", "latn")) == _labels(student_menu_kb("latn"))
-    assert t("menu_profile", "latn") in _labels(student_menu_kb("latn"))
-    assert t("btn_change_lang", "latn") in _labels(student_menu_kb("latn"))
-    assert t("menu_profile", "latn") in _labels(parent_menu_kb("latn"))
-    assert t("btn_change_lang", "latn") in _labels(parent_menu_kb("latn"))
+    # ⚙️ Umumiy sozlamalar replaces the separate Ma'lumotlarim / 🌐 Til buttons
+    # (old keyboards still on screen keep working through their handlers).
+    for kb in (student_menu_kb("latn"), parent_menu_kb("latn")):
+        assert t("menu_general_settings", "latn") in _labels(kb)
+        assert t("btn_change_lang", "latn") not in _labels(kb)
     assert _labels(observer_menu_kb("latn")) == [t("menu_observer_status", "latn"), t("btn_change_lang", "latn")]
     bot = FakeBot()
     for uid in (STUDENT, PARENT, GUEST, OBSERVER):

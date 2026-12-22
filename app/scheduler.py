@@ -3206,6 +3206,22 @@ async def scheduler_watchdog(scheduler: AsyncIOScheduler, bot: Bot) -> None:
             logger.exception("[SCHEDULER] Watchdog check failed")
 
 
+async def reconcile_held_lessons_job(bot: Bot) -> int:
+    """
+    Fills every held-but-blank lesson date of the active cycles (✅ for the
+    enrolled students, Sheets + SQLite, silently). Up to 23:45 only past days
+    count (today's lesson still belongs to the teacher / the escalation);
+    the 23:50 run includes today.
+    """
+    from app.services.lesson_backfill import reconcile_all_groups
+
+    now = now_tashkent()
+    include_today = (now.hour, now.minute) >= (23, 45)
+    filled = await reconcile_all_groups(bot, include_today=include_today, today=now.date())
+    logger.info("[LESSON_BACKFILL] pass done (today=%s): %s lesson(s) filled", include_today, filled)
+    return filled
+
+
 def start_scheduler(bot: Bot) -> AsyncIOScheduler:
     """setup_scheduler + error/missed listener + start (used by main.py)."""
     from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
@@ -3297,6 +3313,19 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         replace_existing=True,
         max_instances=1,
         coalesce=True,
+    )
+    # 📅 Held lessons are never left blank: start-up catch-up (past dates) and
+    # a nightly pass that also covers today's lessons.
+    scheduler.add_job(
+        reconcile_held_lessons_job,
+        trigger=CronTrigger(hour=23, minute=50, timezone=TZ),
+        next_run_time=now_tz + timedelta(seconds=150),
+        args=[bot],
+        id="reconcile_held_lessons",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
     )
     scheduler.add_job(
         year_end_rollover_job,

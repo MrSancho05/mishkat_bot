@@ -11,6 +11,7 @@ from app.database import init_db
 from app.errors import on_unhandled_error
 from app.handlers.ai import media_router as ai_media_router
 from app.handlers.receipts import router as receipts_router
+from app.handlers.users_status import router as users_status_router
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
 from app.handlers.attendance import router as attendance_router
@@ -37,6 +38,7 @@ from app.middlewares import (
     LoadingFeedbackMiddleware,
     LoadingTouchTrackerRequestMiddleware,
     ObserverMirrorRequestMiddleware,
+    ActivityTouchMiddleware,
     ObserverReadOnlyMiddleware,
     TeacherScopeMiddleware,
 )
@@ -141,6 +143,9 @@ async def main() -> None:
     fsm_switch = FsmSwitchMiddleware()
     in_flight = InFlightLockMiddleware()
     observer_guard = ObserverReadOnlyMiddleware()
+    # 👥 users.last_active_at (Admin «Foydalanuvchilar holati»), every role.
+    activity_touch = ActivityTouchMiddleware()
+    dp.message.outer_middleware(activity_touch)
     # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
     dp.message.outer_middleware(observer_guard)
     # 👨‍🏫 Ustoz: only the 4 core sections (admins are never restricted).
@@ -167,6 +172,7 @@ async def main() -> None:
     # Layer 2: slow buttons answer "⏳ Ma'lumotlar yuklanmoqda..." at once and
     # swap their keyboard for "⏳ Yuklanmoqda..." (restored if left untouched).
     dp.callback_query.outer_middleware(LoadingFeedbackMiddleware())
+    dp.callback_query.outer_middleware(activity_touch)
 
     # FIRST: voice / audio / video notes of AI users (Admin, Ustoz, Talaba,
     # Ota-ona). A voice command clears any half-finished form (FSM) and runs;
@@ -183,6 +189,8 @@ async def main() -> None:
     # 📜 To'lov tarixi + 🔗 Ota–Bola family links (own callbacks / FSM states).
     dp.include_router(family_history_router)
     dp.include_router(menus_router)
+    # 👥 Foydalanuvchilar holati (Admin): connected / inactive / not connected.
+    dp.include_router(users_status_router)
     dp.include_router(parent_join_router)
     dp.include_router(guest_router)
     dp.include_router(schedule_router)

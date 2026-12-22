@@ -352,6 +352,7 @@ def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         KeyboardButton(text=t("menu_admin_manage_teachers", lang)),
         KeyboardButton(text=t("menu_admin_reports", lang)),
     )
+    builder.row(KeyboardButton(text=t("menu_admin_users_status", lang)))
     builder.row(
         KeyboardButton(text=t("menu_more", lang)),
         KeyboardButton(text=t("btn_change_lang", lang)),
@@ -362,6 +363,7 @@ def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
 def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     """➕ Boshqa (admin): every older admin section stays one tap away."""
     builder = ReplyKeyboardBuilder()
+    builder.row(KeyboardButton(text=t("menu_admin_users_status", lang)))
     builder.row(
         KeyboardButton(text=t("menu_announcement", lang)),
         KeyboardButton(text=t("menu_homework", lang)),
@@ -423,6 +425,11 @@ get_teacher_main_kb = teacher_menu_kb
 def student_menu_kb(
     lang: str = "latn", has_dual_role: bool = False
 ) -> ReplyKeyboardMarkup:
+    """
+    Talaba: [👥 Mening guruhim | 📅 Dars jadvali]
+            [💳 To'lov va qarzlar | ⚙️ Umumiy sozlamalar]
+    (⚙️ Umumiy sozlamalar = 👤 Ma'lumotlarim / o'zgartirish + 🌐 Til).
+    """
     builder = ReplyKeyboardBuilder()
     builder.row(
         KeyboardButton(text=t("menu_student_group", lang)),
@@ -430,37 +437,37 @@ def student_menu_kb(
     )
     builder.row(
         KeyboardButton(text=t("menu_student_payments", lang)),
-        KeyboardButton(text=t("menu_profile", lang)),
+        KeyboardButton(text=t("menu_general_settings", lang)),
     )
     if has_dual_role:
-        builder.row(
-            KeyboardButton(text=t("btn_change_lang", lang)),
-            KeyboardButton(text=t("btn_switch_to_parent", lang)),
-        )
-    else:
-        builder.row(
-            KeyboardButton(text=t("btn_change_lang", lang)),
-        )
+        builder.row(KeyboardButton(text=t("btn_switch_to_parent", lang)))
     return builder.as_markup(resize_keyboard=True)
 
 
 def parent_menu_kb(
     lang: str = "latn", has_dual_role: bool = False
 ) -> ReplyKeyboardMarkup:
+    """
+    Ota-ona: [📅 Farzandim jadvali | 💳 To'lov va qarzlar]
+             [⚙️ Umumiy sozlamalar]
+    """
     builder = ReplyKeyboardBuilder()
     builder.row(
         KeyboardButton(text=t("menu_parent_schedule", lang)),
         KeyboardButton(text=t("menu_parent_payments", lang)),
     )
-    builder.row(
-        KeyboardButton(text=t("menu_profile", lang)),
-        KeyboardButton(text=t("btn_change_lang", lang)),
-    )
+    builder.row(KeyboardButton(text=t("menu_general_settings", lang)))
     if has_dual_role:
-        builder.row(
-            KeyboardButton(text=t("btn_switch_to_student", lang)),
-        )
+        builder.row(KeyboardButton(text=t("btn_switch_to_student", lang)))
     return builder.as_markup(resize_keyboard=True)
+
+
+def general_settings_kb(lang: str = "latn") -> InlineKeyboardMarkup:
+    """⚙️ Umumiy sozlamalar: profile view / edit + language."""
+    builder = InlineKeyboardBuilder()
+    builder.row(_btn(t("btn_settings_profile", lang), "gset:profile"))
+    builder.row(_btn(t("btn_settings_lang", lang), "gset:lang"))
+    return builder.as_markup()
 
 
 def guest_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:

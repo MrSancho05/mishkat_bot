@@ -973,6 +973,11 @@ TEXTS: dict[str, dict[str, str]] = {
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
         "menu_more": "➕ Boshqa",
+        "menu_admin_users_status": "👥 Foydalanuvchilar holati",
+        "menu_general_settings": "⚙️ Umumiy sozlamalar",
+        "general_settings_title": "⚙️ <b>Umumiy sozlamalar</b>\n\nKerakli bo‘limni tanlang:",
+        "btn_settings_profile": "👤 Ma'lumotlarim / o'zgartirish",
+        "btn_settings_lang": "🌐 Til",
         "btn_home": "🏠 Asosiy menyu",
         "menu_teacher_salary": "💰 Oylik / Darslarim",
         "menu_admin_money": "💳 To‘lovlar & Qarzdorlar",
@@ -2686,6 +2691,11 @@ TEXTS: dict[str, dict[str, str]] = {
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",
         "menu_more": "➕ Бошқа",
+        "menu_admin_users_status": "👥 Фойдаланувчилар ҳолати",
+        "menu_general_settings": "⚙️ Умумий созламалар",
+        "general_settings_title": "⚙️ <b>Умумий созламалар</b>\n\nКеракли бўлимни танланг:",
+        "btn_settings_profile": "👤 Маълумотларим / ўзгартириш",
+        "btn_settings_lang": "🌐 Тил",
         "btn_home": "🏠 Асосий меню",
         "menu_teacher_salary": "💰 Ойлик / Дарсларим",
         "menu_admin_money": "💳 Тўловлар & Қарздорлар",

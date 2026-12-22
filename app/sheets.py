@@ -292,6 +292,33 @@ def _is_recorded_mark(mark: Any) -> bool:
     return _is_present_mark(mark) or _is_absent_mark(mark)
 
 
+def held_lesson_columns_for_student(
+    cycle: dict[str, Any],
+    dated: list[tuple[dict[str, Any], date]],
+    row: dict[str, Any],
+    today_val: date,
+    cancelled: Optional[set[int]] = None,
+) -> list[int]:
+    """
+    Lesson columns a student who studies "from the cycle start" (📚 Oy boshidan
+    beri o‘qiydi) must get ✅ in: every live date <= today (today's lesson
+    counts as held) plus any date the rest of the group already has attendance
+    for. Columns where the student already has a mark are left untouched.
+    """
+    cancelled = cancelled or set()
+    own = row.get("marks") or {}
+    others = [r for r in cycle.get("student_rows") or [] if r is not row]
+    cols: list[int] = []
+    for dc, d in dated:
+        col = dc["col_idx"]
+        if col in cancelled or _is_recorded_mark(own.get(col, "")):
+            continue
+        group_marked = any(_is_recorded_mark((r.get("marks") or {}).get(col, "")) for r in others)
+        if d <= today_val or group_marked:
+            cols.append(col)
+    return cols
+
+
 # Every explicit attendance value a teacher / the bot may leave in a lesson
 # cell. A cell BACKGROUND is never a mark: paying a student paints the whole
 # cycle row green (all lesson cells), which must not make blank future
@@ -7995,8 +8022,11 @@ class SheetsManager:
     ) -> int:
         """
         SILENTLY writes ✅ into the student's own row for every lesson date of the
-        active cycle strictly before `today` (cancelled columns skipped). Never
-        touches other students, the group lesson counter, or sends any message.
+        active cycle up to AND including `today` (Asia/Tashkent) — today's lesson
+        counts as held — plus any other date the rest of the group already has
+        attendance for. Cancelled columns are skipped and the student's own
+        existing marks (✅ / ❌) are never overwritten. Never touches other
+        students, the group lesson counter, or sends any message.
         Returns the number of cells marked.
         """
         today_val = today or today_tashkent()
@@ -8017,11 +8047,7 @@ class SheetsManager:
             if row is None:
                 return 0
             _marked, cancelled = self._get_cycle_colored_columns(ws, cycle)
-            cols = [
-                dc["col_idx"]
-                for dc, d in dated
-                if d < today_val and dc["col_idx"] not in cancelled
-            ]
+            cols = held_lesson_columns_for_student(cycle, dated, row, today_val, cancelled)
             if not cols:
                 return 0
             is_paid = _is_paid_status(row.get("payment_status", ""))
@@ -8055,6 +8081,79 @@ class SheetsManager:
             )
             self._cycle_snapshot_cache.clear()
             return len(cols)
+
+    def backfill_held_lessons(
+        self,
+        group_name: str,
+        planner: Any,
+    ) -> dict[str, Any]:
+        """
+        📅 Writes ✅ into the held-but-blank lesson cells of the group's ACTIVE
+        cycle that ``planner(cycle, dated, cancelled_cols)`` returns
+        (app.services.lesson_backfill.plan_lesson_backfill). Silent: no
+        message, no existing mark touched. Otilgan_Dars_Hisoblagich becomes
+        max(current, lesson columns holding attendance) — never double
+        counted for a date the group-creation counter already included.
+        Returns {"cycle_title", "filled": plan, "lesson_count", "lessons_limit"}.
+        """
+        result: dict[str, Any] = {"cycle_title": "", "filled": [], "lesson_count": 0, "lessons_limit": 0}
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return result
+            ws, cycle, dated = located
+            result["cycle_title"] = cycle["title"]
+            _marked_bg, cancelled = self._get_cycle_colored_columns(ws, cycle)
+            plan = list(planner(cycle, dated, set(cancelled)) or [])
+            if not plan:
+                return result
+            paid_rows = {
+                r["row_idx"] for r in cycle["student_rows"]
+                if _is_paid_status(r.get("payment_status", ""))
+            }
+            values: list[dict[str, Any]] = []
+            colors: list[dict[str, Any]] = []
+            for item in plan:
+                col = int(item["col_idx"])
+                colors.append(
+                    _cell_bg_request(
+                        ws.id, cycle["header_row_idx"], cycle["header_row_idx"] + 1,
+                        col, col + 1, YELLOW_BG, bold=True, h_align="CENTER",
+                    )
+                )
+                for r_idx_0 in item["rows"]:
+                    values.append({"range": f"{_col_letter(col)}{r_idx_0 + 1}", "values": [["✅"]]})
+                    colors.append(
+                        _cell_bg_request(
+                            ws.id, r_idx_0, r_idx_0 + 1, col, col + 1,
+                            GREEN_BG if r_idx_0 in paid_rows else YELLOW_BG,
+                            h_align="CENTER",
+                        )
+                    )
+            self._retry_sheets_op(ws.batch_update, values, value_input_option="USER_ENTERED")
+            self._retry_sheets_op(self._get_spreadsheet().batch_update, {"requests": colors})
+            filled_cols = {int(i["col_idx"]) for i in plan}
+            done = sum(
+                1
+                for dc, _d in dated
+                if dc["col_idx"] not in cancelled
+                and (dc["col_idx"] in filled_cols or column_has_attendance(cycle, dc["col_idx"]))
+            )
+            group = self.get_group(group_name) or {}
+            try:
+                current = int(group.get("Otilgan_Dars_Hisoblagich") or 0)
+            except (TypeError, ValueError):
+                current = 0
+            try:
+                limit = int(group.get("Oylik_Dars_Soni") or 12)
+            except (TypeError, ValueError):
+                limit = 12
+            new_count = max(current, min(done, limit) if limit > 0 else done)
+            if new_count != current:
+                self.update_group(group_name, {"Otilgan_Dars_Hisoblagich": str(new_count)})
+            self._cycle_snapshot_cache.clear()
+            result.update(filled=plan, lesson_count=new_count, lessons_limit=limit)
+            return result
 
     def _find_group_cycle_worksheets(
         self, group_name: str, year: Optional[int] = None
@@ -9206,6 +9305,19 @@ class SheetsManager:
             group_name, student_id, full_name, charge_upfront=True
         )
         past_count = int(info.get("past_dates_count") or 0)
+        if added:
+            # 📅 Auto-attendance eligibility: "full" counts from the cycle start,
+            # everyone else from today (today's lesson included).
+            try:
+                await _db.record_student_enrollment(
+                    student_id,
+                    group_name,
+                    str(info.get("cycle_title") or ""),
+                    joined_from=today_tashkent(),
+                    from_cycle_start=mode == "full",
+                )
+            except Exception:
+                _sheets_logger.exception("Enrollment record failed for %s", student_id)
         result: dict[str, Any] = {
             "added": bool(added),
             "mode": mode,

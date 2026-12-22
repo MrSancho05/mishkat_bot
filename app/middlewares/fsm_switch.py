@@ -81,6 +81,8 @@ _MAIN_MENU_KEYS = (
     "menu_guest_enroll",
     "menu_guest_contact",
     # Shared
+    "menu_admin_users_status",
+    "menu_general_settings",
     "menu_profile",
     "btn_change_lang",
     "btn_role_switch",

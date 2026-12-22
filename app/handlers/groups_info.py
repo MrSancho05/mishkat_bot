@@ -4388,6 +4388,12 @@ async def create_group_from_data(
         except Exception:
             pass
 
+    # 📅 Lessons already held (dates <= today, today's included) are marked
+    # for the enrolled students right away (Sheets + SQLite, silently).
+    from app.services.lesson_backfill import schedule_group_backfill
+
+    schedule_group_backfill(bot, group_name)
+
     # The new month is announced ONLY after its 1st lesson attendance is saved
     # (app/services/cycle_start_notice.py) — never pre-announced at creation.
     logging.getLogger(__name__).info(
@@ -6488,6 +6494,9 @@ async def cb_edit_start_calendar_day(
 
     await upsert_group_counter(canonical, lesson_count=elapsed)
     await database.set_group_start_date(canonical, start_str)
+    from app.services.lesson_backfill import schedule_group_backfill
+
+    schedule_group_backfill(callback.bot, canonical)
     await log_audit_event(
         actor_id=user_id,
         action=AUDIT_GROUP_EDITED,

@@ -77,6 +77,7 @@ from app.keyboards import (
     join_approval_kb,
     join_share_phone_kb,
     parent_type_kb,
+    general_settings_kb,
     profile_actions_kb,
     profile_parent_role_kb,
     profile_step_nav_kb,
@@ -140,6 +141,7 @@ SWITCH_ROLE_BUTTON_TEXTS = button_texts(
 MAIN_ROLE_SWITCH_TEXTS = button_texts("btn_role_switch")
 # Current labels plus the legacy ones, so old reply keyboards keep working.
 PROFILE_MENU_TEXTS = button_texts("menu_profile")
+GENERAL_SETTINGS_TEXTS = button_texts("menu_general_settings")
 CANCEL_TEXTS = {t("btn_cancel", "latn"), t("btn_cancel", "cyrl")}
 BACK_TEXTS = {t("btn_back", "latn"), t("btn_back", "cyrl")}
 
@@ -4613,6 +4615,43 @@ async def _build_profile_card(
     }
 
 
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_(GENERAL_SETTINGS_TEXTS))
+async def handle_general_settings(message: Message, state: FSMContext) -> None:
+    """⚙️ Umumiy sozlamalar (Talaba / Ota-ona): 👤 Ma'lumotlarim + 🌐 Til."""
+    if not message.from_user:
+        return
+    lang = await get_user_lang(message.from_user.id)
+    await state.clear()
+    await message.answer(
+        t("general_settings_title", lang),
+        reply_markup=general_settings_kb(lang),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "gset:profile")
+async def cb_general_settings_profile(
+    callback: CallbackQuery,
+    state: FSMContext,
+    sheets: Optional[SheetsManager] = None,
+) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    await callback.answer()
+    await _send_profile_card(callback.message, callback.from_user, state, sheets)
+
+
+@router.callback_query(F.data == "gset:lang")
+async def cb_general_settings_lang(callback: CallbackQuery) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    await callback.answer()
+    await callback.message.answer(
+        t("choose_language", "latn"),
+        reply_markup=build_language_keyboard(mode="switch"),
+    )
+
+
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_(PROFILE_MENU_TEXTS))
 async def handle_profile_menu(
     message: Message,
@@ -4621,13 +4660,23 @@ async def handle_profile_menu(
 ) -> None:
     if not message.from_user:
         return
-    user_id = message.from_user.id
+    await _send_profile_card(message, message.from_user, state, sheets)
+
+
+async def _send_profile_card(
+    message: Message,
+    user: Any,
+    state: FSMContext,
+    sheets: Optional[SheetsManager] = None,
+) -> None:
+    """The «⚙️ Ma'lumotlarim» card (view + edit buttons) of ``user``."""
+    user_id = user.id
     lang = await get_user_lang(user_id)
     await state.clear()
     try:
         built = await _build_profile_card(
             user_id,
-            message.from_user.username,
+            getattr(user, "username", None),
             lang,
             sheets or get_sheets_manager(),
         )
