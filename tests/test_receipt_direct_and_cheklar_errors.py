@@ -25,8 +25,8 @@ from tests.test_fifo_debt_history_and_family_link import FakeState
 from tests.test_payment_date_spans_and_revert_notify import (  # noqa: F401  (fixture)
     ADMIN, GROUP, TEACHER, _student, penv,
 )
-from tests.test_payment_receipts_cheklar import (  # noqa: F401  (fixture)
-    CARD_OWNER, DEC, LOG_CHAT, LOG_THREAD, NOV, OCT, STRANGER, renv,
+from tests.test_payment_receipts_cheklar import (  # noqa: F401  (fixtures)
+    _db, CARD_OWNER, DEC, LOG_CHAT, LOG_THREAD, NOV, OCT, STRANGER, renv,
 )
 
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
@@ -94,7 +94,8 @@ def last_kb(bot):
 
 @pytest.fixture
 def env(renv, monkeypatch):  # noqa: F811
-    run(database.init_db())
+    H._READ_CACHE.clear()
+    H._SEEN_ALBUMS.clear()
     sheets = renv.install([_student(SID, "Oybek", BASE)], [dict(OCT), dict(NOV), dict(DEC)], teacher_cid=TEACHER)
     monkeypatch.setattr(sheets, "get_all_students", lambda *_a, **_k: list(sheets.students.values()), raising=False)
     monkeypatch.setattr(sheets, "get_teacher_groups",
@@ -178,22 +179,14 @@ def test_admin_direct_file_to_cheklar(env, pdf, file_id, kind, method):
     assert [b.text for b in post.reply_markup.inline_keyboard[0]] == ["✅ Pul tushdi", "❌ Pul tushmadi"]
 
 
-@pytest.mark.parametrize("uid", [STUDENT, PARENT])
-def test_linked_family_member_gets_preselected_student(env, uid):
-    bot, state = ApiBot(), FakeState()
-    source = media(bot, uid)
-    push(bot, state, source)
-    assert datas(last_kb(bot)) == [f"rcpt:stu:{SID}", "rcpt:cancel"]
-    tap(bot, state, uid, f"rcpt:stu:{SID}", source=source)
-    assert state.state == "ReceiptStates:choosing_targets" and state.data["rcpt_file_id"] == "BIG"
-
-
-def test_teacher_picks_own_group_and_strangers_are_ignored(env):
+def test_teacher_picks_own_group_and_strangers_are_refused(env):
     bot, state = ApiBot(), FakeState()
     push(bot, state, media(bot, TEACHER))
     assert f"rcpt:grp:{GROUP}" in datas(last_kb(bot))
     bot = ApiBot()
-    assert push(bot, state, media(bot, STRANGER)) is UNHANDLED and bot.calls == []
+    push(bot, state, media(bot, STRANGER))
+    assert "ulanmagan" in bot.of("SendMessage")[-1].text and not bot.of("SendPhoto")
+    bot.calls = []
     tap(bot, state, STRANGER, f"rcpt:stu:{SID}", source=media(bot, STRANGER))
     assert state.state is None and not bot.of("SendMessage")
 

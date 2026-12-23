@@ -5,10 +5,13 @@ Student / parent (own student only), Admin, 👁 Kuzatuvchi or the group's Ustoz
   rcpt:start:{sid} -> photo / PDF -> (amount, when Gemini could not read it)
   -> month checkboxes (oldest first, strictly up to the paid amount) -> 📤 Yuborish.
 «📎 Chek biriktirish» of the menu: rcpt:menu -> rcpt:grp:{group} -> rcpt:stu:{sid}.
-A photo / PDF sent straight to the bot: the same picker as a REPLY to that file.
-  The file is read back from the replied message, so an open form is not touched
-  until a student is chosen and several receipts in a row never get mixed up.
-Card owner / Admin in the Cheklar topic: pay_ok:{id} / pay_no:{id}.
+Every picker is a REPLY to the sent file and reads it back from there, so an open
+form is not touched and several receipts in a row never get mixed up.
+A photo / PDF sent straight to the bot (no menu, no open form):
+  Talaba / Ota-ona with 1 child -> posted to the card owner at once;
+  Ota-ona with 2+ children -> rcpt:fam:all (one combined receipt) / rcpt:fam:{sid};
+  staff -> the group -> student picker; unlinked accounts -> a polite refusal.
+Card owner ONLY, in the Cheklar topic: pay_ok:{id} / pay_no:{id}.
 
 This router is included BEFORE the AI media router: a PDF sent while waiting
 for the receipt file must not be taken as a voice / document AI command.
@@ -78,6 +81,32 @@ UI = {
         "not_found": "Talaba topilmadi.",
         "btn": "📎 Chek biriktirish",
         "is_receipt": "🧾 <b>Bu to‘lov chekimi? Qaysi talaba uchun?</b>",
+        "auto_sent": (
+            "✅ Chekingiz karta egasiga tasdiqlash uchun yuborildi. Tasdiqlangach xabar olasiz.\n\n"
+            "{summary}"
+        ),
+        "auto_failed": (
+            "⚠️ Chekingiz saqlandi, lekin karta egasiga yuborib bo‘lmadi. "
+            "Administrator xabardor qilindi.\n\n{summary}"
+        ),
+        "sum_child": "🎓 <b>{name}</b> — {group}",
+        "sum_amount": "💰 Summa: <b>{amount}</b>",
+        "sum_assumed": "💰 Summa chekdan o‘qilmadi: eng eski 1 oy hisobga olindi — <b>{amount}</b>",
+        "sum_target": "• {label} — {amount}",
+        "sum_advance": "• ➕ Avansga: {amount}",
+        "sum_none": "• summa ajratilmadi",
+        "duplicate": "⚠️ <b>Bu chek avval yuborilgan</b> (#{id}, {status}).\n\nXatolik deb hisoblasangiz, Administratorga murojaat qiling.",
+        "status_wait": "tasdiqlanishi kutilmoqda",
+        "status_ok": "tasdiqlangan",
+        "not_linked": (
+            "ℹ️ Telegram hisobingiz birorta talabaga ulanmagan, shuning uchun chekni qabul qila olmaymiz.\n\n"
+            "Iltimos, Administratorga murojaat qiling."
+        ),
+        "file_gone": "Chek rasmi topilmadi. Uni qayta yuboring.",
+        "family_who": "🧾 <b>Chek kimlar uchun?</b>",
+        "family_hint": "💡 Bu summa barcha farzandlaringizning bir oylik to‘loviga to‘g‘ri keladi.",
+        "btn_all_children": "👨‍👩‍👧‍👦 Barcha farzandlarim uchun",
+        "btn_all_groups": "📚 Barcha guruhlarim uchun",
         "who": "📎 <b>Chek biriktirish</b>\n\nQaysi talaba uchun?",
         "who_group": "📚 Guruh: <b>{group}</b>\n\n🎓 Qaysi talaba uchun?",
         "picked": "🧾 Chek: <code>{name}</code> — <b>{group}</b>",
@@ -119,6 +148,32 @@ UI = {
         "not_found": "Талаба топилмади.",
         "btn": "📎 Чек бириктириш",
         "is_receipt": "🧾 <b>Бу тўлов чекими? Қайси талаба учун?</b>",
+        "auto_sent": (
+            "✅ Чекингиз карта эгасига тасдиқлаш учун юборилди. Тасдиқлангач хабар оласиз.\n\n"
+            "{summary}"
+        ),
+        "auto_failed": (
+            "⚠️ Чекингиз сақланди, лекин карта эгасига юбориб бўлмади. "
+            "Администратор хабардор қилинди.\n\n{summary}"
+        ),
+        "sum_child": "🎓 <b>{name}</b> — {group}",
+        "sum_amount": "💰 Сумма: <b>{amount}</b>",
+        "sum_assumed": "💰 Сумма чекдан ўқилмади: энг эски 1 ой ҳисобга олинди — <b>{amount}</b>",
+        "sum_target": "• {label} — {amount}",
+        "sum_advance": "• ➕ Авансга: {amount}",
+        "sum_none": "• сумма ажратилмади",
+        "duplicate": "⚠️ <b>Бу чек аввал юборилган</b> (#{id}, {status}).\n\nХатолик деб ҳисобласангиз, Администраторга мурожаат қилинг.",
+        "status_wait": "тасдиқланиши кутилмоқда",
+        "status_ok": "тасдиқланган",
+        "not_linked": (
+            "ℹ️ Telegram ҳисобингиз бирорта талабага уланмаган, шунинг учун чекни қабул қила олмаймиз.\n\n"
+            "Илтимос, Администраторга мурожаат қилинг."
+        ),
+        "file_gone": "Чек расми топилмади. Уни қайта юборинг.",
+        "family_who": "🧾 <b>Чек кимлар учун?</b>",
+        "family_hint": "💡 Бу сумма барча фарзандларингизнинг бир ойлик тўловига тўғри келади.",
+        "btn_all_children": "👨‍👩‍👧‍👦 Барча фарзандларим учун",
+        "btn_all_groups": "📚 Барча гуруҳларим учун",
         "who": "📎 <b>Чек бириктириш</b>\n\nҚайси талаба учун?",
         "who_group": "📚 Гуруҳ: <b>{group}</b>\n\n🎓 Қайси талаба учун?",
         "picked": "🧾 Чек: <code>{name}</code> — <b>{group}</b>",
@@ -229,11 +284,14 @@ def _cancel_kb(lang: str, skip: bool = False) -> InlineKeyboardMarkup:
 # ----------------------------------------------------------------------
 
 
-def receipt_media(message: Any) -> Optional[tuple[str, str, str]]:
-    """(file_id, "photo" | "document", mime) of a photo / image file / PDF."""
+ReceiptFile = tuple[str, str, str, str]
+
+
+def receipt_media(message: Any) -> Optional[ReceiptFile]:
+    """(file_id, "photo" | "document", mime, file_unique_id) of a photo / image file / PDF."""
     photo = getattr(message, "photo", None)
     if photo:
-        return photo[-1].file_id, "photo", "image/jpeg"
+        return photo[-1].file_id, "photo", "image/jpeg", str(getattr(photo[-1], "file_unique_id", "") or "")
     doc = getattr(message, "document", None)
     if doc is None:
         return None
@@ -241,7 +299,7 @@ def receipt_media(message: Any) -> Optional[tuple[str, str, str]]:
     if str(getattr(doc, "file_name", "") or "").lower().endswith(".pdf"):
         mime = "application/pdf"  # some apps share PDFs as application/octet-stream
     if mime == "application/pdf" or mime.startswith("image/"):
-        return doc.file_id, "document", mime
+        return doc.file_id, "document", mime, str(getattr(doc, "file_unique_id", "") or "")
     return None
 
 
@@ -344,25 +402,53 @@ async def cb_receipt_cancel(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.answer(ui("cancelled", lang))
 
 
-async def _process_file(message: Any, state: FSMContext, lang: str, media: tuple[str, str, str]) -> None:
-    """File -> Gemini reading (best effort) -> amount question or month picker."""
-    file_id, file_type, mime = media
-    token = (await state.get_data()).get("rcpt_token")
-    wait = await message.answer(ui("reading", lang))
+# file_unique_id -> what Gemini read (one file is read once: picker -> button).
+_READ_CACHE: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+
+
+async def _read_receipt(bot: Any, media: ReceiptFile) -> dict[str, Any]:
+    """Best-effort amount / date / payment code; {} when nothing could be read."""
+    file_id, file_type, mime, unique = media
+    if unique and unique in _READ_CACHE:
+        return dict(_READ_CACHE[unique])
     from app.services.receipt_ocr import extract_receipt
 
     try:
-        detected = await extract_receipt(message.bot, file_id, file_type, mime)
+        detected = await extract_receipt(bot, file_id, file_type, mime)
     except Exception:
         logger.warning("[RECEIPT] reading failed", exc_info=True)
-        detected = {}
+        return {}
+    if unique and any(detected.values()):
+        _READ_CACHE[unique] = dict(detected)
+        while len(_READ_CACHE) > 300:
+            _READ_CACHE.popitem(last=False)
+    return detected
+
+
+def _duplicate_text(twin: dict[str, Any], lang: str) -> str:
+    status = ui("status_ok" if twin.get("status") == "confirmed" else "status_wait", lang)
+    return ui("duplicate", lang, id=twin.get("id"), status=status)
+
+
+async def _process_file(message: Any, state: FSMContext, lang: str, media: ReceiptFile) -> None:
+    """File -> Gemini reading (best effort) -> amount question or month picker."""
+    token = (await state.get_data()).get("rcpt_token")
+    wait = await message.answer(ui("reading", lang))
+    detected = await _read_receipt(message.bot, media)
     try:
         await wait.delete()
     except Exception:
         logger.debug("[RECEIPT] progress message not deleted", exc_info=True)
     if (await state.get_data()).get("rcpt_token") != token:
         return  # cancelled, or another receipt was started meanwhile
-    await state.update_data(rcpt_file_id=file_id, rcpt_file_type=file_type, rcpt_detected=detected)
+    twin = await R.find_duplicate([str((await state.get_data()).get("rcpt_sid") or "")], detected, media[3])
+    if twin is not None:
+        await state.clear()
+        await message.answer(_duplicate_text(twin, lang), parse_mode="HTML")
+        return
+    await state.update_data(
+        rcpt_file_id=media[0], rcpt_file_type=media[1], rcpt_file_unique=media[3], rcpt_detected=detected
+    )
     if detected.get("detected_amount"):
         await state.update_data(rcpt_amount=int(detected["detected_amount"]))
         await _show_targets(message, state, lang, edit=False)
@@ -403,7 +489,12 @@ async def msg_receipt_amount(message: Message, state: FSMContext) -> None:
     if amount is not None and 0 < amount < 1000:
         amount *= 1000  # "425" -> 425,000 so'm
     if not amount:
-        await message.answer(ui("bad_amount", lang), reply_markup=_cancel_kb(lang, skip=True), parse_mode="HTML")
+        skip = not (await state.get_data()).get("rcpt_auto_sids")
+        await message.answer(ui("bad_amount", lang), reply_markup=_cancel_kb(lang, skip=skip), parse_mode="HTML")
+        return
+    data = await state.get_data()
+    if data.get("rcpt_auto_sids"):
+        await _submit_typed_amount(message, state, lang, data, int(amount))
         return
     await state.update_data(rcpt_amount=int(amount))
     await _show_targets(message, state, lang, edit=False)
@@ -544,6 +635,8 @@ async def cb_receipt_send(callback: CallbackQuery, state: FSMContext) -> None:
         detected=data.get("rcpt_detected") or {},
         file_id=str(data.get("rcpt_file_id") or ""),
         file_type=str(data.get("rcpt_file_type") or ""),
+        file_unique_id=str(data.get("rcpt_file_unique") or ""),
+        amount_assumed=data.get("rcpt_amount") is None,
         submitted_by=callback.from_user.id,
         submitted_by_name=callback.from_user.full_name or "",
     )
@@ -551,6 +644,9 @@ async def cb_receipt_send(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
+    if receipt.get("duplicate"):
+        await callback.message.answer(_duplicate_text(receipt, lang), parse_mode="HTML")
+        return
     key = "sent" if receipt.get("log_message_id") else "send_failed"
     await callback.message.answer(ui(key, lang, id=receipt.get("id")))
 
@@ -601,20 +697,182 @@ async def msg_attach_menu(message: Message, state: FSMContext) -> None:
     await message.answer(ui("who", lang), reply_markup=_pick_kb(own, groups, lang), parse_mode="HTML")
 
 
+def _family_kb(own: list[dict[str, Any]], user_id: int, lang: str) -> InlineKeyboardMarkup:
+    """[👨‍👩‍👧‍👦 all] + one button per child + ❌; a choice is posted at once."""
+    rows = []
+    if len(own) > 1:
+        # One student studying in several groups has no "children".
+        only_self = all(str(s.get("Talaba_Chat_ID") or "").strip() == str(user_id) for s in own)
+        key = "btn_all_groups" if only_self else "btn_all_children"
+        rows.append([InlineKeyboardButton(text=ui(key, lang), callback_data="rcpt:fam:all")])
+    for s in own:
+        sid = str(s.get("Talaba_ID")).strip()
+        label = f"👤 {str(s.get('F.I.O.') or sid).strip()[:35]} ({str(s.get('Guruh') or '—').strip()[:20]})"
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"rcpt:fam:{sid}")])
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, *_cancel_kb(lang).inline_keyboard])
+
+
+def _payable(own: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [s for s in own if R.is_payable(s)] or own
+
+
+def _summary_lines(children: list[dict[str, Any]], amount: int, assumed: bool, lang: str) -> str:
+    lines = []
+    for child in children:
+        lines.append(ui("sum_child", lang, name=html.escape(child["student_name"]),
+                        group=html.escape(child["group_name"] or "—")))
+        left = child["amount"] - child["surplus"]
+        for target in child["targets"]:
+            part = min(left, int(target["due"]))
+            left -= part
+            lines.append(ui("sum_target", lang, label=html.escape(target["label"]), amount=money(part, lang)))
+        if child["surplus"] > 0:
+            lines.append(ui("sum_advance", lang, amount=money(child["surplus"], lang)))
+        if not child["amount"]:
+            lines.append(ui("sum_none", lang))
+    lines.append(ui("sum_assumed" if assumed else "sum_amount", lang, amount=money(amount, lang)))
+    return "\n".join(lines)
+
+
+async def _forward_family(
+    view: Any,
+    state: FSMContext,
+    user: Any,
+    lang: str,
+    students: list[dict[str, Any]],
+    media: ReceiptFile,
+    detected: dict[str, Any],
+    amount: Optional[int] = None,
+) -> None:
+    """Posts the receipt to the card owner at once; ``view`` shows the result."""
+    twin = await R.find_duplicate([str(s.get("Talaba_ID") or "").strip() for s in students], detected, media[3])
+    if twin is not None:
+        await _edit_or_answer(view, _duplicate_text(twin, lang), None)
+        return
+    amount = amount or detected.get("detected_amount")
+    children = await R.plan_students(students, amount)
+    total = sum(c["amount"] for c in children)
+    if total <= 0:
+        # Unreadable amount and no open debt: there is nothing to confirm yet.
+        await _begin_draft(state, students[0])
+        await state.set_state(ReceiptStates.waiting_amount)
+        await state.update_data(
+            rcpt_auto_sids=[c["student_id"] for c in children], rcpt_media=list(media), rcpt_detected=detected
+        )
+        await _edit_or_answer(view, ui("ask_amount", lang), _cancel_kb(lang))
+        return
+    receipt = await R.submit_children(
+        view.bot,
+        children=children,
+        detected=detected,
+        file_id=media[0],
+        file_type=media[1],
+        file_unique_id=media[3],
+        submitted_by=user.id,
+        submitted_by_name=user.full_name or "",
+        amount_assumed=amount is None,
+    )
+    if receipt.get("duplicate"):
+        await _edit_or_answer(view, _duplicate_text(receipt, lang), None)
+        return
+    key = "auto_sent" if receipt.get("log_message_id") else "auto_failed"
+    summary = _summary_lines(children, total, amount is None, lang)
+    await _edit_or_answer(view, ui(key, lang, summary=summary), None)
+
+
+async def _submit_typed_amount(
+    message: Message, state: FSMContext, lang: str, data: dict[str, Any], amount: int
+) -> None:
+    """The amount typed after an unreadable receipt of a family without open debt."""
+    wanted = set(data.get("rcpt_auto_sids") or [])
+    own, _groups = await _submit_scope(message.from_user.id)
+    students = [s for s in own if str(s.get("Talaba_ID") or "").strip() in wanted]
+    await state.clear()
+    if not students:
+        await message.answer(ui("expired", lang))
+        return
+    view = await message.answer(ui("reading", lang))
+    await _forward_family(
+        view, state, message.from_user, lang, students,
+        tuple(data["rcpt_media"]), data.get("rcpt_detected") or {}, amount=amount,
+    )
+
+
+async def _covers_all_children(own: list[dict[str, Any]], amount: Optional[int]) -> bool:
+    """The amount is close (±5%) to one month of every child together."""
+    if not amount:
+        return False
+    one_month = sum(c["amount"] for c in await R.plan_students(own, None))
+    return one_month > 0 and abs(int(amount) - one_month) * 20 <= one_month
+
+
 @router.message(F.chat.type == ChatType.PRIVATE, F.photo | F.document)
-async def msg_direct_receipt(message: Message) -> None:
-    """A photo / PDF outside the receipt flow -> "Bu to‘lov chekimi?"."""
-    if not message.from_user or receipt_media(message) is None:
+async def msg_direct_receipt(message: Message, state: FSMContext) -> None:
+    """A photo / PDF outside the receipt flow."""
+    media = receipt_media(message)
+    if not message.from_user or media is None:
         raise SkipHandler()  # voice / audio files belong to the AI media router
+    in_form = await state.get_state() is not None
     own, groups = await _submit_scope(message.from_user.id)
-    if not own and not groups:
-        raise SkipHandler()
+    if not own and not groups and in_form:
+        raise SkipHandler()  # e.g. a guest filling in a form: its own step answers
     if _repeats_album(message):
         return
     lang = await database.get_user_lang(message.from_user.id)
-    await message.reply(
-        ui("is_receipt", lang), reply_markup=_pick_kb(own, groups, lang), parse_mode="HTML"
-    )
+    if groups:
+        # Staff: the student is always chosen by hand, never guessed.
+        await message.reply(ui("is_receipt", lang), reply_markup=_pick_kb(own, groups, lang), parse_mode="HTML")
+        return
+    if not own:
+        await message.reply(ui("not_linked", lang), parse_mode="HTML")
+        return
+    own = _payable(own)
+    if in_form:
+        # Another form is open: ask first, nothing is sent and the form stays.
+        await message.reply(
+            ui("is_receipt", lang), reply_markup=_family_kb(own, message.from_user.id, lang), parse_mode="HTML"
+        )
+        return
+    view = await message.reply(ui("reading", lang))
+    detected = await _read_receipt(message.bot, media)
+    if len(own) == 1:
+        await _forward_family(view, state, message.from_user, lang, own, media, detected)
+        return
+    twin = await R.find_duplicate([str(s.get("Talaba_ID") or "").strip() for s in own], detected, media[3])
+    if twin is not None:
+        await _edit_or_answer(view, _duplicate_text(twin, lang), None)
+        return
+    amount = detected.get("detected_amount")
+    text = ui("family_who", lang)
+    if amount:
+        text += "\n\n" + ui("sum_amount", lang, amount=money(amount, lang))
+    if await _covers_all_children(own, amount):
+        text += "\n" + ui("family_hint", lang)
+    await view.edit_text(text, reply_markup=_family_kb(own, message.from_user.id, lang), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("rcpt:fam:"))
+async def cb_receipt_family(callback: CallbackQuery, state: FSMContext) -> None:
+    """Ota-ona chose one child or «Barcha farzandlarim uchun» -> posted at once."""
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    wanted = (callback.data or "").split(":", 2)[2]
+    own, _groups = await _submit_scope(callback.from_user.id)
+    students = _payable(own) if wanted == "all" else [
+        s for s in own if str(s.get("Talaba_ID") or "").strip() == wanted
+    ]
+    if not students:
+        await callback.answer(ui("denied", lang), show_alert=True)
+        return
+    media = receipt_media(getattr(callback.message, "reply_to_message", None))
+    if media is None:  # the sender deleted the photo / PDF
+        await callback.answer(ui("file_gone", lang), show_alert=True)
+        return
+    await callback.answer()
+    await _edit_or_answer(callback.message, ui("reading", lang), None)
+    detected = await _read_receipt(callback.bot, media)
+    await _forward_family(callback.message, state, callback.from_user, lang, students, media, detected)
 
 
 @router.callback_query(F.data == "rcpt:menu")
@@ -754,45 +1012,34 @@ def _receipt_id(data: Optional[str]) -> Optional[int]:
         return None
 
 
-@router.callback_query(F.data.startswith("pay_ok:"))
-async def cb_pay_ok(callback: CallbackQuery) -> None:
+async def _decide(callback: CallbackQuery, action: Any, done_key: str) -> None:
+    """Card owner only: anybody else (Admins too) gets an alert and nothing changes."""
     if not callback.from_user:
         return
-    if not await R.can_decide(callback.from_user.id):
-        await callback.answer(R.tx("denied"), show_alert=True)
+    if not R.can_decide(callback.from_user.id):
+        await callback.answer(R.denied_text(), show_alert=True)
         return
     receipt_id = _receipt_id(callback.data)
     if receipt_id is None:
         await callback.answer()
         return
-    res = await R.confirm_receipt(
-        callback.bot, receipt_id, callback.from_user.id, callback.from_user.full_name or ""
-    )
+    res = await action(callback.bot, receipt_id, callback.from_user.id, callback.from_user.full_name or "")
     if res.get("ok"):
-        await callback.answer(R.tx("btn_ok"))
-    elif res.get("reason") == "already":
-        await callback.answer(R.tx("already"), show_alert=True)
-    elif res.get("reason") == "dates_missing":
-        await callback.answer(R.tx("dates_missing"), show_alert=True)
+        await callback.answer(R.tx(done_key))
+        return
+    reason = str(res.get("reason") or "")
+    if reason == "partial":
+        text = R.tx("partial", done=res["done"], total=res["total"])
     else:
-        await callback.answer(R.tx("failed"), show_alert=True)
+        text = R.tx(reason if reason in {"already", "dates_missing"} else "failed")
+    await callback.answer(text, show_alert=True)
+
+
+@router.callback_query(F.data.startswith("pay_ok:"))
+async def cb_pay_ok(callback: CallbackQuery) -> None:
+    await _decide(callback, R.confirm_receipt, "btn_ok")
 
 
 @router.callback_query(F.data.startswith("pay_no:"))
 async def cb_pay_no(callback: CallbackQuery) -> None:
-    if not callback.from_user:
-        return
-    if not await R.can_decide(callback.from_user.id):
-        await callback.answer(R.tx("denied"), show_alert=True)
-        return
-    receipt_id = _receipt_id(callback.data)
-    if receipt_id is None:
-        await callback.answer()
-        return
-    res = await R.reject_receipt(
-        callback.bot, receipt_id, callback.from_user.id, callback.from_user.full_name or ""
-    )
-    if res.get("ok"):
-        await callback.answer(R.tx("btn_no"))
-    else:
-        await callback.answer(R.tx("already"), show_alert=True)
+    await _decide(callback, R.reject_receipt, "btn_no")

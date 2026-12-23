@@ -106,7 +106,12 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
 - **📎 Chek biriktirish:** "💳 To‘lovlar & Qarz" ichida va to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
-  PDF to‘g‘ridan-to‘g‘ri botga yuborilsa ham bot "Bu to‘lov chekimi?" deb so‘raydi (Admin, Ustoz, Kuzatuvchi, Talaba, Ota-ona).
+  PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
+  - Talaba yoki 1 farzandli ota-ona — chek darhol karta egasiga ketadi;
+  - 2+ farzandli ota-ona — "👨‍👩‍👧‍👦 Barcha farzandlarim uchun" (bitta umumiy chek) yoki bitta farzand;
+  - Admin / Ustoz / Kuzatuvchi — guruh va talabani o‘zi tanlaydi;
+  - ulanmagan hisob — chek qabul qilinmaydi.
+  Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
 - **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
   Shu buyruq bo‘limning o‘zida yozilsa, uning chat ID va topic ID raqamlari ham chiqadi.
@@ -469,7 +474,7 @@ CENTER_LONGITUDE=69.0000
 | `PAYMENT_CARD_NUMBER` / `CARD_NUMBER` | — | Bo‘sh bo‘lsa karta qatori chiqmaydi |
 | `PAYMENT_CARD_OWNER` / `CARD_OWNER` | — | Karta egasi |
 | `PAYMENT_LOG_CHAT_ID`, `PAYMENT_LOG_THREAD_ID` | — | Cheklar yuboriladigan guruh / topic (bo‘lmasa karta egasi yoki asosiy admin lichkasiga) |
-| `CARD_OWNER_ID`, `CARD_OWNER_NAME` | — | Chekda belgilanadigan va «✅ Pul tushdi / ❌ Pul tushmadi» bosa oladigan karta egasi (Adminlar ham bosa oladi) |
+| `CARD_OWNER_ID`, `CARD_OWNER_NAME` | — | Chekda belgilanadigan va «✅ Pul tushdi / ❌ Pul tushmadi» bosa oladigan yagona odam (Adminlar bosa olmaydi; kiritilmasa hech kim tasdiqlay olmaydi) |
 | `PAYMENT_LOG_AUTO_SEND` | — | Standart: `true` |
 | `LESSON_DURATION_MINUTES` | — | Standart: 90 |
 | `BACKUP_CHAT_ID`, `BACKUP_THREAD_ID` | — | Arxiv hisobot manzili (bo‘lmasa birinchi admin) |

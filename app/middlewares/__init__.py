@@ -711,7 +711,7 @@ class OutboundMessageSafetyRequestMiddleware(BaseRequestMiddleware):
 
 _OBSERVER_ALLOWED_TEXTS: set[str] = button_texts("menu_observer_status", "btn_change_lang")
 # "rcpt:" = 📎 a receipt the observer submits (the card owner still decides);
-# "pay_ok:" / "pay_no:" check the card owner / Admin right in their handlers.
+# "pay_ok:" / "pay_no:" accept the card owner only (checked in their handlers).
 _OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = (
     "set_lang:", "global_cancel_fsm", "rcpt:", "pay_ok:", "pay_no:",
 )

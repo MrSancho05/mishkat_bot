@@ -6335,20 +6335,102 @@ _RECEIPT_TABLES_SQL = (
 )
 
 
+# Columns added after the first release of the table (existing databases).
+_RECEIPT_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("payment_code", "TEXT NOT NULL DEFAULT ''"),
+    ("file_unique_id", "TEXT NOT NULL DEFAULT ''"),
+    # [{student_id, student_name, group_name, amount, surplus, targets, done?}]
+    ("children", "TEXT NOT NULL DEFAULT '[]'"),
+    # 1 = the amount was not readable: one oldest month per student is assumed
+    ("amount_assumed", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
 async def _ensure_receipt_tables(db: Any) -> None:
     for sql in _RECEIPT_TABLES_SQL:
         await db.execute(sql)
+    async with db.execute("PRAGMA table_info(payment_receipts);") as cur:
+        existing = {str(row[1]) for row in await cur.fetchall()}
+    for name, ddl in _RECEIPT_EXTRA_COLUMNS:
+        if name in existing:
+            continue
+        try:
+            await db.execute(f"ALTER TABLE payment_receipts ADD COLUMN {name} {ddl};")
+        except aiosqlite.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
 
 
 def _receipt_row(row: Any) -> Optional[dict[str, Any]]:
     if row is None:
         return None
     out = dict(row)
-    try:
-        out["target_items"] = json.loads(out.get("target_items") or "[]")
-    except (TypeError, ValueError):
-        out["target_items"] = []
+    for key in ("target_items", "children"):
+        try:
+            out[key] = json.loads(out.get(key) or "[]")
+        except (TypeError, ValueError):
+            out[key] = []
     return out
+
+
+def _receipt_student_ids(row: dict[str, Any]) -> set[str]:
+    ids = {str(c.get("student_id") or "").strip().upper() for c in row.get("children") or []}
+    ids.add(str(row.get("student_id") or "").strip().upper())
+    return ids - {""}
+
+
+async def _find_duplicate_receipt(
+    db: Any,
+    student_ids: list[str],
+    detected_amount: Optional[int],
+    detected_date: str,
+    payment_code: str,
+    file_unique_id: str,
+) -> Optional[dict[str, Any]]:
+    """A pending / confirmed receipt that is the same payment (rejected ones may
+    be sent again): same payment code, same Telegram file, or — when a code is
+    missing on either side — same student + amount + date."""
+    code, unique = (payment_code or "").strip(), (file_unique_id or "").strip()
+    amount, day = int(detected_amount or 0), (detected_date or "").strip()
+    wanted = {str(s or "").strip().upper() for s in student_ids} - {""}
+    async with db.execute(
+        """
+        SELECT * FROM payment_receipts
+        WHERE status IN ('pending', 'processing', 'confirmed')
+          AND ((? <> '' AND payment_code = ?)
+            OR (? <> '' AND file_unique_id = ?)
+            OR (? > 0 AND ? <> '' AND detected_amount = ? AND detected_date = ?))
+        ORDER BY id;
+        """,
+        (code, code, unique, unique, amount, day, amount, day),
+    ) as cur:
+        rows = [_receipt_row(r) or {} for r in await cur.fetchall()]
+    for row in rows:
+        old_code = str(row.get("payment_code") or "")
+        if code and old_code == code:
+            return row
+        if unique and str(row.get("file_unique_id") or "") == unique:
+            return row
+        if code and old_code:
+            continue  # two different payment codes = two real payments
+        if wanted & _receipt_student_ids(row):
+            return row
+    return None
+
+
+async def find_duplicate_receipt(
+    student_ids: list[str],
+    detected_amount: Optional[int] = None,
+    detected_date: str = "",
+    payment_code: str = "",
+    file_unique_id: str = "",
+) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_receipt_tables(db)
+        return await _find_duplicate_receipt(
+            db, student_ids, detected_amount, detected_date, payment_code, file_unique_id
+        )
 
 
 async def create_payment_receipt(
@@ -6366,18 +6448,37 @@ async def create_payment_receipt(
     surplus: int = 0,
     submitted_by: int = 0,
     submitted_by_name: str = "",
+    payment_code: str = "",
+    file_unique_id: str = "",
+    children: Optional[list[dict[str, Any]]] = None,
+    amount_assumed: bool = False,
+    reject_duplicates: bool = False,
 ) -> dict[str, Any]:
-    """New 'pending' receipt awaiting "✅ Pul tushdi" / "❌ Pul tushmadi"."""
+    """New 'pending' receipt awaiting "✅ Pul tushdi" / "❌ Pul tushmadi".
+    With ``reject_duplicates`` the check and the insert are one transaction: the
+    existing receipt is returned with ``duplicate=True`` and nothing is stored."""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
+        await db.commit()
+        if reject_duplicates:
+            await db.execute("BEGIN IMMEDIATE;")
+            twin = await _find_duplicate_receipt(
+                db,
+                [student_id, *(str(c.get("student_id") or "") for c in children or [])],
+                detected_amount, detected_date, payment_code, file_unique_id,
+            )
+            if twin is not None:
+                await db.rollback()
+                return {**twin, "duplicate": True}
         cur = await db.execute(
             """
             INSERT INTO payment_receipts (
                 student_id, student_name, group_name, amount, detected_amount,
                 detected_date, is_old_date, receipt_file_id, receipt_file_type,
-                target_items, surplus, status, submitted_by, submitted_by_name, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?);
+                target_items, surplus, status, submitted_by, submitted_by_name, created_at,
+                payment_code, file_unique_id, children, amount_assumed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 str(student_id).strip(), (student_name or "").strip(), (group_name or "").strip(),
@@ -6387,6 +6488,9 @@ async def create_payment_receipt(
                 json.dumps(target_items or [], ensure_ascii=False, default=str),
                 int(surplus or 0), int(submitted_by or 0), (submitted_by_name or "").strip(),
                 now_tashkent().isoformat(),
+                (payment_code or "").strip(), (file_unique_id or "").strip(),
+                json.dumps(children or [], ensure_ascii=False, default=str),
+                1 if amount_assumed else 0,
             ),
         )
         await db.commit()
@@ -6408,6 +6512,17 @@ async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int
         await db.execute(
             "UPDATE payment_receipts SET log_chat_id = ?, log_message_id = ?, log_is_media = ? WHERE id = ?;",
             (int(chat_id), int(message_id), 1 if is_media else 0, int(receipt_id)),
+        )
+        await db.commit()
+
+
+async def save_receipt_children(receipt_id: int, children: list[dict[str, Any]]) -> None:
+    """Progress of a confirmation (which children are already paid)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        await db.execute(
+            "UPDATE payment_receipts SET children = ? WHERE id = ?;",
+            (json.dumps(children, ensure_ascii=False, default=str), int(receipt_id)),
         )
         await db.commit()
 

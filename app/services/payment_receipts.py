@@ -2,11 +2,11 @@
 🧾 Payment receipts -> admin group "Cheklar" topic -> card owner confirms.
 
 Flow
-1. A student / parent / Admin attaches a receipt (photo or PDF) for one
-   student. Gemini only READS the amount / date (app.services.receipt_ocr);
-   nothing is approved automatically and the detected amount is never
-   compared against the debt (no "summa mos kelmadi" for month-by-month
-   payers).
+1. A linked student or parent sends a receipt (photo or PDF): it goes to the
+   card owner at once; one receipt may cover several children. Staff pick the
+   student first. Gemini only READS the amount / date / payment code
+   (app.services.receipt_ocr); nothing is approved automatically and the
+   detected amount is never compared against the debt.
 2. Targets are resolved strictly up to the paid amount, oldest first
    (FIFO): 425,000 so'm with 3 open months -> ONLY the oldest month. An
    explicit choice ("first N months") is stored as-is. Money beyond the
@@ -15,9 +15,10 @@ Flow
    (fallback: the card owner's / main admin's DM) with the card owner tagged
    and [✅ Pul tushdi] [❌ Pul tushmadi]. When Telegram refuses the post, every
    Admin gets the exact reason, the configured IDs and a 🔄 retry button.
-4. Only CARD_OWNER_ID or an Admin may decide. pending -> processing ->
-   confirmed / rejected is an atomic SQLite compare-and-set, so a double
-   click never pays, writes Sheets or notifies twice.
+4. ONLY CARD_OWNER_ID may decide (Admins may not). pending -> processing ->
+   confirmed / rejected is an atomic SQLite compare-and-set, so a double click
+   never pays, writes Sheets or notifies twice. A receipt of several children
+   records each paid child, so a retry after an error continues, never repeats.
 5. A new cycle charged on its 1st lesson is paid from the advance balance
    automatically when it covers the monthly fee.
 """
@@ -67,10 +68,23 @@ TX = {
         "btn_no": "❌ Pul tushmadi",
         "done_ok": "✅ Pul tushdi — tasdiqladi: {actor} ({when})",
         "done_no": "❌ Pul tushmadi — rad etdi: {actor} ({when})",
-        "denied": "Faqat karta egasi yoki Admin tasdiqlay oladi.",
+        "assumed": "🧮 Hisobga olinadi: <b>{amount}</b> (eng eski 1 oy)",
+        "code": "🔖 To‘lov kodi: <code>{code}</code>",
+        "title_many": "🧾 <b>Yangi to‘lov cheki — {n} ta farzand uchun</b>",
+        "child": "🎓 <code>{name}</code> — <b>{group}</b>",
+        "child_none": "• summa ajratilmadi",
+        "lines_more": "• … va yana {n} qator",
+        "denied": "Faqat karta egasi ({owner}) tasdiqlay oladi!",
+        "no_owner": "Karta egasi sozlanmagan (CARD_OWNER_ID). Hozircha hech kim tasdiqlay olmaydi.",
+        "no_owner_warn": "\n\n⚠️ CARD_OWNER_ID kiritilmagan: chekni hech kim tasdiqlay olmaydi.",
         "already": "Bu chek allaqachon ko‘rib chiqilgan.",
         "busy": "Tasdiqlanmoqda…",
         "dates_missing": "Avvalgi qarz sanalari kiritilmagan. Admin avval sanalarni kiritsin.",
+        "submitter_ok": "✅ Chekingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
+        "partial": (
+            "{done}/{total} farzand to‘lovi yozildi, qolganida xatolik bo‘ldi. "
+            "Davom ettirish uchun «✅ Pul tushdi»ni qayta bosing."
+        ),
         "failed": "To‘lovni yozib bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
         "admin_rejected": (
             "❌ <b>Pul tushmadi</b> (chek #{id})\n\n"
@@ -83,7 +97,7 @@ TX = {
         "admin_dates": (
             "⚠️ Chek #{id} ({name}) tasdiqlanmadi: avvalgi qarz sanalari kiritilmagan. "
             "Talaba kartasi → 📜 Avvalgi qarzlar → 📅 Sanalarni tahlil / kiritish, "
-            "so‘ng chekni qayta tasdiqlang."
+            "so‘ng karta egasi chekda «✅ Pul tushdi»ni qayta bosadi."
         ),
         "post_failed": (
             "⚠️ <b>Chek #{id} «Cheklar» bo‘limiga yuborilmadi</b>\n\n"
@@ -134,6 +148,7 @@ TX = {
         ),
     },
     "cyrl": {
+        "submitter_ok": "✅ Чекингиз тасдиқланди.\n🎓 {name}\n💰 Сумма: <b>{amount}</b>",
         "advance_note": (
             "💰 <b>Аванс</b>\n\n"
             "👤 Талаба: <b>{name}</b>\n"
@@ -230,6 +245,83 @@ def resolve_targets(
     return {"targets": targets, "amount": paid, "apply": apply, "surplus": max(0, paid - total)}
 
 
+def is_payable(student: dict[str, Any]) -> bool:
+    """Studying now, or already left but still owing."""
+    from app.sheets import RESERVE_GROUP_NAME
+
+    status = str(student.get("Status") or "").strip() or "O'qiyapti"
+    group = str(student.get("Guruh") or "").strip().lower()
+    if status == "O'qiyapti" and group and group != RESERVE_GROUP_NAME.lower():
+        return True
+    return str(student.get("Qarzdor_Oylar") or "").strip().lower() not in {"", "0", "-", "—", "yo'q", "yo‘q"}
+
+
+def allocate_children(entries: list[dict[str, Any]], amount: Optional[int]) -> list[dict[str, Any]]:
+    """
+    Splits one payment between students ({..., "items": queue views, "fee"}):
+    every student's oldest month first, then everyone's 2nd month, and so on.
+    What is left after all debts becomes advance, one monthly fee per student in
+    turn (so each next month can be paid from it). ``amount`` None = exactly the
+    oldest month of each student.
+    """
+    out = [{**e, "targets": [], "amount": 0, "surplus": 0} for e in entries]
+    if amount is None:
+        amount = sum(int(c["items"][0]["due"]) for c in out if c["items"])
+    left = int(amount)
+    for depth in range(max((len(c["items"]) for c in out), default=0)):
+        for child in out:
+            if left <= 0 or depth >= len(child["items"]):
+                continue
+            item = child["items"][depth]
+            pay = min(left, int(item["due"]))
+            child["targets"].append(item)
+            child["amount"] += pay
+            left -= pay
+    while left > 0 and out:
+        for child in out:
+            part = min(left, max(1_000, int(child.get("fee") or 0)))
+            child["surplus"] += part
+            child["amount"] += part
+            left -= part
+    return [{k: v for k, v in c.items() if k not in {"items", "fee"}} for c in out]
+
+
+async def plan_students(students: list[dict[str, Any]], amount: Optional[int]) -> list[dict[str, Any]]:
+    """The children list of a receipt: what is paid for whom."""
+    from app.handlers import payments as P
+    from app.services import debt_queue
+
+    entries = []
+    for student in students:
+        sid = str(student.get("Talaba_ID") or "").strip()
+        group_name = str(student.get("Guruh") or "").strip()
+        queue = await debt_queue.load_queue(group_name, sid)
+        group = await P.get_sheets_manager().a_get_group(group_name) or {}
+        entries.append({
+            "student_id": sid,
+            "student_name": str(student.get("F.I.O.") or sid).strip(),
+            "group_name": group_name,
+            "items": [target_view(i) for i in queue["items"] if int(i.get("due") or 0) > 0],
+            "fee": P._parse_group_fee(group),
+        })
+    return allocate_children(entries, amount)
+
+
+def receipt_children(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every student of the receipt (one entry for an ordinary receipt)."""
+    children = receipt.get("children")
+    if children:
+        return [dict(c) for c in children]
+    return [{
+        "student_id": str(receipt.get("student_id") or ""),
+        "student_name": str(receipt.get("student_name") or ""),
+        "group_name": str(receipt.get("group_name") or ""),
+        "amount": int(receipt.get("amount") or 0),
+        "surplus": int(receipt.get("surplus") or 0),
+        "targets": list(receipt.get("target_items") or []),
+    }]
+
+
 def _allocations(targets: list[dict[str, Any]], apply: int) -> list[int]:
     left = int(apply)
     out = []
@@ -252,21 +344,57 @@ def owner_mention() -> str:
     return name
 
 
+def _target_lines(child: dict[str, Any], spans: bool = True) -> list[str]:
+    targets = list(child.get("targets") or [])
+    apply = max(0, int(child.get("amount") or 0) - int(child.get("surplus") or 0))
+    out = []
+    for target, part in zip(targets, _allocations(targets, apply)):
+        span = (
+            f" (<code>{target['start']} – {target['end']}</code>)" if spans and target.get("start") else ""
+        )
+        out.append(
+            tx("target_line", label=html.escape(str(target.get("label") or "—")), span=span, amount=money(part))
+            + (tx("target_partial") if part < int(target.get("due") or 0) else "")
+        )
+    return out
+
+
+def _child_lines(children: list[dict[str, Any]], spans: bool) -> list[str]:
+    out: list[str] = []
+    for child in children:
+        out.append(tx(
+            "child",
+            name=html.escape(str(child.get("student_name") or child.get("student_id") or "—")[:40]),
+            group=html.escape(str(child.get("group_name") or "—")[:30]),
+        ))
+        body = _target_lines(child, spans)
+        if int(child.get("surplus") or 0) > 0:
+            body.append("• " + tx("advance", amount=money(child["surplus"])))
+        out += body or [tx("child_none")]
+    return out
+
+
 def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTION_LIMIT) -> str:
-    targets = list(receipt.get("target_items") or [])
+    children = receipt_children(receipt)
+    many = len(children) > 1
     amount = int(receipt.get("amount") or 0)
-    surplus = int(receipt.get("surplus") or 0)
-    apply = max(0, amount - surplus)
-    lines = [tx("title"), tx("owner", mention=owner_mention()), ""]
-    lines.append(tx("student", name=html.escape(str(receipt.get("student_name") or receipt.get("student_id") or "—")[:80])))
-    lines.append(tx("group", group=html.escape(str(receipt.get("group_name") or "—")[:80])))
+    lines = [
+        tx("title_many", n=len(children)) if many else tx("title"),
+        tx("owner", mention=owner_mention()),
+        "",
+    ]
+    if not many:
+        child = children[0]
+        lines.append(tx("student", name=html.escape(str(child["student_name"] or child["student_id"] or "—")[:80])))
+        lines.append(tx("group", group=html.escape(str(child["group_name"] or "—")[:80])))
     detected = receipt.get("detected_amount")
     if detected:
         lines.append(tx("amount", amount=money(detected)))
     else:
         lines.append(tx("amount_none"))
         if amount:
-            lines.append(tx("declared", amount=money(amount)))
+            key = "assumed" if int(receipt.get("amount_assumed") or 0) else "declared"
+            lines.append(tx(key, amount=money(amount)))
     if receipt.get("detected_date"):
         lines.append(
             tx("date", date=html.escape(str(receipt["detected_date"])))
@@ -274,36 +402,32 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         )
     else:
         lines.append(tx("date_none"))
-    lines.append("")
-    lines.append(tx("targets"))
-    body: list[str] = []
-    for target, part in zip(targets, _allocations(targets, apply)):
-        span = f" (<code>{target['start']} – {target['end']}</code>)" if target.get("start") else ""
-        body.append(
-            tx(
-                "target_line",
-                label=html.escape(str(target.get("label") or "—")),
-                span=span,
-                amount=money(part),
-            )
-            + (tx("target_partial") if part < int(target.get("due") or 0) else "")
-        )
-    if not body:
-        body.append(tx("targets_none"))
+    if receipt.get("payment_code"):
+        lines.append(tx("code", code=html.escape(str(receipt["payment_code"]))))
+    lines += ["", tx("targets")]
     foot: list[str] = []
-    if surplus > 0:
-        foot.append(tx("advance", amount=money(surplus)))
+    if many:
+        body = _child_lines(children, spans=True)
+    else:
+        body = _target_lines(children[0]) or [tx("targets_none")]
+        surplus = int(children[0].get("surplus") or 0)
+        if surplus > 0:
+            foot.append(tx("advance", amount=money(surplus)))
     if receipt.get("submitted_by_name"):
         foot.append(tx("sender", name=html.escape(str(receipt["submitted_by_name"])[:60])))
     foot += ["", tx("note")]
     if suffix:
         foot += ["", suffix]
-    # Too long for a caption: the newest months collapse into "… va yana N ta oy".
-    shown = len(body)
     text = "\n".join([*lines, *body, *foot])
+    if many and len(text) > limit:
+        # Several children: every child stays listed, only the exact dates go.
+        body = _child_lines(children, spans=False)
+        text = "\n".join([*lines, *body, *foot])
+    # Still too long for a caption: the last lines collapse into "… va yana N".
+    shown = len(body)
     while shown > 0 and len(text) > limit:
         shown -= 1
-        more = tx("targets_more", n=len(body) - shown)
+        more = tx("lines_more" if many else "targets_more", n=len(body) - shown)
         text = "\n".join([*lines, *body[:shown], more, *foot])
     return text
 
@@ -445,7 +569,92 @@ async def test_log_destination(bot: Any) -> tuple[bool, str]:
         logger.warning("[RECEIPT] /test_check_log failed: %s", exc)
         reason = error_reason(exc)
         return False, tx("test_fail", reason=html.escape(reason), config=cfg, hint=_error_hint(reason))
-    return True, tx("test_ok", config=cfg) + ("" if config.PAYMENT_LOG_AUTO_SEND else tx("test_auto_off"))
+    report = tx("test_ok", config=cfg)
+    if not config.PAYMENT_LOG_AUTO_SEND:
+        report += tx("test_auto_off")
+    if not config.CARD_OWNER_ID:
+        report += tx("no_owner_warn")
+    return True, report
+
+
+# Receipts being posted right now: a second identical submission must not post too.
+_POSTING: set[int] = set()
+
+
+def _undelivered_twin(receipt: dict[str, Any], student_ids: set[str]) -> bool:
+    """An identical receipt whose Cheklar post failed: sending again retries it."""
+    return (
+        receipt.get("status") == "pending"
+        and not receipt.get("log_message_id")
+        and int(receipt.get("id") or 0) not in _POSTING
+        and {c["student_id"] for c in receipt_children(receipt)} == student_ids
+    )
+
+
+async def find_duplicate(
+    student_ids: list[str], detected: dict[str, Any], file_unique_id: str = ""
+) -> Optional[dict[str, Any]]:
+    """The already sent receipt this one repeats, or None."""
+    twin = await database.find_duplicate_receipt(
+        student_ids,
+        detected.get("detected_amount"),
+        str(detected.get("detected_date") or ""),
+        str(detected.get("payment_code") or ""),
+        file_unique_id,
+    )
+    return None if twin is None or _undelivered_twin(twin, set(student_ids)) else twin
+
+
+async def submit_children(
+    bot: Any,
+    *,
+    children: list[dict[str, Any]],
+    detected: dict[str, Any],
+    file_id: str,
+    file_type: str,
+    file_unique_id: str = "",
+    submitted_by: int = 0,
+    submitted_by_name: str = "",
+    amount_assumed: bool = False,
+) -> dict[str, Any]:
+    """Stores ONE pending receipt for 1..N students and posts ONE message.
+    A repeated receipt is neither stored nor posted: {"duplicate": True, ...}."""
+    receipt = await database.create_payment_receipt(
+        children[0]["student_id"],
+        sum(int(c["amount"]) for c in children),
+        student_name=", ".join(c["student_name"] for c in children),
+        group_name=", ".join(dict.fromkeys(c["group_name"] for c in children)),
+        detected_amount=detected.get("detected_amount"),
+        detected_date=str(detected.get("detected_date") or ""),
+        is_old_date=bool(detected.get("is_old_date")),
+        payment_code=str(detected.get("payment_code") or ""),
+        receipt_file_id=file_id,
+        receipt_file_type=file_type,
+        file_unique_id=file_unique_id,
+        target_items=[t for c in children for t in c["targets"]],
+        surplus=sum(int(c["surplus"]) for c in children),
+        children=children,
+        amount_assumed=amount_assumed,
+        submitted_by=int(submitted_by or 0),
+        submitted_by_name=submitted_by_name,
+        reject_duplicates=True,
+    )
+    receipt_id = int(receipt["id"])
+    if receipt.get("duplicate"):
+        if not _undelivered_twin(receipt, {c["student_id"] for c in children}):
+            logger.info("[RECEIPT] duplicate of #%s refused (by %s)", receipt_id, submitted_by)
+            return receipt
+        receipt.pop("duplicate")
+    logger.info(
+        "[RECEIPT] #%s %s: %s so'm, %s student(s), surplus %s",
+        receipt_id, receipt.get("student_id"), receipt.get("amount"), len(children), receipt.get("surplus"),
+    )
+    _POSTING.add(receipt_id)
+    try:
+        await post_receipt(bot, receipt)
+    finally:
+        _POSTING.discard(receipt_id)
+    return receipt
 
 
 async def submit_receipt(
@@ -459,34 +668,28 @@ async def submit_receipt(
     file_type: str,
     submitted_by: int,
     submitted_by_name: str = "",
+    file_unique_id: str = "",
+    amount_assumed: bool = False,
 ) -> dict[str, Any]:
-    """Stores the pending receipt (file id + exact targets) and posts it."""
+    """One student with explicitly chosen months (staff / «📎 Chek biriktirish»)."""
     targets = [
         dict(i) if "start" in i and "row" not in i and "cycle" not in i else target_view(i)
         for i in plan.get("targets") or []
     ]
-    receipt = await database.create_payment_receipt(
-        str(student.get("Talaba_ID") or ""),
-        int(plan.get("amount") or 0),
-        student_name=str(student.get("F.I.O.") or ""),
-        group_name=group_name,
-        detected_amount=detected.get("detected_amount"),
-        detected_date=str(detected.get("detected_date") or ""),
-        is_old_date=bool(detected.get("is_old_date")),
-        receipt_file_id=file_id,
-        receipt_file_type=file_type,
-        target_items=targets,
-        surplus=int(plan.get("surplus") or 0),
-        submitted_by=int(submitted_by or 0),
-        submitted_by_name=submitted_by_name,
+    sid = str(student.get("Talaba_ID") or "").strip()
+    child = {
+        "student_id": sid,
+        "student_name": str(student.get("F.I.O.") or sid).strip(),
+        "group_name": group_name,
+        "targets": targets,
+        "amount": int(plan.get("amount") or 0),
+        "surplus": int(plan.get("surplus") or 0),
+    }
+    return await submit_children(
+        bot, children=[child], detected=detected, file_id=file_id, file_type=file_type,
+        file_unique_id=file_unique_id, submitted_by=submitted_by,
+        submitted_by_name=submitted_by_name, amount_assumed=amount_assumed,
     )
-    logger.info(
-        "[RECEIPT] #%s %s: %s so'm -> %s target(s), surplus %s",
-        receipt.get("id"), receipt.get("student_id"), receipt.get("amount"),
-        len(targets), receipt.get("surplus"),
-    )
-    await post_receipt(bot, receipt)
-    return receipt
 
 
 # ----------------------------------------------------------------------
@@ -494,12 +697,15 @@ async def submit_receipt(
 # ----------------------------------------------------------------------
 
 
-async def can_decide(user_id: int) -> bool:
-    if config.CARD_OWNER_ID and int(user_id) == int(config.CARD_OWNER_ID):
-        return True
-    from app.handlers import payments as P
+def can_decide(user_id: int) -> bool:
+    """ONLY the configured card owner. Admins have no bypass."""
+    return bool(config.CARD_OWNER_ID) and int(user_id) == int(config.CARD_OWNER_ID)
 
-    return bool(await P._is_admin(int(user_id)))
+
+def denied_text() -> str:
+    if not config.CARD_OWNER_ID:
+        return tx("no_owner")
+    return tx("denied", owner=str(config.CARD_OWNER_NAME)[:80])
 
 
 async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str) -> None:
@@ -547,96 +753,167 @@ async def _notify_family(bot: Any, student: dict[str, Any], key: str, **kw: Any)
     return sent
 
 
-async def _current_targets(receipt: dict[str, Any]) -> tuple[int, int]:
-    """(max_items, due sum): the receipt's stored targets that are still the
-    unpaid head of the queue now (earlier ones may have been paid meanwhile)."""
+async def _current_targets(child: dict[str, Any]) -> tuple[int, int, bool]:
+    """(max_items, due sum, dates missing?): the child's stored targets that are
+    still the unpaid head of the queue (earlier ones may have been paid meanwhile)."""
     from app.services import debt_queue
 
-    keys = [str(t.get("key") or "") for t in receipt.get("target_items") or []]
+    keys = [str(t.get("key") or "") for t in child.get("targets") or []]
     if not keys:
-        return 0, 0
-    queue = await debt_queue.load_queue(str(receipt.get("group_name") or ""), str(receipt.get("student_id") or ""))
-    count, due = 0, 0
+        return 0, 0, False
+    queue = await debt_queue.load_queue(str(child.get("group_name") or ""), str(child.get("student_id") or ""))
+    items = []
     for item in queue["items"]:
         if item["key"] not in keys:
             break
-        count += 1
-        due += int(item["due"])
-    return count, due
+        items.append(item)
+    due = sum(int(i["due"]) for i in items)
+    undated = debt_queue.first_undated_legacy(items, min(int(child.get("amount") or 0), due))
+    return len(items), due, undated is not None
+
+
+async def _notify_dates_missing(bot: Any, receipt_id: int, child: dict[str, Any]) -> None:
+    text = tx("admin_dates", id=receipt_id, name=html.escape(str(child.get("student_name") or child["student_id"])))
+    for admin_id in dict.fromkeys(config.ADMIN_IDS):
+        try:
+            await bot.send_message(admin_id, text)
+        except Exception:
+            logger.warning("[RECEIPT] admin dates notice failed", exc_info=True)
+
+
+async def _notify_advance(bot: Any, child: dict[str, Any]) -> None:
+    if bot is None:
+        return
+    try:
+        from app.sheets import get_sheets_manager
+
+        student = await get_sheets_manager().a_get_student_by_id(child["student_id"]) or {}
+    except Exception:
+        logger.warning("[RECEIPT] advance notice: student lookup failed", exc_info=True)
+        student = {}
+    await _notify_family(
+        bot, student, "advance_note",
+        name=html.escape(str(child.get("student_name") or child["student_id"])),
+        added=money(child["surplus"]), balance=money(child["balance"]),
+    )
+
+
+async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[dict[str, Any]]) -> None:
+    """Family chats already get the payment / advance messages. A Talaba / Ota-ona
+    account linked only in SQLite is in none of them, but was promised an answer."""
+    from app.sheets import get_sheets_manager
+
+    uid = int(receipt.get("submitted_by") or 0)
+    if bot is None or not uid:
+        return
+    try:
+        user = await database.get_user(uid) or {}
+        if str(user.get("role") or "") not in {"student", "parent"}:
+            return
+        for child in children:
+            student = await get_sheets_manager().a_get_student_by_id(child["student_id"]) or {}
+            if uid in _family_chats(student):
+                return
+        text = tx(
+            "submitter_ok", await database.get_user_lang(uid),
+            name=html.escape(str(receipt.get("student_name") or "")), amount=money(receipt.get("amount")),
+        )
+        await bot.send_message(uid, text, parse_mode="HTML")
+    except Exception:
+        logger.warning("[RECEIPT] submitter notice to %s failed", uid, exc_info=True)
 
 
 async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
-    """✅ Pul tushdi: pays ONLY the receipt's targets, surplus -> advance. Idempotent."""
+    """
+    ✅ Pul tushdi (card owner only): pays ONLY the receipt's targets of every
+    child, surplus -> advance. Idempotent. All children are checked before the
+    first one is paid; each paid child is saved, so after an error the next
+    press continues with the remaining ones.
+    """
     from app.handlers import payments as P
     from app.services import debt_queue
 
+    if not can_decide(actor_id):
+        return {"ok": False, "reason": "denied"}
     if not await database.transition_receipt_status(receipt_id, "pending", "processing", actor_id, actor_name):
         return {"ok": False, "reason": "already"}
     receipt = await database.get_payment_receipt(receipt_id) or {}
-    sid = str(receipt.get("student_id") or "")
-    group_name = str(receipt.get("group_name") or "")
-    amount = int(receipt.get("amount") or 0)
-    applied = 0
+    children = receipt_children(receipt)
+    role = config.CARD_OWNER_NAME or "Karta egasi"
     settlement: dict[str, Any] = {}
+    reason = ""
     try:
-        max_items, due = await _current_targets(receipt)
-        to_apply = min(amount, due)
-        if max_items and to_apply > 0:
-            role = "Admin" if await P._is_admin(actor_id) else (config.CARD_OWNER_NAME or "Karta egasi")
-            with P.trusted_payment_actor(actor_id, role):
-                settlement = await debt_queue.settle_fifo(
-                    bot, actor_id, actor_name, group_name, sid, to_apply,
-                    max_items=max_items, actor_role=role,
-                )
-            if settlement.get("reason") == "dates_missing":
+        for child in children:
+            if "applied" not in child and (await _current_targets(child))[2]:
                 await database.transition_receipt_status(receipt_id, "processing", "pending")
-                for admin_id in config.ADMIN_IDS:
-                    try:
-                        await bot.send_message(
-                            admin_id,
-                            tx("admin_dates", id=receipt_id, name=html.escape(str(receipt.get("student_name") or sid))),
-                        )
-                    except Exception:
-                        logger.warning("[RECEIPT] admin dates notice failed", exc_info=True)
+                await _notify_dates_missing(bot, receipt_id, child)
                 return {"ok": False, "reason": "dates_missing"}
-            if not settlement.get("ok") and settlement.get("reason") not in {"no_debt"}:
-                await database.transition_receipt_status(receipt_id, "processing", "pending")
-                return {"ok": False, "reason": str(settlement.get("reason") or "failed")}
-            applied = int(settlement.get("applied") or 0)
+        for child in children:
+            if child.get("done"):
+                continue
+            sid, amount = str(child["student_id"]), int(child.get("amount") or 0)
+            if "applied" not in child:
+                applied = 0
+                max_items, due, _undated = await _current_targets(child)
+                to_apply = min(amount, due)
+                if max_items and to_apply > 0:
+                    with P.trusted_payment_actor(actor_id, role):
+                        settlement = await debt_queue.settle_fifo(
+                            bot, actor_id, actor_name, str(child["group_name"]), sid, to_apply,
+                            max_items=max_items, actor_role=role,
+                        )
+                    if not settlement.get("ok") and settlement.get("reason") != "no_debt":
+                        reason = str(settlement.get("reason") or "failed")
+                        break
+                    applied = int(settlement.get("applied") or 0)
+                child["applied"] = applied
+                child["surplus"] = max(0, amount - applied)
+                await database.save_receipt_children(receipt_id, children)
+            if child["surplus"] > 0:
+                child["balance"] = await database.add_advance_balance(sid, child["surplus"])
+            else:
+                child["balance"] = await database.get_advance_balance(sid)
+            child["done"] = True
+            await database.save_receipt_children(receipt_id, children)
+            if child["surplus"] > 0:
+                await _notify_advance(bot, child)
     except Exception:
         logger.exception("[RECEIPT] #%s settlement crashed", receipt_id)
+        reason = "failed"
+    if reason:
         await database.transition_receipt_status(receipt_id, "processing", "pending")
-        return {"ok": False, "reason": "failed"}
+        logger.warning(
+            "[RECEIPT] #%s stopped (%s): %s of %s student(s) paid",
+            receipt_id, reason, sum(1 for c in children if c.get("done")), len(children),
+        )
+        done = sum(1 for c in children if c.get("done"))
+        return {"ok": False, "reason": "partial" if done else reason, "done": done, "total": len(children)}
 
-    surplus = max(0, amount - applied)
-    balance = await database.get_advance_balance(sid)
-    if surplus > 0:
-        balance = await database.add_advance_balance(sid, surplus)
+    applied = sum(int(c["applied"]) for c in children)
+    surplus = sum(int(c["surplus"]) for c in children)
+    balance = int(children[0]["balance"])
     when = now_tashkent().strftime("%d.%m.%Y %H:%M")
     await database.transition_receipt_status(
         receipt_id, "processing", "confirmed", actor_id, actor_name,
         result=json.dumps({"applied": applied, "surplus": surplus, "balance": balance}),
     )
-    receipt["surplus"] = surplus
+    receipt["children"] = children
     await _edit_log_message(bot, receipt, tx("done_ok", actor=html.escape(actor_name or str(actor_id)), when=when))
-    if surplus > 0 and bot is not None:
-        try:
-            from app.sheets import get_sheets_manager
-
-            student = await get_sheets_manager().a_get_student_by_id(sid) or {}
-        except Exception:
-            student = {}
-        await _notify_family(
-            bot, student, "advance_note",
-            name=html.escape(str(receipt.get("student_name") or sid)),
-            added=money(surplus), balance=money(balance),
-        )
+    await _notify_submitter(bot, receipt, children)
     logger.info("[RECEIPT] #%s confirmed by %s: applied %s, advance +%s", receipt_id, actor_id, applied, surplus)
     return {"ok": True, "applied": applied, "surplus": surplus, "balance": balance, "settlement": settlement}
 
 
 async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
-    """❌ Pul tushmadi: nothing is paid / written; admins are told at once."""
+    """❌ Pul tushmadi (card owner only): nothing is paid; admins are told at once."""
+    if not can_decide(actor_id):
+        return {"ok": False, "reason": "denied"}
+    current = await database.get_payment_receipt(receipt_id) or {}
+    children = receipt_children(current)
+    done = sum(1 for c in children if "applied" in c)
+    if done and current.get("status") == "pending":
+        # A confirmation stopped half-way: money is already written for someone.
+        return {"ok": False, "reason": "partial", "done": done, "total": len(children)}
     if not await database.transition_receipt_status(receipt_id, "pending", "rejected", actor_id, actor_name):
         return {"ok": False, "reason": "already"}
     receipt = await database.get_payment_receipt(receipt_id) or {}
@@ -731,13 +1008,20 @@ async def apply_advance_on_new_cycle(
 
 __all__ = [
     "apply_advance_on_new_cycle",
+    "allocate_children",
     "build_caption",
     "can_decide",
     "confirm_receipt",
     "decision_kb",
+    "denied_text",
+    "find_duplicate",
+    "is_payable",
+    "plan_students",
     "post_receipt",
     "reject_receipt",
+    "receipt_children",
     "resolve_targets",
+    "submit_children",
     "submit_receipt",
     "test_log_destination",
     "target_view",

@@ -9,6 +9,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import aiosqlite
 import pytest
 
 from app import config, database
@@ -40,6 +41,14 @@ def run(coro):
 @pytest.fixture(autouse=True)
 def _db():
     run(database.init_db())
+
+    async def wipe():  # the duplicate guard must not see receipts of other tests
+        async with aiosqlite.connect(database.DB_PATH) as db:
+            await database._ensure_receipt_tables(db)
+            await db.execute("DELETE FROM payment_receipts;")
+            await db.commit()
+
+    run(wipe())
 
 
 def _month(num, title, dates, paid=False):
@@ -242,26 +251,33 @@ def test_post_falls_back_to_text_and_card_owner_dm(renv, monkeypatch):
 
 
 # ----------------------------------------------------------------------
-# 3. Only the card owner / an Admin may press the buttons
+# 3. ONLY the card owner may press the buttons (no Admin bypass)
 # ----------------------------------------------------------------------
 
 
-def test_unauthorized_user_cannot_press_buttons(renv):
+def test_unauthorized_user_cannot_press_buttons(renv, monkeypatch):
     sid = "RC-AUTH"
     sheets = renv.install([_student(sid, "Bekzod 9256", 9_256_000)], [dict(OCT)])
     bot = LogBot()
     receipt = run(_submit(bot, sid, 425_000))
-    for data in (f"pay_ok:{receipt['id']}", f"pay_no:{receipt['id']}"):
-        cb = CB(data, STRANGER, bot, name="Begona")
-        run((H.cb_pay_ok if data.startswith("pay_ok") else H.cb_pay_no)(cb))
-        assert cb.alerts == [("Faqat karta egasi yoki Admin tasdiqlay oladi.", True)]
-    # Even a teacher of the group is not allowed.
-    cb = CB(f"pay_ok:{receipt['id']}", TEACHER, bot)
-    run(H.cb_pay_ok(cb))
-    assert cb.alerts[0][0] == "Faqat karta egasi yoki Admin tasdiqlay oladi."
-    assert run(database.get_payment_receipt(receipt["id"]))["status"] == "pending"
-    assert sheets.confirmed == [] and not bot.of("edit_message_caption")
-    assert run(R.can_decide(CARD_OWNER)) and run(R.can_decide(ADMIN))
+    before = run(database.get_payment_receipt(receipt["id"]))
+    calls = len(bot.calls)
+    for user in (STRANGER, TEACHER, ADMIN):
+        for handler, data in ((H.cb_pay_ok, f"pay_ok:{receipt['id']}"), (H.cb_pay_no, f"pay_no:{receipt['id']}")):
+            cb = CB(data, user, bot)
+            run(handler(cb))
+            assert cb.alerts == [("Faqat karta egasi (Karta Egasi) tasdiqlay oladi!", True)]
+        assert run(R.confirm_receipt(bot, receipt["id"], user, "x"))["reason"] == "denied"
+        assert run(R.reject_receipt(bot, receipt["id"], user, "x"))["reason"] == "denied"
+    assert run(database.get_payment_receipt(receipt["id"])) == before and before["status"] == "pending"
+    assert sheets.confirmed == [] and len(bot.calls) == calls
+    # Not configured: nobody can confirm, not even an Admin.
+    monkeypatch.setattr(config, "CARD_OWNER_ID", None)
+    for user in (ADMIN, CARD_OWNER):
+        cb = CB(f"pay_ok:{receipt['id']}", user, bot)
+        run(H.cb_pay_ok(cb))
+        assert "CARD_OWNER_ID" in cb.alerts[0][0] and cb.alerts[0][1] is True
+    assert run(database.get_payment_receipt(receipt["id"])) == before
 
 
 def test_trusted_actor_is_scoped_to_one_call(monkeypatch):
@@ -285,7 +301,7 @@ def test_double_ok_click_is_idempotent(renv):
     bot = LogBot()
     receipt = run(_submit(bot, sid, 425_000))
     cb1 = CB(f"pay_ok:{receipt['id']}", CARD_OWNER, bot)
-    cb2 = CB(f"pay_ok:{receipt['id']}", ADMIN, bot, name="Admin")
+    cb2 = CB(f"pay_ok:{receipt['id']}", CARD_OWNER, bot)
 
     async def both():
         await asyncio.gather(H.cb_pay_ok(cb1), H.cb_pay_ok(cb2))
@@ -303,7 +319,7 @@ def test_double_ok_click_is_idempotent(renv):
     assert "✅ Pul tushdi — tasdiqladi:" in edits[0]["caption"]
     assert edits[0]["message_id"] == receipt["log_message_id"] and edits[0]["chat_id"] == LOG_CHAT
     # A confirmed receipt can no longer be rejected.
-    cb3 = CB(f"pay_no:{receipt['id']}", ADMIN, bot)
+    cb3 = CB(f"pay_no:{receipt['id']}", CARD_OWNER, bot)
     run(H.cb_pay_no(cb3))
     assert cb3.alerts[0][0] == "Bu chek allaqachon ko‘rib chiqilgan."
 
@@ -325,7 +341,7 @@ def test_reject_touches_nothing_and_alerts_admins(renv, monkeypatch):
         assert dm and "Shoxrux 9258" in dm[0] and "OKTABR 2026 (Sikl #1)" in dm[0]
     assert run(database.get_payment_receipt(receipt["id"]))["status"] == "rejected"
     # Re-press after rejection: nothing happens.
-    run(H.cb_pay_ok(CB(f"pay_ok:{receipt['id']}", ADMIN, bot)))
+    run(H.cb_pay_ok(CB(f"pay_ok:{receipt['id']}", CARD_OWNER, bot)))
     assert sheets.confirmed == []
 
 
@@ -340,7 +356,7 @@ def test_overpayment_goes_to_advance_and_pays_next_cycle(renv):
     bot = LogBot()
     receipt = run(_submit(bot, sid, 3 * FEE))  # 2 open months + one month ahead
     assert len(receipt["target_items"]) == 2 and receipt["surplus"] == FEE
-    res = run(R.confirm_receipt(bot, receipt["id"], ADMIN, "Admin"))
+    res = run(R.confirm_receipt(bot, receipt["id"], CARD_OWNER, "Karta Egasi"))
     assert res["ok"] and res["applied"] == 2 * FEE and res["surplus"] == FEE
     assert sheets.confirmed == ["OKTABR 2026 (Sikl #1)", "NOYABR 2026 (Sikl #2)"]
     assert run(database.get_advance_balance(sid)) == FEE
@@ -393,7 +409,8 @@ def test_attendance_hooks_advance_after_cycle_fee():
 def test_ocr_parse_amount_date_and_old_flag():
     today = date(2026, 12, 21)
     r = parse_model_text('```json\n{"amount": "425 000", "date": "10.12.2026"}\n```', today=today)
-    assert r == {"detected_amount": 425_000, "detected_date": "10.12.2026", "is_old_date": True}
+    assert r == {"detected_amount": 425_000, "detected_date": "10.12.2026",
+                 "payment_code": None, "is_old_date": True}
     r = parse_model_text('{"amount": 850000, "date": "2026-12-20"}', today=today)
     assert r["detected_amount"] == 850_000 and r["detected_date"] == "20.12.2026" and not r["is_old_date"]
     r = parse_model_text('{"amount": null, "date": "01.01.2030"}', today=today)

@@ -4,6 +4,7 @@
 Extracts from a payment receipt photo / PDF:
 * detected_amount (int, UZS) or None,
 * detected_date ('DD.MM.YYYY') or None,
+* payment_code (the receipt's own unique code, e.g. Beepul "Код платежа") or None,
 * is_old_date (True when the date is more than OLD_AFTER_DAYS before today).
 
 Any problem (no key, rate limit, network, unreadable image, odd JSON) returns
@@ -31,13 +32,17 @@ MAX_BYTES = 8 * 1024 * 1024
 PROMPT = (
     "This image is a bank / payment-app transfer receipt from Uzbekistan. "
     "Return ONLY compact JSON: {\"amount\": <integer total amount in UZS or null>, "
-    "\"date\": \"DD.MM.YYYY\" or null}. Ignore commissions / fees and balances; "
-    "use the transferred amount. If unreadable, use null."
+    "\"date\": \"DD.MM.YYYY\" or null, \"payment_code\": <string or null>}. "
+    "Ignore commissions / fees and balances; use the transferred amount. "
+    "payment_code is the identifier that is UNIQUE to this one transaction, copied "
+    "exactly (labels such as 'Код платежа', 'Номер чека', 'ID транзакции', "
+    "'Tranzaksiya raqami', 'Chek raqami', 'RRN'). Never use a card number, phone "
+    "number, terminal, merchant, account or tax number. If unreadable or absent, use null."
 )
 
 
 def empty_result() -> dict[str, Any]:
-    return {"detected_amount": None, "detected_date": None, "is_old_date": False}
+    return {"detected_amount": None, "detected_date": None, "payment_code": None, "is_old_date": False}
 
 
 def _parse_amount(value: Any) -> Optional[int]:
@@ -63,6 +68,24 @@ def _parse_date(value: Any) -> Optional[date]:
     return None
 
 
+_CARD_RE = re.compile(r"(?:8600|9860|5614|6262|5440|4\d{3}|5[1-5]\d{2})\d{12}")
+_PHONE_RE = re.compile(r"998\d{9}")
+
+
+def _parse_code(value: Any) -> Optional[str]:
+    """Normalized payment code. Card / phone numbers are refused: they repeat on
+    every receipt and would make different payments look like duplicates."""
+    text = str(value if value is not None else "").strip()
+    if "*" in text:
+        return None
+    code = re.sub(r"[\W_]", "", text).upper()
+    if not 5 <= len(code) <= 64 or not any(ch.isdigit() for ch in code):
+        return None
+    if _CARD_RE.fullmatch(code) or _PHONE_RE.fullmatch(code):
+        return None
+    return code
+
+
 def parse_model_text(text: str, today: Optional[date] = None) -> dict[str, Any]:
     """Model reply -> normalized result (pure; tolerant to ```json fences)."""
     out = empty_result()
@@ -76,6 +99,7 @@ def parse_model_text(text: str, today: Optional[date] = None) -> dict[str, Any]:
     if not isinstance(data, dict):
         return out
     out["detected_amount"] = _parse_amount(data.get("amount"))
+    out["payment_code"] = _parse_code(data.get("payment_code"))
     when = _parse_date(data.get("date"))
     if when is not None:
         ref = today or today_tashkent()
