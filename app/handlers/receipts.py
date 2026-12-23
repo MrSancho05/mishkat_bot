@@ -1,9 +1,13 @@
 """
 🧾 «📎 Chek biriktirish» -> Cheklar topic -> «✅ Pul tushdi» / «❌ Pul tushmadi».
 
-Student / parent (own student only) or Admin:
+Student / parent (own student only), Admin, 👁 Kuzatuvchi or the group's Ustoz:
   rcpt:start:{sid} -> photo / PDF -> (amount, when Gemini could not read it)
   -> month checkboxes (oldest first, strictly up to the paid amount) -> 📤 Yuborish.
+«📎 Chek biriktirish» of the menu: rcpt:menu -> rcpt:grp:{group} -> rcpt:stu:{sid}.
+A photo / PDF sent straight to the bot: the same picker as a REPLY to that file.
+  The file is read back from the replied message, so an open form is not touched
+  until a student is chosen and several receipts in a row never get mixed up.
 Card owner / Admin in the Cheklar topic: pay_ok:{id} / pay_no:{id}.
 
 This router is included BEFORE the AI media router: a PDF sent while waiting
@@ -12,15 +16,23 @@ for the receipt file must not be taken as a voice / document AI command.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
+import uuid
+from collections import OrderedDict
 from typing import Any, Optional
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.enums import ChatType
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import database
+from app.keyboards import groups_inline_kb, students_list_kb
+from app.locales import button_texts, t
 from app.services import payment_receipts as R
 from app.services.fin_texts import money
 from app.services.money_input import parse_money_exact
@@ -30,6 +42,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="receipts")
 
 MAX_TARGET_BUTTONS = 8
+ATTACH_TEXTS = button_texts("btn_attach_receipt")
 
 UI = {
     "latn": {
@@ -64,6 +77,12 @@ UI = {
         "denied": "Bu talaba uchun chek yuborish huquqingiz yo‘q.",
         "not_found": "Talaba topilmadi.",
         "btn": "📎 Chek biriktirish",
+        "is_receipt": "🧾 <b>Bu to‘lov chekimi? Qaysi talaba uchun?</b>",
+        "who": "📎 <b>Chek biriktirish</b>\n\nQaysi talaba uchun?",
+        "who_group": "📚 Guruh: <b>{group}</b>\n\n🎓 Qaysi talaba uchun?",
+        "picked": "🧾 Chek: <code>{name}</code> — <b>{group}</b>",
+        "empty_group": "Bu guruhda talaba yo‘q.",
+        "admin_only": "❌ Sizda ushbu buyruqdan foydalanish huquqi yo‘q.",
         "btn_hint": "🧾 To‘lov qildingizmi? Chekni shu yerga biriktiring:",
         "expired": "Sessiya eskirdi. «📎 Chek biriktirish» tugmasini qayta bosing.",
     },
@@ -99,6 +118,12 @@ UI = {
         "denied": "Бу талаба учун чек юбориш ҳуқуқингиз йўқ.",
         "not_found": "Талаба топилмади.",
         "btn": "📎 Чек бириктириш",
+        "is_receipt": "🧾 <b>Бу тўлов чекими? Қайси талаба учун?</b>",
+        "who": "📎 <b>Чек бириктириш</b>\n\nҚайси талаба учун?",
+        "who_group": "📚 Гуруҳ: <b>{group}</b>\n\n🎓 Қайси талаба учун?",
+        "picked": "🧾 Чек: <code>{name}</code> — <b>{group}</b>",
+        "empty_group": "Бу гуруҳда талаба йўқ.",
+        "admin_only": "❌ Сизда ушбу буйруқдан фойдаланиш ҳуқуқи йўқ.",
         "btn_hint": "🧾 Тўлов қилдингизми? Чекни шу ерга бириктиринг:",
         "expired": "Сессия эскирди. «📎 Чек бириктириш» тугмасини қайта босинг.",
     },
@@ -120,13 +145,51 @@ def _chat_ids(student: dict[str, Any]) -> set[int]:
     return out
 
 
-async def can_submit(user_id: int, student: dict[str, Any]) -> bool:
-    """Admin, the student themselves, or one of the student's parents."""
+async def _sees_all_groups(user_id: int) -> bool:
     from app.handlers import payments as P
 
+    return bool(await P._is_admin(int(user_id))) or await database.is_observer(user_id)
+
+
+async def _can_open_group(user_id: int, group_name: str) -> bool:
+    from app.handlers import payments as P
+
+    return await _sees_all_groups(user_id) or bool(await P._can_manage_group(int(user_id), group_name))
+
+
+async def _linked_sid(user_id: int) -> str:
+    """The student a Talaba / Ota-ona account is tied to in SQLite (may be "")."""
+    db_user = await database.get_user(int(user_id)) or {}
+    if str(db_user.get("role") or "") not in {"student", "parent"}:
+        return ""
+    return str(db_user.get("linked_student_id") or "").strip()
+
+
+async def can_submit(user_id: int, student: dict[str, Any]) -> bool:
+    """The student, one of their parents, Admin, Kuzatuvchi or the group's Ustoz.
+    Submitting only creates a pending receipt; deciding stays with the card owner."""
     if int(user_id) in _chat_ids(student):
         return True
-    return bool(await P._is_admin(int(user_id)))
+    sid = str(student.get("Talaba_ID") or "").strip()
+    if sid and sid == await _linked_sid(user_id):
+        return True
+    return await _can_open_group(user_id, str(student.get("Guruh") or ""))
+
+
+async def _submit_scope(user_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(own students / children, groups a staff member may pick from)."""
+    from app.handlers import payments as P
+    from app.sheets import get_sheets_manager
+
+    mine, children = await asyncio.to_thread(
+        P._find_role_linked_students_sync, int(user_id), await _linked_sid(user_id) or None
+    )
+    own = {str(s.get("Talaba_ID") or "").strip(): s for s in [*mine, *children]}
+    if await _sees_all_groups(user_id):
+        groups = await asyncio.to_thread(get_sheets_manager().get_all_groups)
+    else:
+        _ok, groups = await P._get_authorized_groups(int(user_id))
+    return list(own.values()), groups
 
 
 def entry_kb(students: list[dict[str, Any]], lang: str = "latn") -> Optional[InlineKeyboardMarkup]:
@@ -161,6 +224,84 @@ def _cancel_kb(lang: str, skip: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+# ----------------------------------------------------------------------
+# File helpers + draft bookkeeping
+# ----------------------------------------------------------------------
+
+
+def receipt_media(message: Any) -> Optional[tuple[str, str, str]]:
+    """(file_id, "photo" | "document", mime) of a photo / image file / PDF."""
+    photo = getattr(message, "photo", None)
+    if photo:
+        return photo[-1].file_id, "photo", "image/jpeg"
+    doc = getattr(message, "document", None)
+    if doc is None:
+        return None
+    mime = str(getattr(doc, "mime_type", "") or "").lower()
+    if str(getattr(doc, "file_name", "") or "").lower().endswith(".pdf"):
+        mime = "application/pdf"  # some apps share PDFs as application/octet-stream
+    if mime == "application/pdf" or mime.startswith("image/"):
+        return doc.file_id, "document", mime
+    return None
+
+
+_SEEN_ALBUMS: "OrderedDict[tuple[int, str], None]" = OrderedDict()
+
+
+def _repeats_album(message: Message) -> bool:
+    """True for the 2nd, 3rd… file of one album: an album is asked about once."""
+    album = getattr(message, "media_group_id", None)
+    if not album:
+        return False
+    key = (int(message.from_user.id), str(album))
+    if key in _SEEN_ALBUMS:
+        return True
+    _SEEN_ALBUMS[key] = None
+    while len(_SEEN_ALBUMS) > 500:
+        _SEEN_ALBUMS.popitem(last=False)
+    return False
+
+
+async def _begin_draft(state: FSMContext, student: dict[str, Any]) -> tuple[str, str]:
+    sid = str(student.get("Talaba_ID") or "").strip()
+    group_name = str(student.get("Guruh") or "").strip()
+    name = str(student.get("F.I.O.") or sid).strip()
+    await state.clear()
+    await state.set_state(ReceiptStates.waiting_file)
+    await state.update_data(
+        rcpt_sid=sid, rcpt_group=group_name, rcpt_name=name, rcpt_token=uuid.uuid4().hex
+    )
+    return name, group_name
+
+
+async def _remember_view(state: FSMContext, message: Any) -> None:
+    """The message whose buttons belong to the current draft."""
+    await state.update_data(rcpt_view=getattr(message, "message_id", None))
+
+
+def _other_view(callback: CallbackQuery, data: dict[str, Any]) -> bool:
+    """True when the button is on a message of an older / another receipt."""
+    current = data.get("rcpt_view")
+    pressed = getattr(callback.message, "message_id", None)
+    return current is not None and pressed is not None and current != pressed
+
+
+async def _drop_buttons(message: Any) -> None:
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.debug("[RECEIPT] keyboard removal failed", exc_info=True)
+
+
+async def _ask_file(message: Any, state: FSMContext, lang: str, name: str, group_name: str) -> None:
+    sent = await message.answer(
+        ui("ask_file", lang, name=html.escape(name), group=html.escape(group_name or "—")),
+        reply_markup=_cancel_kb(lang),
+        parse_mode="HTML",
+    )
+    await _remember_view(state, sent)
+
+
 @router.callback_query(F.data.startswith("rcpt:start:"))
 async def cb_receipt_start(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
@@ -176,17 +317,13 @@ async def cb_receipt_start(callback: CallbackQuery, state: FSMContext) -> None:
     if not await can_submit(callback.from_user.id, student):
         await callback.answer(ui("denied", lang), show_alert=True)
         return
-    group_name = str(student.get("Guruh") or "").strip()
-    name = str(student.get("F.I.O.") or sid).strip()
-    await state.clear()
-    await state.set_state(ReceiptStates.waiting_file)
-    await state.update_data(rcpt_sid=sid, rcpt_group=group_name, rcpt_name=name)
+    from_payment = str(await state.get_state() or "").startswith("PaymentStates")
+    name, group_name = await _begin_draft(state, student)
     await callback.answer()
-    await callback.message.answer(
-        ui("ask_file", lang, name=html.escape(name), group=html.escape(group_name or "—")),
-        reply_markup=_cancel_kb(lang),
-        parse_mode="HTML",
-    )
+    if from_payment:
+        # The payment form was just closed: its other buttons would do nothing.
+        await _drop_buttons(callback.message)
+    await _ask_file(callback.message, state, lang, name, group_name)
 
 
 @router.callback_query(F.data == "rcpt:cancel")
@@ -194,7 +331,9 @@ async def cb_receipt_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user:
         return
     lang = await database.get_user_lang(callback.from_user.id)
-    if str(await state.get_state() or "").startswith("ReceiptStates"):
+    if str(await state.get_state() or "").startswith("ReceiptStates") and not _other_view(
+        callback, await state.get_data()
+    ):
         await state.clear()
     await callback.answer(ui("cancelled", lang))
     if callback.message:
@@ -205,35 +344,46 @@ async def cb_receipt_cancel(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.answer(ui("cancelled", lang))
 
 
-@router.message(ReceiptStates.waiting_file, F.photo | F.document)
-async def msg_receipt_file(message: Message, state: FSMContext) -> None:
-    if not message.from_user:
-        return
-    lang = await database.get_user_lang(message.from_user.id)
-    if message.photo:
-        file_id, file_type, mime = message.photo[-1].file_id, "photo", "image/jpeg"
-    else:
-        doc = message.document
-        mime = str(doc.mime_type or "")
-        if not (mime.startswith("image/") or mime == "application/pdf"):
-            await message.answer(ui("need_file", lang), reply_markup=_cancel_kb(lang))
-            return
-        file_id, file_type = doc.file_id, "document"
+async def _process_file(message: Any, state: FSMContext, lang: str, media: tuple[str, str, str]) -> None:
+    """File -> Gemini reading (best effort) -> amount question or month picker."""
+    file_id, file_type, mime = media
+    token = (await state.get_data()).get("rcpt_token")
     wait = await message.answer(ui("reading", lang))
     from app.services.receipt_ocr import extract_receipt
 
-    detected = await extract_receipt(message.bot, file_id, file_type, mime)
+    try:
+        detected = await extract_receipt(message.bot, file_id, file_type, mime)
+    except Exception:
+        logger.warning("[RECEIPT] reading failed", exc_info=True)
+        detected = {}
     try:
         await wait.delete()
     except Exception:
-        pass
+        logger.debug("[RECEIPT] progress message not deleted", exc_info=True)
+    if (await state.get_data()).get("rcpt_token") != token:
+        return  # cancelled, or another receipt was started meanwhile
     await state.update_data(rcpt_file_id=file_id, rcpt_file_type=file_type, rcpt_detected=detected)
     if detected.get("detected_amount"):
         await state.update_data(rcpt_amount=int(detected["detected_amount"]))
         await _show_targets(message, state, lang, edit=False)
         return
     await state.set_state(ReceiptStates.waiting_amount)
-    await message.answer(ui("ask_amount", lang), reply_markup=_cancel_kb(lang, skip=True), parse_mode="HTML")
+    sent = await message.answer(
+        ui("ask_amount", lang), reply_markup=_cancel_kb(lang, skip=True), parse_mode="HTML"
+    )
+    await _remember_view(state, sent)
+
+
+@router.message(ReceiptStates.waiting_file, F.photo | F.document)
+async def msg_receipt_file(message: Message, state: FSMContext) -> None:
+    if not message.from_user or _repeats_album(message):
+        return
+    lang = await database.get_user_lang(message.from_user.id)
+    media = receipt_media(message)
+    if media is None:
+        await message.answer(ui("need_file", lang), reply_markup=_cancel_kb(lang))
+        return
+    await _process_file(message, state, lang, media)
 
 
 @router.message(ReceiptStates.waiting_file)
@@ -264,7 +414,9 @@ async def cb_receipt_skip_amount(callback: CallbackQuery, state: FSMContext) -> 
     if not callback.from_user or not callback.message:
         return
     lang = await database.get_user_lang(callback.from_user.id)
-    if await state.get_state() != ReceiptStates.waiting_amount.state:
+    if await state.get_state() != ReceiptStates.waiting_amount.state or _other_view(
+        callback, await state.get_data()
+    ):
         await callback.answer(ui("expired", lang), show_alert=True)
         return
     await callback.answer()
@@ -331,10 +483,11 @@ async def _show_targets(message: Message, state: FSMContext, lang: str, edit: bo
     if edit:
         try:
             await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+            await _remember_view(state, message)
             return
         except Exception:
-            pass
-    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+            logger.debug("[RECEIPT] month picker edit failed", exc_info=True)
+    await _remember_view(state, await message.answer(text, reply_markup=kb, parse_mode="HTML"))
 
 
 @router.callback_query(ReceiptStates.choosing_targets, F.data.startswith("rcpt:tg:"))
@@ -345,6 +498,9 @@ async def cb_receipt_toggle(callback: CallbackQuery, state: FSMContext) -> None:
         return
     lang = await database.get_user_lang(callback.from_user.id)
     data = await state.get_data()
+    if _other_view(callback, data):
+        await callback.answer(ui("expired", lang), show_alert=True)
+        return
     try:
         idx = int((callback.data or "").split(":")[2])
     except (IndexError, ValueError):
@@ -366,10 +522,10 @@ async def cb_receipt_send(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
         return
     lang = await database.get_user_lang(callback.from_user.id)
-    if await state.get_state() != ReceiptStates.choosing_targets.state:
+    data = await state.get_data()
+    if await state.get_state() != ReceiptStates.choosing_targets.state or _other_view(callback, data):
         await callback.answer(ui("expired", lang), show_alert=True)
         return
-    data = await state.get_data()
     from app.sheets import get_sheets_manager
 
     sid = str(data.get("rcpt_sid") or "")
@@ -397,6 +553,193 @@ async def cb_receipt_send(callback: CallbackQuery, state: FSMContext) -> None:
         pass
     key = "sent" if receipt.get("log_message_id") else "send_failed"
     await callback.message.answer(ui(key, lang, id=receipt.get("id")))
+
+
+# ----------------------------------------------------------------------
+# «📎 Chek biriktirish» menu + a photo / PDF sent straight to the bot
+# ----------------------------------------------------------------------
+
+
+def _pick_kb(own: list[dict[str, Any]], groups: list[dict[str, Any]], lang: str) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(
+            text=f"✅ {str(s.get('F.I.O.') or s.get('Talaba_ID')).strip()}"[:60],
+            callback_data=f"rcpt:stu:{str(s.get('Talaba_ID')).strip()}",
+        )]
+        for s in own
+    ]
+    if groups:
+        rows += groups_inline_kb(
+            groups, prefix="rcpt:grp", lang=lang, include_back=False, include_cancel=False
+        ).inline_keyboard
+    return InlineKeyboardMarkup(inline_keyboard=[*[r for r in rows if r], *_cancel_kb(lang).inline_keyboard])
+
+
+async def _edit_or_answer(message: Any, text: str, kb: Optional[InlineKeyboardMarkup]) -> None:
+    try:
+        await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        logger.debug("[RECEIPT] picker edit failed", exc_info=True)
+        await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_(ATTACH_TEXTS))
+async def msg_attach_menu(message: Message, state: FSMContext) -> None:
+    """«📎 Chek biriktirish» of 💳 To‘lovlar & Qarz."""
+    if not message.from_user:
+        return
+    lang = await database.get_user_lang(message.from_user.id)
+    own, groups = await _submit_scope(message.from_user.id)
+    if not own and not groups:
+        await message.answer(t("unregistered_user", lang))
+        return
+    await state.clear()
+    if len(own) == 1 and not groups:
+        name, group_name = await _begin_draft(state, own[0])
+        await _ask_file(message, state, lang, name, group_name)
+        return
+    await message.answer(ui("who", lang), reply_markup=_pick_kb(own, groups, lang), parse_mode="HTML")
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.photo | F.document)
+async def msg_direct_receipt(message: Message) -> None:
+    """A photo / PDF outside the receipt flow -> "Bu to‘lov chekimi?"."""
+    if not message.from_user or receipt_media(message) is None:
+        raise SkipHandler()  # voice / audio files belong to the AI media router
+    own, groups = await _submit_scope(message.from_user.id)
+    if not own and not groups:
+        raise SkipHandler()
+    if _repeats_album(message):
+        return
+    lang = await database.get_user_lang(message.from_user.id)
+    await message.reply(
+        ui("is_receipt", lang), reply_markup=_pick_kb(own, groups, lang), parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "rcpt:menu")
+async def cb_receipt_pick_group(callback: CallbackQuery) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    own, groups = await _submit_scope(callback.from_user.id)
+    if not own and not groups:
+        await callback.answer(ui("denied", lang), show_alert=True)
+        return
+    replied = receipt_media(getattr(callback.message, "reply_to_message", None))
+    await _edit_or_answer(
+        callback.message, ui("is_receipt" if replied else "who", lang), _pick_kb(own, groups, lang)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("rcpt:grp:"))
+async def cb_receipt_pick_student(callback: CallbackQuery) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    group_name = (callback.data or "").split(":", 2)[2]
+    if not await _can_open_group(callback.from_user.id, group_name):
+        await callback.answer(ui("denied", lang), show_alert=True)
+        return
+    from app.sheets import get_sheets_manager
+
+    students = await asyncio.to_thread(get_sheets_manager().get_all_students, group_name, False)
+    if not students:
+        await callback.answer(ui("empty_group", lang), show_alert=True)
+        return
+    rows = students_list_kb(students, prefix="rcpt:stu", lang=lang, include_back=False).inline_keyboard
+    nav = [
+        InlineKeyboardButton(text=t("btn_back", lang), callback_data="rcpt:menu"),
+        *_cancel_kb(lang).inline_keyboard[0],
+    ]
+    await _edit_or_answer(
+        callback.message,
+        ui("who_group", lang, group=html.escape(group_name)),
+        InlineKeyboardMarkup(inline_keyboard=[*[r for r in rows if r], nav]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("rcpt:stu:"))
+async def cb_receipt_student_picked(callback: CallbackQuery, state: FSMContext) -> None:
+    """Student chosen: read the replied photo / PDF, or ask for the file."""
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    from app.sheets import get_sheets_manager
+
+    sid = (callback.data or "").split(":", 2)[2].strip()
+    student = await get_sheets_manager().a_get_student_by_id(sid)
+    if not student:
+        await callback.answer(ui("not_found", lang), show_alert=True)
+        return
+    if not await can_submit(callback.from_user.id, student):
+        await callback.answer(ui("denied", lang), show_alert=True)
+        return
+    name, group_name = await _begin_draft(state, student)
+    await callback.answer()
+    media = receipt_media(getattr(callback.message, "reply_to_message", None))
+    if media is None:
+        await _drop_buttons(callback.message)
+        await _ask_file(callback.message, state, lang, name, group_name)
+        return
+    await _edit_or_answer(
+        callback.message,
+        ui("picked", lang, name=html.escape(name), group=html.escape(group_name or "—")),
+        None,
+    )
+    await _process_file(callback.message, state, lang, media)
+
+
+# ----------------------------------------------------------------------
+# Admin: 🔄 retry of a failed post + /test_check_log
+# ----------------------------------------------------------------------
+
+
+@router.callback_query(F.data.startswith("rcpt:resend:"))
+async def cb_receipt_resend(callback: CallbackQuery) -> None:
+    if not callback.from_user:
+        return
+    from app.handlers import payments as P
+
+    lang = await database.get_user_lang(callback.from_user.id)
+    if not await P._is_admin(callback.from_user.id):
+        await callback.answer(ui("admin_only", lang), show_alert=True)
+        return
+    raw = (callback.data or "").rsplit(":", 1)[1]
+    receipt = await database.get_payment_receipt(int(raw)) if raw.isdigit() else None
+    if not receipt or receipt.get("status") != "pending" or receipt.get("log_message_id"):
+        await callback.answer(R.tx("already") if receipt and receipt.get("status") != "pending"
+                              else R.tx("resent", id=raw), show_alert=True)
+        return
+    if await R.post_receipt(callback.bot, receipt) is None:
+        await callback.answer(R.tx("resend_failed"), show_alert=True)
+        return
+    await callback.answer(R.tx("resent", id=raw), show_alert=True)
+    if callback.message:
+        await _drop_buttons(callback.message)
+
+
+@router.message(Command("test_check_log"), StateFilter("*"))
+async def cmd_test_check_log(message: Message) -> None:
+    """Admin only: sends a tiny test text to the Cheklar topic and reports the result."""
+    if not message.from_user:
+        return
+    from app.handlers import payments as P
+
+    if not await P._is_admin(message.from_user.id):
+        lang = await database.get_user_lang(message.from_user.id)
+        await message.answer(ui("admin_only", lang))
+        return
+    _ok, report = await R.test_log_destination(message.bot)
+    if message.chat.type != ChatType.PRIVATE:
+        # Run inside the topic itself: shows the exact IDs to put into .env.
+        report += R.tx(
+            "test_here", chat=message.chat.id,
+            thread=getattr(message, "message_thread_id", None) or R.tx("not_set"),
+        )
+    await message.answer(report, parse_mode="HTML")
 
 
 # ----------------------------------------------------------------------

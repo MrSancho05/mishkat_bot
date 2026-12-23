@@ -373,8 +373,19 @@ def admin_money_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         KeyboardButton(text=t("menu_admin_payments", lang)),
         KeyboardButton(text=t("menu_admin_debtors", lang)),
     )
+    builder.row(KeyboardButton(text=t("btn_attach_receipt", lang)))
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
+
+
+def with_receipt_button(
+    markup: InlineKeyboardMarkup, callback_data: str, lang: str = "latn"
+) -> InlineKeyboardMarkup:
+    """The same inline keyboard with «📎 Chek biriktirish» above its last
+    (⬅️ Ortga / ❌ Bekor qilish) row."""
+    row = [InlineKeyboardButton(text=t("btn_attach_receipt", lang), callback_data=callback_data)]
+    rows = list(markup.inline_keyboard)
+    return InlineKeyboardMarkup(inline_keyboard=[*rows[:-1], row, *rows[-1:]])
 
 
 TEACHER_MENU_KEYS: tuple[str, ...] = (
@@ -1744,7 +1755,7 @@ def student_actions_kb(
     if has_family_links:
         builder.row(_btn(fin_ft("fam_btn_manage", lang), f"fam:manage:{student_id}"))
     builder.row(
-        _btn("📎 Чек бириктириш" if lang == "cyrl" else "📎 Chek biriktirish", f"rcpt:start:{student_id}")
+        _btn(t("btn_attach_receipt", lang), f"rcpt:start:{student_id}")
     )
     tail = [_btn(_lbl("show_links", lang), f"stu_act:links:{student_id}")]
     if not has_device:

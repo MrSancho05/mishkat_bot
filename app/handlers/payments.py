@@ -79,6 +79,7 @@ from app.keyboards import (
     payment_confirm_kb,
     student_payment_detail_kb,
     students_list_kb,
+    with_receipt_button,
 )
 from app.locales import (
     debt_closing,
@@ -1373,9 +1374,9 @@ async def cmd_payment_start(message: Message, state: FSMContext) -> None:
     await state.set_state(PaymentStates.selecting_group)
     await message.answer(
         t("payment_select_group", lang),
-        reply_markup=groups_inline_kb(
+        reply_markup=with_receipt_button(groups_inline_kb(
             groups, prefix="pay_grp", lang=lang, include_back=False, include_cancel=True
-        ),
+        ), "rcpt:menu", lang),
     )
 
 
@@ -1410,9 +1411,9 @@ async def cb_payment_select_group(callback: CallbackQuery, state: FSMContext) ->
     await state.update_data(group_name=group_name, monthly_fee=monthly_fee)
     await callback.message.edit_text(
         t("payment_select_student", lang, group=html.escape(group_name)),
-        reply_markup=students_list_kb(
+        reply_markup=with_receipt_button(students_list_kb(
             students, prefix="pay_stu", lang=lang, include_back=True, include_cancel=True
-        ),
+        ), f"rcpt:grp:{group_name}", lang),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -1437,13 +1438,13 @@ async def cb_payment_select_student(callback: CallbackQuery, state: FSMContext) 
         await state.set_state(PaymentStates.selecting_group)
         await callback.message.edit_text(
             t("payment_select_group", lang),
-            reply_markup=groups_inline_kb(
+            reply_markup=with_receipt_button(groups_inline_kb(
                 groups,
                 prefix="pay_grp",
                 lang=lang,
                 include_back=False,
                 include_cancel=True,
-            ),
+            ), "rcpt:menu", lang),
         )
         await callback.answer()
         return
@@ -1515,13 +1516,13 @@ async def cb_payment_select_cycle(callback: CallbackQuery, state: FSMContext) ->
         await state.set_state(PaymentStates.selecting_student)
         await callback.message.edit_text(
             t("payment_select_student", lang, group=html.escape(group_name)),
-            reply_markup=students_list_kb(
+            reply_markup=with_receipt_button(students_list_kb(
                 students,
                 prefix="pay_stu",
                 lang=lang,
                 include_back=True,
                 include_cancel=True,
-            ),
+            ), f"rcpt:grp:{group_name}", lang),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -1561,7 +1562,7 @@ async def cb_payment_select_cycle(callback: CallbackQuery, state: FSMContext) ->
     )
     await callback.message.edit_text(
         text,
-        reply_markup=payment_confirm_kb(
+        reply_markup=with_receipt_button(payment_confirm_kb(
             student_id,
             cycle_idx,
             is_detailed=False,
@@ -1570,7 +1571,7 @@ async def cb_payment_select_cycle(callback: CallbackQuery, state: FSMContext) ->
             back_cb="pay_back:cycle",
             is_paid=bool(cycle["is_paid"]),
             has_partial=bool(cycle.get("partial_paid")),
-        ),
+        ), f"rcpt:start:{student_id}", lang),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -1625,7 +1626,7 @@ async def cb_payment_toggle_detail(callback: CallbackQuery, state: FSMContext) -
         text = text[:4085] + "..."
     await callback.message.edit_text(
         text,
-        reply_markup=payment_confirm_kb(
+        reply_markup=with_receipt_button(payment_confirm_kb(
             student_id,
             cycle_idx,
             is_detailed=is_detailed,
@@ -1634,7 +1635,7 @@ async def cb_payment_toggle_detail(callback: CallbackQuery, state: FSMContext) -
             back_cb="pay_back:cycle",
             is_paid=bool(cycle["is_paid"]),
             has_partial=bool(cycle.get("partial_paid")),
-        ),
+        ), f"rcpt:start:{student_id}", lang),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -1653,9 +1654,9 @@ async def cb_payment_edit_return_groups(
     await state.set_state(PaymentStates.selecting_group)
     await callback.message.edit_text(
         t("payment_select_group", lang),
-        reply_markup=groups_inline_kb(
+        reply_markup=with_receipt_button(groups_inline_kb(
             groups, prefix="pay_grp", lang=lang, include_back=False, include_cancel=True
-        ),
+        ), "rcpt:menu", lang),
     )
     await callback.answer()
 
@@ -2593,6 +2594,7 @@ async def _cycle_list_view(
     text = t("payment_select_cycle", lang)
     if not student_id:
         return text, markup
+    markup = with_receipt_button(markup, f"rcpt:start:{student_id}", lang)
     queue = await _fifo_queue_for(cycles, student_id, monthly_fee)
     if not queue["old_count"]:
         return text, markup
@@ -2682,6 +2684,8 @@ async def _show_fifo_card(
     await state.set_state(PaymentStates.confirming)
     await state.update_data(fifo_old_sum=int(queue.get("old_sum") or 0))
     kb = _fifo_kb(queue, lang)
+    if data.get("student_id"):
+        kb = with_receipt_button(kb, f"rcpt:start:{data['student_id']}", lang)
     if edit:
         try:
             await message.edit_text(text, reply_markup=kb, parse_mode="HTML")

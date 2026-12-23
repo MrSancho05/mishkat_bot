@@ -710,7 +710,23 @@ class OutboundMessageSafetyRequestMiddleware(BaseRequestMiddleware):
 # ----------------------------------------------------------------------
 
 _OBSERVER_ALLOWED_TEXTS: set[str] = button_texts("menu_observer_status", "btn_change_lang")
-_OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = ("set_lang:", "global_cancel_fsm")
+# "rcpt:" = 📎 a receipt the observer submits (the card owner still decides);
+# "pay_ok:" / "pay_no:" check the card owner / Admin right in their handlers.
+_OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = (
+    "set_lang:", "global_cancel_fsm", "rcpt:", "pay_ok:", "pay_no:",
+)
+
+
+async def _is_observer_receipt_step(message: Message, state: Optional[FSMContext]) -> bool:
+    """A receipt photo / PDF, or the amount typed inside the receipt flow."""
+    from app.handlers.receipts import receipt_media
+
+    if receipt_media(message) is not None:
+        return True
+    text = (message.text or "").strip()
+    if state is None or not text or text.startswith("/") or text in MAIN_MENU_BUTTONS:
+        return False
+    return str(await state.get_state() or "").startswith("ReceiptStates:")
 
 
 class ObserverReadOnlyMiddleware(BaseMiddleware):
@@ -718,6 +734,7 @@ class ObserverReadOnlyMiddleware(BaseMiddleware):
     Observers are strictly read-only: in private chats they may only use
     /start, «📊 Kuzatuv holati» and «🌐 Til» (+ the language picker). Every other
     message (text, voice → no AI) or button gets a short read-only notice.
+    The one exception is submitting a payment receipt (photo / PDF).
     """
 
     async def __call__(
@@ -744,6 +761,8 @@ class ObserverReadOnlyMiddleware(BaseMiddleware):
                 return await handler(event, data)
             text = (event.text or "").strip()
             if text.startswith("/start") or text in _OBSERVER_ALLOWED_TEXTS:
+                return await handler(event, data)
+            if await _is_observer_receipt_step(event, data.get("state")):
                 return await handler(event, data)
             from app.keyboards import observer_menu_kb
 

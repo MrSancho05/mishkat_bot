@@ -105,6 +105,11 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
 - **To‘lovlar va qarzlar:** to‘liq va qisman to‘lov, qisman to‘lovni tahrirlash, bekor qilish,
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
+- **📎 Chek biriktirish:** "💳 To‘lovlar & Qarz" ichida va to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
+  PDF to‘g‘ridan-to‘g‘ri botga yuborilsa ham bot "Bu to‘lov chekimi?" deb so‘raydi (Admin, Ustoz, Kuzatuvchi, Talaba, Ota-ona).
+  Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
+- **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
+  Shu buyruq bo‘limning o‘zida yozilsa, uning chat ID va topic ID raqamlari ham chiqadi.
 - **Ustozlar / Adminlar:** taklif havolasi, guruhga biriktirish, o‘chirish; dinamik adminlar.
 - **E'lonlar:** umumiy e'lon yoki bayram (dars bo‘lmaydi, jadval surilishi bilan) — bitta yoki barcha guruhlarga.
 - **Lidlar va kurslar:** mehmonlar arizalari (`Qiziquvchilar_Lidlar`), kurslar va narxlar ro‘yxati.

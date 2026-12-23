@@ -13,7 +13,8 @@ Flow
    targets becomes ``advance_balance``.
 3. The receipt is posted to PAYMENT_LOG_CHAT_ID / PAYMENT_LOG_THREAD_ID
    (fallback: the card owner's / main admin's DM) with the card owner tagged
-   and [✅ Pul tushdi] [❌ Pul tushmadi].
+   and [✅ Pul tushdi] [❌ Pul tushmadi]. When Telegram refuses the post, every
+   Admin gets the exact reason, the configured IDs and a 🔄 retry button.
 4. Only CARD_OWNER_ID or an Admin may decide. pending -> processing ->
    confirmed / rejected is an atomic SQLite compare-and-set, so a double
    click never pays, writes Sheets or notifies twice.
@@ -28,6 +29,8 @@ import json
 import logging
 from typing import Any, Optional
 
+from aiogram.exceptions import TelegramAPIError
+
 from app import config, database
 from app.services.fin_texts import money
 from app.services.period_span import fmt_date, span_from_cycle, span_from_row, spanned_months_label
@@ -35,7 +38,7 @@ from app.utils import now_tashkent
 
 logger = logging.getLogger(__name__)
 
-CAPTION_LIMIT = 1024
+CAPTION_LIMIT = 1023  # Telegram allows 1024
 TEXT_LIMIT = 4096
 SYSTEM_ACTOR_ID = 0
 ADVANCE_ACTOR_NAME = "Avans hisobi"
@@ -56,6 +59,7 @@ TX = {
         "target_line": "• {label}{span} — <b>{amount}</b>",
         "target_partial": " (qisman)",
         "targets_none": "• Ochiq qarz yo‘q",
+        "targets_more": "• … va yana {n} ta oy",
         "advance": "➕ Avansga: <b>+{amount}</b>",
         "sender": "📨 Yubordi: {name}",
         "note": "Iltimos, shu summa kartaga tushganini tasdiqlang.",
@@ -81,6 +85,36 @@ TX = {
             "Talaba kartasi → 📜 Avvalgi qarzlar → 📅 Sanalarni tahlil / kiritish, "
             "so‘ng chekni qayta tasdiqlang."
         ),
+        "post_failed": (
+            "⚠️ <b>Chek #{id} «Cheklar» bo‘limiga yuborilmadi</b>\n\n"
+            "🎓 Talaba: <code>{name}</code>\n"
+            "❗️ Sabab: <code>{reason}</code>\n"
+            "{config}{hint}\n\n"
+            "Chek saqlangan. Sababni tuzatgach, qayta yuboring:"
+        ),
+        "log_config": (
+            "📍 PAYMENT_LOG_CHAT_ID: <code>{chat}</code>\n"
+            "📍 PAYMENT_LOG_THREAD_ID: <code>{thread}</code>"
+        ),
+        "log_config_dm": "\n📍 Yuborilgan manzil (lichka): <code>{chat}</code>",
+        "not_set": "kiritilmagan",
+        "hint": "\n💡 {text}",
+        "hint_thread": "Topic topilmadi: PAYMENT_LOG_THREAD_ID ni tekshiring.",
+        "hint_chat": "Guruh topilmadi: bot guruhga qo‘shilganini va PAYMENT_LOG_CHAT_ID (-100…) to‘g‘riligini tekshiring.",
+        "hint_rights": "Guruh sozlamalarida a'zolarga xabar, rasm va fayl yuborish ruxsatini yoqing (bot admin bo‘lishi shart emas).",
+        "hint_kicked": "Bot guruhda yo‘q yoki foydalanuvchi botni ishga tushirmagan / bloklagan.",
+        "no_destination": "Yuborish manzili sozlanmagan",
+        "btn_resend": "🔄 Qayta yuborish",
+        "resent": "✅ Chek #{id} yuborildi.",
+        "resend_failed": "Yana yuborilmadi. Sababi alohida xabarda.",
+        "test_text": "✅ Cheklar topic ulanishi ishlayapti",
+        "test_ok": (
+            "✅ <b>Sinov xabari yuborildi.</b>\n\n{config}\n\n"
+            "Chek rasmi va PDF uchun guruhda media yuborish ruxsati ham yoqilgan bo‘lsin."
+        ),
+        "test_fail": "❌ <b>Sinov xabari yuborilmadi.</b>\n\n❗️ Sabab: <code>{reason}</code>\n{config}{hint}",
+        "test_here": "\n\nℹ️ Shu yerdagi chat ID: <code>{chat}</code>, topic ID: <code>{thread}</code>",
+        "test_auto_off": "\n\n⚠️ PAYMENT_LOG_AUTO_SEND o‘chirilgan: cheklar guruhga emas, karta egasining lichkasiga boradi.",
         "advance_note": (
             "💰 <b>Avans</b>\n\n"
             "👤 Talaba: <b>{name}</b>\n"
@@ -224,8 +258,8 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
     surplus = int(receipt.get("surplus") or 0)
     apply = max(0, amount - surplus)
     lines = [tx("title"), tx("owner", mention=owner_mention()), ""]
-    lines.append(tx("student", name=html.escape(str(receipt.get("student_name") or receipt.get("student_id") or "—"))))
-    lines.append(tx("group", group=html.escape(str(receipt.get("group_name") or "—"))))
+    lines.append(tx("student", name=html.escape(str(receipt.get("student_name") or receipt.get("student_id") or "—")[:80])))
+    lines.append(tx("group", group=html.escape(str(receipt.get("group_name") or "—")[:80])))
     detected = receipt.get("detected_amount")
     if detected:
         lines.append(tx("amount", amount=money(detected)))
@@ -256,23 +290,22 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         )
     if not body:
         body.append(tx("targets_none"))
-    lines += body
+    foot: list[str] = []
     if surplus > 0:
-        lines.append(tx("advance", amount=money(surplus)))
+        foot.append(tx("advance", amount=money(surplus)))
     if receipt.get("submitted_by_name"):
-        lines.append(tx("sender", name=html.escape(str(receipt["submitted_by_name"]))))
-    lines += ["", tx("note")]
-    text = "\n".join(lines)
-    tail = f"\n\n{suffix}" if suffix else ""
-    if len(text) + len(tail) > limit:
-        # Keep the head + decision line; drop target lines from the end.
-        while body and len("\n".join(lines)) + len(tail) > limit - 2:
-            last = body.pop()
-            lines.remove(last)
-        text = "\n".join(lines)
-        if len(text) + len(tail) > limit:
-            text = text[: max(0, limit - len(tail) - 1)] + "…"
-    return text + tail
+        foot.append(tx("sender", name=html.escape(str(receipt["submitted_by_name"])[:60])))
+    foot += ["", tx("note")]
+    if suffix:
+        foot += ["", suffix]
+    # Too long for a caption: the newest months collapse into "… va yana N ta oy".
+    shown = len(body)
+    text = "\n".join([*lines, *body, *foot])
+    while shown > 0 and len(text) > limit:
+        shown -= 1
+        more = tx("targets_more", n=len(body) - shown)
+        text = "\n".join([*lines, *body[:shown], more, *foot])
+    return text
 
 
 def decision_kb(receipt_id: int) -> Any:
@@ -294,48 +327,125 @@ def decision_kb(receipt_id: int) -> Any:
 def log_destination() -> tuple[Optional[int], Optional[int]]:
     """(chat_id, thread_id): the Cheklar topic, else the card owner / main admin DM."""
     if config.PAYMENT_LOG_CHAT_ID and config.PAYMENT_LOG_AUTO_SEND:
-        return int(config.PAYMENT_LOG_CHAT_ID), config.PAYMENT_LOG_THREAD_ID
+        # The "General" topic (id 1) is addressed WITHOUT message_thread_id.
+        thread = config.PAYMENT_LOG_THREAD_ID
+        return int(config.PAYMENT_LOG_CHAT_ID), thread if thread != 1 else None
     fallback = config.CARD_OWNER_ID or config.MAIN_ADMIN_ID
     return (int(fallback), None) if fallback else (None, None)
 
 
+def error_reason(exc: BaseException) -> str:
+    """Exact Telegram reason: "TelegramBadRequest: Bad Request: message thread not found"."""
+    detail = str(getattr(exc, "message", "") or exc)
+    return f"{type(exc).__name__}: {detail}"[:500]
+
+
+def _error_hint(reason: str) -> str:
+    low = reason.lower()
+    if "thread not found" in low or "topic" in low:
+        key = "hint_thread"
+    elif "not enough rights" in low or "have no rights" in low or "chat_send_" in low:
+        key = "hint_rights"
+    elif "chat not found" in low:
+        key = "hint_chat"
+    elif "forbidden" in low:
+        key = "hint_kicked"
+    else:
+        return ""
+    return tx("hint", text=tx(key))
+
+
+def log_config_text() -> str:
+    return tx(
+        "log_config",
+        chat=config.PAYMENT_LOG_CHAT_ID or tx("not_set"),
+        thread=config.PAYMENT_LOG_THREAD_ID or tx("not_set"),
+    )
+
+
+async def notify_post_failure(bot: Any, receipt: dict[str, Any], reason: str, chat_id: Optional[int]) -> int:
+    """DMs every Admin why the receipt was not posted, with a 🔄 retry button."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    if bot is None:
+        return 0
+    cfg = log_config_text()
+    if chat_id is not None and chat_id != config.PAYMENT_LOG_CHAT_ID:
+        cfg += tx("log_config_dm", chat=chat_id)
+    text = tx(
+        "post_failed",
+        id=receipt.get("id"),
+        name=html.escape(str(receipt.get("student_name") or receipt.get("student_id") or "—")),
+        reason=html.escape(reason),
+        config=cfg,
+        hint=_error_hint(reason),
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=tx("btn_resend"), callback_data=f"rcpt:resend:{int(receipt['id'])}")
+    ]])
+    sent = 0
+    for admin_id in dict.fromkeys(config.ADMIN_IDS):
+        try:
+            await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=kb)
+            sent += 1
+        except Exception:
+            logger.warning("[RECEIPT] post-failure notice to %s failed", admin_id, exc_info=True)
+    return sent
+
+
 async def post_receipt(bot: Any, receipt: dict[str, Any]) -> Optional[int]:
-    """Posts the receipt with the 2 buttons; returns the message id (or None)."""
+    """Posts the receipt (photo / PDF + caption + 2 buttons in ONE message; plain
+    text only when no file is attached). Returns the message id, or None after
+    telling every Admin the exact reason."""
     chat_id, thread_id = log_destination()
     if bot is None or chat_id is None:
         logger.warning("[RECEIPT] #%s: no destination configured", receipt.get("id"))
+        await notify_post_failure(bot, receipt, tx("no_destination"), None)
         return None
-    kb = decision_kb(int(receipt["id"]))
-    extra: dict[str, Any] = {"reply_markup": kb, "parse_mode": "HTML"}
+    extra: dict[str, Any] = {"reply_markup": decision_kb(int(receipt["id"])), "parse_mode": "HTML"}
     if thread_id:
         extra["message_thread_id"] = int(thread_id)
     file_id = str(receipt.get("receipt_file_id") or "")
     kind = str(receipt.get("receipt_file_type") or "")
-    msg = None
-    is_media = False
+    is_media = bool(file_id) and kind in {"photo", "document"}
     try:
-        if file_id and kind == "photo":
+        if is_media and kind == "photo":
             msg = await bot.send_photo(chat_id, photo=file_id, caption=build_caption(receipt), **extra)
-            is_media = True
-        elif file_id and kind == "document":
+        elif is_media:
             msg = await bot.send_document(chat_id, document=file_id, caption=build_caption(receipt), **extra)
-            is_media = True
-    except Exception:
-        logger.warning("[RECEIPT] #%s media post failed; sending text", receipt.get("id"), exc_info=True)
-        msg = None
-    if msg is None:
-        try:
+        else:
             msg = await bot.send_message(
                 chat_id, build_caption(receipt, limit=TEXT_LIMIT), disable_web_page_preview=True, **extra
             )
-            is_media = False
-        except Exception:
-            logger.exception("[RECEIPT] #%s post failed", receipt.get("id"))
-            return None
+    except TelegramAPIError as exc:
+        logger.warning("[RECEIPT] #%s post failed: %s", receipt.get("id"), exc)
+        await notify_post_failure(bot, receipt, error_reason(exc), chat_id)
+        return None
+    except Exception as exc:
+        logger.exception("[RECEIPT] #%s post crashed", receipt.get("id"))
+        await notify_post_failure(bot, receipt, error_reason(exc), chat_id)
+        return None
     message_id = int(getattr(msg, "message_id", 0) or 0)
     await database.set_receipt_log_message(int(receipt["id"]), int(chat_id), message_id, is_media)
     receipt.update(log_chat_id=int(chat_id), log_message_id=message_id, log_is_media=1 if is_media else 0)
     return message_id
+
+
+async def test_log_destination(bot: Any) -> tuple[bool, str]:
+    """/test_check_log: a tiny text to the Cheklar topic -> (ok, report for the Admin)."""
+    cfg = log_config_text()
+    if not config.PAYMENT_LOG_CHAT_ID:
+        reason = f"PAYMENT_LOG_CHAT_ID {tx('not_set')}"
+        return False, tx("test_fail", reason=reason, config=cfg, hint="")
+    thread = config.PAYMENT_LOG_THREAD_ID
+    extra = {"message_thread_id": int(thread)} if thread and thread != 1 else {}
+    try:
+        await bot.send_message(int(config.PAYMENT_LOG_CHAT_ID), tx("test_text"), **extra)
+    except Exception as exc:
+        logger.warning("[RECEIPT] /test_check_log failed: %s", exc)
+        reason = error_reason(exc)
+        return False, tx("test_fail", reason=html.escape(reason), config=cfg, hint=_error_hint(reason))
+    return True, tx("test_ok", config=cfg) + ("" if config.PAYMENT_LOG_AUTO_SEND else tx("test_auto_off"))
 
 
 async def submit_receipt(
@@ -629,5 +739,6 @@ __all__ = [
     "reject_receipt",
     "resolve_targets",
     "submit_receipt",
+    "test_log_destination",
     "target_view",
 ]

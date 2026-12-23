@@ -39,6 +39,7 @@ _MAIN_MENU_KEYS = (
     "menu_admin_students",
     "menu_admin_groups",
     "menu_admin_money",
+    "btn_attach_receipt",
     "menu_admin_manage_teachers",
     "menu_admin_reports",
     "menu_admin_manage_admins",

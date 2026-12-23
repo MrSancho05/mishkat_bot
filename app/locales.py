@@ -981,9 +981,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_home": "🏠 Asosiy menyu",
         "menu_teacher_salary": "💰 Oylik / Darslarim",
         "menu_admin_money": "💳 To‘lovlar & Qarz",
+        "btn_attach_receipt": "📎 Chek biriktirish",
         "menu_admin_reports": "📊 Hisobotlar",
         "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
-        "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash yoki qarzdorlar ro‘yxati:",
+        "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash, chek biriktirish yoki qarzdorlar ro‘yxati.\n\n📎 Chekni (rasm yoki PDF) to‘g‘ridan-to‘g‘ri botga yuborsangiz ham bo‘ladi.",
         "home_menu_title": "🏠 Asosiy menyu",
         "teacher_scope_blocked": (
             "🔒 Bu bo‘lim Ustoz menyusida mavjud emas.\n"
@@ -2703,9 +2704,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_home": "🏠 Асосий меню",
         "menu_teacher_salary": "💰 Ойлик / Дарсларим",
         "menu_admin_money": "💳 Тўловлар & Қарз",
+        "btn_attach_receipt": "📎 Чек бириктириш",
         "menu_admin_reports": "📊 Ҳисоботлар",
         "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
-        "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш ёки қарздорлар рўйхати:",
+        "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш, чек бириктириш ёки қарздорлар рўйхати.\n\n📎 Чекни (расм ёки PDF) тўғридан-тўғри ботга юборсангиз ҳам бўлади.",
         "home_menu_title": "🏠 Асосий меню",
         "teacher_scope_blocked": (
             "🔒 Бу бўлим Устоз менюсида мавжуд эмас.\n"
