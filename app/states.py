@@ -126,6 +126,7 @@ class StudentManageStates(StatesGroup):
     entering_new_value = State()
     selecting_new_group = State()
     confirm_keep_in_old_group = State()
+    choosing_start = State()
     confirming_delete = State()
     select_reserve_student = State()
     select_restore_group = State()

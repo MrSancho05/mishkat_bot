@@ -110,6 +110,7 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
     if not await _is_admin(actor_id):
         return _l(lang, "⛔️ Bu amal uchun ruxsatingiz yo‘q.", "⛔️ Бу амал учун рухсатингиз йўқ.")
     from app.debt_view import format_uzs, get_group_monthly_fee
+    from app.services import group_start
     from app.handlers.students import _ensure_extended_student_headers_sync
     from app.locales import t
     from app.scheduler import schedule_group_initial_notice
@@ -179,7 +180,7 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
                 f"📜 Эски қарз: <b>{format_uzs(total_old)}</b> — {len(old_debt_rows)} та алоҳида ой (1-эски ой … {len(old_debt_rows)}-эски ой).",
             )
         )
-    if enroll.get("mode") == "full" and enroll.get("past_dates_count"):
+    if enroll.get("mode") == "full" and group_start.needs_start_choice(enroll):
         lines.append(
             t(
                 "enroll_result_full",
@@ -188,7 +189,7 @@ async def exec_add_student(bot: Any, actor_id: int, actor_name: str, payload: di
                 amount=format_uzs(await get_group_monthly_fee(sheets, group_name)),
             )
         )
-    elif enroll.get("mode") == "new" and enroll.get("past_dates_count"):
+    elif enroll.get("mode") == "new" and group_start.needs_start_choice(enroll):
         lines.append(
             t(
                 "enroll_result_new",
@@ -531,7 +532,10 @@ async def exec_request_decision(bot: Any, actor_id: int, actor_name: str, payloa
     elif kind == "parent_join":
         from app.handlers.parent_join import cb_pjoin_decision
 
+        mode = str(payload.get("enroll_mode") or "")
         data = f"{'pjoin_ok' if approve else 'pjoin_no'}:{req_id}"
+        if approve:
+            data += f":{mode}" if mode in {"full", "new"} else ":new"
         texts = await run_callback_handler(cb_pjoin_decision, bot, actor_id, actor_name, data)
     elif kind == "role_change":
         if not await _is_admin(actor_id):

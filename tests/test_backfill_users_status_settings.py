@@ -201,10 +201,6 @@ def test_enroll_full_mode_marks_today_and_records_enrollment(monkeypatch):
     })
     sm.a_add_student_to_active_cycle = AsyncMock(return_value=True)
 
-    async def mark(group_name, student_id, today=None):
-        return sm.mark_elapsed_lessons_for_student(group_name, student_id, TODAY)
-
-    sm.a_mark_elapsed_lessons_for_student = mark
     res = run(sm.a_enroll_student_in_active_cycle(GROUP, "ST027", "Джураев Шокиржон", "full"))
     assert res["marked"] == 3
     assert [_mark(ws, "ST027", h) for h in ("15.12", "19.12", "22.12")] == ["✅", "✅", "✅"]

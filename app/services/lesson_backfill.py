@@ -79,13 +79,17 @@ def plan_lesson_backfill(
     enrollments: dict[str, dict[str, Any]],
     overrides: dict[str, int],
     cancelled_lessons: Optional[set[tuple[str, int]]] = None,
+    provisional: Optional[dict[tuple[str, int], set[str]]] = None,
 ) -> list[dict[str, Any]]:
     """
     [{"col_idx", "date", "session", "lesson_number", "full_column",
       "rows": [row_idx...], "student_ids": [...]}] — the ✅ cells to write.
     Ids in ``active_ids`` / ``enrollments`` / ``overrides`` are normalized
-    (``_norm_sid``).
+    (``_norm_sid``). ``provisional``: ✅ a student got only for joining the
+    group; alone they do not make a column "already marked".
     """
+    from app.sheets import lesson_column_key
+
     cancelled_lessons = cancelled_lessons or set()
     live: list[tuple[dict[str, Any], date]] = []
     for dc, d in dated:
@@ -106,10 +110,13 @@ def plan_lesson_backfill(
         if d > last_date:
             continue
         col = dc["col_idx"]
-        column_marked = any(
-            _is_marked((r.get("marks") or {}).get(col, ""))
+        joined_only = (provisional or {}).get(lesson_column_key(dc), set())
+        marked_ids = {
+            _norm_sid(r.get("student_id"))
             for r in cycle.get("student_rows") or []
-        )
+            if _is_marked((r.get("marks") or {}).get(col, ""))
+        }
+        column_marked = bool(marked_ids - joined_only)
         picked: list[dict[str, Any]] = []
         for r in rows:
             if _is_marked((r.get("marks") or {}).get(col, "")):
@@ -121,7 +128,9 @@ def plan_lesson_backfill(
             if not eligible or (column_marked and not explicit):
                 continue
             picked.append(r)
-        if not picked:
+        # Nobody left to mark, but the lesson itself was never counted as held
+        # (every student only has the enrollment ✅): still report it.
+        if not picked and (column_marked or not marked_ids):
             continue
         plan.append(
             {
@@ -159,7 +168,12 @@ async def _planner_inputs(sheets: Any, group_name: str) -> dict[str, Any]:
 
 
 def make_planner(inputs: dict[str, Any], last_date: date) -> Callable[..., list[dict[str, Any]]]:
-    def planner(cycle: dict[str, Any], dated: list, cancelled_cols: set[int]) -> list[dict[str, Any]]:
+    def planner(
+        cycle: dict[str, Any],
+        dated: list,
+        cancelled_cols: set[int],
+        provisional: Optional[dict[tuple[str, int], set[str]]] = None,
+    ) -> list[dict[str, Any]]:
         title = str(cycle.get("title") or "")
         overrides = {
             _norm_sid(sid): int(o["remaining_lessons"])
@@ -173,6 +187,7 @@ def make_planner(inputs: dict[str, Any], last_date: date) -> Callable[..., list[
             enrollments=inputs["enrollments"],
             overrides=overrides,
             cancelled_lessons=inputs["cancelled"],
+            provisional=provisional,
         )
 
     return planner

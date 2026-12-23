@@ -343,10 +343,42 @@ def cycle_has_started(cycle: dict[str, Any]) -> bool:
     return False
 
 
-def column_has_attendance(cycle: dict[str, Any], col_idx: int) -> bool:
-    """True only when a STUDENT row has an explicit mark in exactly this column."""
+def lesson_column_key(dc: dict[str, Any]) -> tuple[str, int]:
+    """("DD.MM", session) of a lesson column."""
+    parts = str(dc.get("date_str") or "").strip().split(".")
+    day_month = ".".join(p.strip().zfill(2) for p in parts[:2])
+    return day_month, int(dc.get("session") or 0)
+
+
+def provisional_enrollment_marks(group_name: str) -> dict[tuple[str, int], set[str]]:
+    """✅ marks written only because a student joined (see database); {} on error."""
+    from app import database as _db
+
+    try:
+        return _db.provisional_enrollment_marks_sync(group_name)
+    except Exception:
+        _sheets_logger.exception("Enrollment marks lookup failed for %s", group_name)
+        return {}
+
+
+def column_has_attendance(
+    cycle: dict[str, Any],
+    col_idx: int,
+    provisional: Optional[dict[tuple[str, int], set[str]]] = None,
+) -> bool:
+    """
+    True only when a STUDENT row has an explicit mark in exactly this column.
+    With ``provisional``, a ✅ that was written only because that student joined
+    the group does not count: the lesson itself is still unmarked.
+    """
+    ignored: set[str] = set()
+    if provisional:
+        dc = next((c for c in cycle.get("date_columns") or [] if c["col_idx"] == col_idx), None)
+        if dc is not None:
+            ignored = provisional.get(lesson_column_key(dc), set())
     return any(
         _is_explicit_attendance_mark(s_row["marks"].get(col_idx, ""))
+        and str(s_row.get("student_id") or "").strip().upper() not in ignored
         for s_row in cycle.get("student_rows") or []
     )
 
@@ -5614,6 +5646,7 @@ class SheetsManager:
             results: list[dict[str, Any]] = []
             prev_date: Optional[date] = None
             running_year = sheet_year
+            provisional = provisional_enrollment_marks(group_name)
 
             for dc in active_cycle["date_columns"]:
                 col_idx = dc["col_idx"]
@@ -5638,7 +5671,7 @@ class SheetsManager:
                     pass
 
                 # Exact column index, student rows only, explicit marks only.
-                is_marked = column_has_attendance(active_cycle, col_idx)
+                is_marked = column_has_attendance(active_cycle, col_idx, provisional)
                 is_cancelled = col_idx in cancelled_bg_cols
 
                 results.append(
@@ -5848,6 +5881,7 @@ class SheetsManager:
 
             today_lessons: list[dict[str, Any]] = []
             past_entries: list[tuple[date, dict[str, Any]]] = []
+            provisional = provisional_enrollment_marks(group_name)
 
             prev_date: Optional[date] = None
             running_year = sheet_year
@@ -5879,7 +5913,7 @@ class SheetsManager:
                     continue
 
                 # Exact column index, student rows only, explicit marks only.
-                is_marked = column_has_attendance(active_cycle, col_idx)
+                is_marked = column_has_attendance(active_cycle, col_idx, provisional)
                 is_cancelled = col_idx in cancelled_bg_cols
 
                 entry = {
@@ -7142,7 +7176,9 @@ class SheetsManager:
 
             # Explicit marks in exactly this column (never the row background:
             # a paid student's whole row is green).
-            has_existing_marks = column_has_attendance(cycle, date_col_idx)
+            has_existing_marks = column_has_attendance(
+                cycle, date_col_idx, provisional_enrollment_marks(group_name)
+            )
             _marked_bg_cols, cancelled_bg_cols = self._get_cycle_colored_columns(
                 ws, cycle
             )
@@ -7203,6 +7239,8 @@ class SheetsManager:
                 )
             if color_requests:
                 self._retry_sheets_op(ss.batch_update, {"requests": color_requests})
+            if value_updates:
+                self._settle_enrollment_marks(group_name, cycle, {date_col_idx})
 
             group = self.get_group(group_name)
             if not group:
@@ -7913,7 +7951,8 @@ class SheetsManager:
         """
         Elapsed-lesson info of the group's ACTIVE cycle.
         past_dates_count counts lesson dates strictly before `today` (Asia/Tashkent)
-        and skips cancelled (red) columns; total_lessons is Oylik_Dars_Soni.
+        and skips cancelled (red) columns; held_dates_count also counts today's
+        lesson; total_lessons is Oylik_Dars_Soni.
         """
         today_val = today or today_tashkent()
         empty = {
@@ -7921,6 +7960,7 @@ class SheetsManager:
             "total_lessons": 0,
             "past_dates": [],
             "past_dates_count": 0,
+            "held_dates_count": 0,
             "remaining_lessons": 0,
         }
         with self._lock:
@@ -7947,12 +7987,21 @@ class SheetsManager:
             counter = max(0, counter)
             if total > 0:
                 counter = min(counter, total)
-            elapsed = max(len(past), counter)
+            # Today's lesson is never "elapsed": whoever joins today attends it,
+            # also when the teacher already took (= counted) its attendance.
+            today_cols = [dc["col_idx"] for dc, d in live if d == today_val]
+            provisional = provisional_enrollment_marks(group_name) if today_cols else {}
+            today_counted = sum(
+                1 for col in today_cols if column_has_attendance(cycle, col, provisional)
+            )
+            elapsed = max(len(past), counter - today_counted)
             return {
                 "cycle_title": cycle["title"],
                 "total_lessons": total,
                 "past_dates": past,
                 "past_dates_count": elapsed,
+                # Lessons on dates <= today: > 0 -> the Admin picks the start.
+                "held_dates_count": elapsed + len(today_cols),
                 "header_past_count": len(past),
                 "counter": counter,
                 "remaining_lessons": max(0, total - elapsed),
@@ -8020,6 +8069,16 @@ class SheetsManager:
     def mark_elapsed_lessons_for_student(
         self, group_name: str, student_id: str, today: Optional[date] = None
     ) -> int:
+        """Number of cells ``mark_start_lessons_for_student`` (from the start) wrote."""
+        return len(self.mark_start_lessons_for_student(group_name, student_id, today))
+
+    def mark_start_lessons_for_student(
+        self,
+        group_name: str,
+        student_id: str,
+        today: Optional[date] = None,
+        only_today: bool = False,
+    ) -> list[date]:
         """
         SILENTLY writes ✅ into the student's own row for every lesson date of the
         active cycle up to AND including `today` (Asia/Tashkent) — today's lesson
@@ -8027,14 +8086,18 @@ class SheetsManager:
         attendance for. Cancelled columns are skipped and the student's own
         existing marks (✅ / ❌) are never overwritten. Never touches other
         students, the group lesson counter, or sends any message.
-        Returns the number of cells marked.
+        ``only_today`` (🆕 Bugundan): just today's lesson, if there is one.
+        The marks are also stored in SQLite (enrollment_attendance).
+        Returns the lesson dates marked.
         """
+        from app import database as _db
+
         today_val = today or today_tashkent()
         target = _normalize_student_id_key(student_id)
         with self._lock:
             located = self._locate_active_cycle_with_dates(group_name)
             if not located or not target:
-                return 0
+                return []
             ws, cycle, dated = located
             row = next(
                 (
@@ -8045,11 +8108,14 @@ class SheetsManager:
                 None,
             )
             if row is None:
-                return 0
+                return []
             _marked, cancelled = self._get_cycle_colored_columns(ws, cycle)
             cols = held_lesson_columns_for_student(cycle, dated, row, today_val, cancelled)
+            day_by_col = {dc["col_idx"]: (d, int(dc.get("session") or 0)) for dc, d in dated}
+            if only_today:
+                cols = [c for c in cols if day_by_col[c][0] == today_val]
             if not cols:
-                return 0
+                return []
             is_paid = _is_paid_status(row.get("payment_status", ""))
             cell_color = GREEN_BG if is_paid else YELLOW_BG
             r_idx_0 = row["row_idx"]
@@ -8080,7 +8146,25 @@ class SheetsManager:
                 },
             )
             self._cycle_snapshot_cache.clear()
-            return len(cols)
+            lessons = [day_by_col[c] for c in cols]
+            try:
+                _db.save_enrollment_marks_sync(group_name, student_id, lessons)
+            except Exception:
+                _sheets_logger.exception("Enrollment marks not stored for %s", student_id)
+            return [d for d, _s in lessons]
+
+    @staticmethod
+    def _settle_enrollment_marks(group_name: str, cycle: dict[str, Any], cols: set[int]) -> None:
+        """These lessons are held for the whole group: enrollment ✅ are final."""
+        from app import database as _db
+
+        for dc in cycle["date_columns"]:
+            if dc["col_idx"] not in cols:
+                continue
+            try:
+                _db.settle_enrollment_marks_sync(group_name, *lesson_column_key(dc))
+            except Exception:
+                _sheets_logger.exception("Enrollment marks settle failed for %s", group_name)
 
     def backfill_held_lessons(
         self,
@@ -8104,7 +8188,8 @@ class SheetsManager:
             ws, cycle, dated = located
             result["cycle_title"] = cycle["title"]
             _marked_bg, cancelled = self._get_cycle_colored_columns(ws, cycle)
-            plan = list(planner(cycle, dated, set(cancelled)) or [])
+            provisional = provisional_enrollment_marks(group_name)
+            plan = list(planner(cycle, dated, set(cancelled), provisional) or [])
             if not plan:
                 return result
             paid_rows = {
@@ -8130,14 +8215,18 @@ class SheetsManager:
                             h_align="CENTER",
                         )
                     )
-            self._retry_sheets_op(ws.batch_update, values, value_input_option="USER_ENTERED")
+            if values:
+                self._retry_sheets_op(ws.batch_update, values, value_input_option="USER_ENTERED")
             self._retry_sheets_op(self._get_spreadsheet().batch_update, {"requests": colors})
             filled_cols = {int(i["col_idx"]) for i in plan}
+            self._settle_enrollment_marks(
+                group_name, cycle, {int(i["col_idx"]) for i in plan if i["full_column"]}
+            )
             done = sum(
                 1
                 for dc, _d in dated
                 if dc["col_idx"] not in cancelled
-                and (dc["col_idx"] in filled_cols or column_has_attendance(cycle, dc["col_idx"]))
+                and (dc["col_idx"] in filled_cols or column_has_attendance(cycle, dc["col_idx"], provisional))
             )
             group = self.get_group(group_name) or {}
             try:
@@ -9281,72 +9370,107 @@ class SheetsManager:
         mode: Optional[str] = None,
     ) -> dict[str, Any]:
         """
-        Adds a NEW student to the active cycle (unpaid red row + upfront charge) and
-        applies the mid-cycle enrollment choice:
-
-        * mode "full"  (📚 Oy boshidan beri o‘qiydi, or no lesson has elapsed yet):
-          every elapsed lesson date (< today_tashkent) is silently marked ✅ for
-          this student only (no attendance / debt notification) and the full
-          monthly fee is billed.
-        * mode "new"   (🆕 Bugundan qo‘shildi): elapsed dates stay blank; the
-          current cycle is billed prorated for the remaining lessons and the
-          override is stored in SQLite (student_cycle_overrides). The next cycle is
-          billed at 100% again automatically (the override is keyed by cycle).
-        * mode None: legacy behaviour (full fee, nothing marked).
-
-        Returns {added, mode, cycle_title, past_dates_count, total_lessons,
-        remaining_lessons, custom_amount, marked}.
+        Adds a NEW student to the active cycle (unpaid red row + upfront charge)
+        and applies the start choice (``a_apply_start_choice``).
         """
-        from app import database as _db
-        from app.debt_view import _group_fee_from_row, default_monthly_fee
-
         info = await self.a_get_active_cycle_elapsed_info(group_name)
         added = await self.a_add_student_to_active_cycle(
             group_name, student_id, full_name, charge_upfront=True
         )
+        return await self.a_apply_start_choice(
+            group_name, student_id, mode, info, added=bool(added)
+        )
+
+    async def a_apply_start_choice(
+        self,
+        group_name: str,
+        student_id: str,
+        mode: Optional[str],
+        info: dict[str, Any],
+        added: bool = True,
+        prorate: bool = True,
+    ) -> dict[str, Any]:
+        """
+        The one place that decides from when a student counts in a group's
+        running cycle — new students, transfers and restores alike. The student
+        already has a row in the active cycle; ``info`` is
+        ``a_get_active_cycle_elapsed_info`` taken before that.
+
+        * mode "full" (📅 Oy boshidan beri): every lesson <= today_tashkent is
+          silently marked ✅ for this student only; full monthly fee.
+        * mode "new" (🆕 Bugundan): earlier dates stay blank, today's lesson (if
+          any) is marked ✅; with ``prorate`` the current cycle is billed for
+          the remaining lessons (student_cycle_overrides, this cycle only).
+        * mode None: nothing marked, counts from today.
+
+        Returns {added, mode, cycle_title, past_dates_count, held_dates_count,
+        total_lessons, remaining_lessons, custom_amount, marked, marked_dates}.
+        """
+        from app import database as _db
+        from app.debt_view import _group_fee_from_row, default_monthly_fee
+
         past_count = int(info.get("past_dates_count") or 0)
-        if added:
-            # 📅 Auto-attendance eligibility: "full" counts from the cycle start,
-            # everyone else from today (today's lesson included).
-            try:
-                await _db.record_student_enrollment(
-                    student_id,
-                    group_name,
-                    str(info.get("cycle_title") or ""),
-                    joined_from=today_tashkent(),
-                    from_cycle_start=mode == "full",
-                )
-            except Exception:
-                _sheets_logger.exception("Enrollment record failed for %s", student_id)
         result: dict[str, Any] = {
-            "added": bool(added),
+            "added": added,
             "mode": mode,
             "cycle_title": str(info.get("cycle_title") or ""),
             "past_dates_count": past_count,
+            "held_dates_count": int(info.get("held_dates_count") or past_count),
             "total_lessons": int(info.get("total_lessons") or 0),
             "remaining_lessons": int(info.get("remaining_lessons") or 0),
             "custom_amount": 0,
             "marked": 0,
+            "marked_dates": [],
         }
-        if not added or past_count <= 0 or mode not in {"full", "new"}:
+        if not added:
+            return result
+        # 📅 Auto-attendance eligibility: "full" counts from the cycle start,
+        # everyone else from today (today's lesson included).
+        try:
+            await _db.record_student_enrollment(
+                student_id,
+                group_name,
+                result["cycle_title"],
+                joined_from=today_tashkent(),
+                from_cycle_start=mode == "full",
+            )
+        except Exception:
+            _sheets_logger.exception("Enrollment record failed for %s", student_id)
+        if mode not in {"full", "new"}:
             return result
 
-        if mode == "full":
-            result["marked"] = await self.a_mark_elapsed_lessons_for_student(
-                group_name, student_id
-            )
+        marked = await asyncio.to_thread(
+            self.mark_start_lessons_for_student,
+            group_name,
+            student_id,
+            None,
+            mode == "new",
+        )
+        result["marked"] = len(marked)
+        result["marked_dates"] = marked
+        if not prorate:
             return result
 
         group = await self.a_get_group(group_name) or {}
         monthly_fee = _group_fee_from_row(group, default_monthly_fee())
+        if mode == "full":
+            # Back in the same cycle after an earlier "Bugundan": full fee again.
+            title, total = result["cycle_title"], int(result["total_lessons"])
+            if title and await _db.get_cycle_override(student_id, group_name, title):
+                await _db.set_cycle_override(student_id, group_name, title, total, monthly_fee)
+            return result
         # At least 1 remaining lesson is always billed (never a free cycle).
         remaining = max(1, int(result["remaining_lessons"]))
         result["remaining_lessons"] = remaining
+        if past_count <= 0:
+            # Joined on the cycle's first lesson day: the whole month is ahead.
+            result["custom_amount"] = monthly_fee
+            return result
         amount = _db.compute_prorated_amount(
             monthly_fee, int(result["total_lessons"]), remaining
         )
         result["custom_amount"] = amount
-        if result["cycle_title"] and remaining > 0:
+        if result["cycle_title"]:
             await _db.set_cycle_override(
                 student_id, group_name, result["cycle_title"], remaining, amount
             )

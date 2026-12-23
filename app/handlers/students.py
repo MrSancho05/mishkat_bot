@@ -17,7 +17,7 @@ from aiogram.types import (
     Message,
 )
 
-from app.services import money_input
+from app.services import group_start, money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.scheduler import schedule_group_initial_notice
@@ -1759,9 +1759,40 @@ async def cb_reserve_restore_group_selected(
         await callback.answer()
         return
 
+    student = await get_sheets_manager().a_get_student_by_id(sid) or {}
+    if await _ask_transfer_start(
+        callback, state, lang, flow="restore", sid=sid, group_name=val,
+        student_name=str(student.get("F.I.O.") or "").strip() or sid,
+    ):
+        await callback.answer()
+        return
+    await _finish_restore(callback, state, lang, sid, val, None)
+
+
+async def execute_restore(
+    sheets: Any, sid: str, group_name: str, start_mode: Optional[str], lang: str
+) -> tuple[dict[str, Any], str]:
+    """Reserve -> group incl. the start choice: (student, note for the Admin)."""
+    info = await group_start.load_start_info(sheets, group_name)
+    restored = await sheets.a_restore_student_from_reserve(sid, group_name)
+    note = await _apply_start_choice_safe(
+        sheets, str(restored.get("Guruh") or group_name).strip(), sid, start_mode, info, True, lang
+    )
+    return restored, note
+
+
+async def _finish_restore(
+    callback: CallbackQuery,
+    state: FSMContext,
+    lang: str,
+    sid: str,
+    val: str,
+    start_mode: Optional[str],
+) -> None:
+    user_id = callback.from_user.id
     sheets = get_sheets_manager()
     try:
-        restored = await sheets.a_restore_student_from_reserve(sid, val)
+        restored, start_note = await execute_restore(sheets, sid, val, start_mode, lang)
     except Exception:
         logger.exception("Error restoring student %s to group %s", sid, val)
         await state.clear()
@@ -1818,7 +1849,8 @@ async def cb_reserve_restore_group_selected(
             full_name=html.escape(full_name),
             student_id=html.escape(sid),
             group=html.escape(new_group),
-        ),
+        )
+        + (f"\n\n{start_note}" if start_note else ""),
         reply_markup=back_kb,
         parse_mode="HTML",
     )
@@ -2383,14 +2415,8 @@ async def _pb_children_needing_choice(
             continue
         group_name = str(child.get("group_name") or "").strip()
         if group_name not in cache:
-            try:
-                cache[group_name] = await sheets.a_get_active_cycle_elapsed_info(
-                    group_name
-                )
-            except Exception:
-                logger.exception("Elapsed-lesson lookup failed for %s", group_name)
-                cache[group_name] = {"past_dates_count": 0}
-        if int(cache[group_name].get("past_dates_count") or 0) > 0:
+            cache[group_name] = await group_start.load_start_info(sheets, group_name)
+        if group_start.needs_start_choice(cache[group_name]):
             pending.append((idx, child, cache[group_name]))
     return pending
 
@@ -2409,13 +2435,11 @@ async def _pb_ask_next_enroll_choice(
     await state.update_data(batch_enroll_idx=idx)
     await state.set_state(StudentAddStates.parent_batch_enroll_choice)
     await callback.message.edit_text(
-        t(
-            "enroll_choice_prompt",
+        group_start.start_choice_text(
+            info,
+            str(child.get("group_name") or ""),
+            str(child.get("full_name") or ""),
             lang,
-            group=html.escape(str(child.get("group_name") or "")),
-            cycle_title=html.escape(str(info.get("cycle_title") or "—")),
-            past_count=int(info.get("past_dates_count") or 0),
-            student_name=html.escape(str(child.get("full_name") or "")),
         ),
         reply_markup=enroll_choice_kb(
             "pb_enroll:full", "pb_enroll:new", lang
@@ -2530,7 +2554,7 @@ async def _pb_finish_creation(
                 f"{idx}. <b>{html.escape(child['full_name'])}</b> "
                 f"(<code>{html.escape(sid)}</code>) — 📚 <b>{html.escape(child['group_name'])}</b>"
             )
-            if enroll.get("mode") == "full" and enroll.get("past_dates_count"):
+            if enroll.get("mode") == "full" and group_start.needs_start_choice(enroll):
                 line += "\n   " + t(
                     "enroll_result_full",
                     lang,
@@ -2539,7 +2563,7 @@ async def _pb_finish_creation(
                             await get_group_monthly_fee(sheets, child["group_name"])
                         ),
                 ).replace("\n", "\n   ")
-            elif enroll.get("mode") == "new" and enroll.get("past_dates_count"):
+            elif enroll.get("mode") == "new" and group_start.needs_start_choice(enroll):
                 line += "\n   " + t(
                     "enroll_result_new",
                     lang,
@@ -2844,6 +2868,88 @@ async def execute_student_field_update(
     return await sheets.a_get_student_by_id(sid)
 
 
+async def _apply_start_choice_safe(
+    sheets: Any,
+    group_name: str,
+    sid: str,
+    mode: Optional[str],
+    info: dict[str, Any],
+    prorate: bool,
+    lang: str,
+) -> str:
+    """Applies 📅 / 🆕 after the student was moved; the text for the Admin.
+
+    The move itself is already saved, so a failure here is reported, not raised.
+    """
+    try:
+        result = await sheets.a_apply_start_choice(group_name, sid, mode, info, prorate=prorate)
+    except Exception:
+        logger.exception("Start choice failed for %s in %s", sid, group_name)
+        return t("start_mark_failed", lang) if mode else ""
+    return group_start.start_result_lines(result, lang)
+
+
+async def _ask_transfer_start(
+    callback: CallbackQuery,
+    state: FSMContext,
+    lang: str,
+    *,
+    flow: str,
+    sid: str,
+    group_name: str,
+    student_name: str,
+) -> bool:
+    """
+    Shows 📅 Oy boshidan / 🆕 Bugundan / ❌ when the target group already has
+    held lessons; False (nothing shown) otherwise. ``flow``: move | dual | restore.
+    """
+    info = await group_start.load_start_info(get_sheets_manager(), group_name)
+    if not group_start.needs_start_choice(info):
+        return False
+    await state.update_data(start_flow=flow, start_sid=sid, start_group=group_name)
+    await state.set_state(StudentManageStates.choosing_start)
+    await callback.message.edit_text(
+        group_start.start_choice_text(info, group_name, student_name, lang),
+        reply_markup=group_start.transfer_start_kb(lang),
+        parse_mode="HTML",
+    )
+    return True
+
+
+@router.callback_query(
+    StateFilter(StudentManageStates.choosing_start), F.data.startswith("transfer_start:")
+)
+async def cb_transfer_start_selected(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await state.clear()
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    choice = (callback.data or "").split(":", 1)[1]
+    if choice == "cancel":
+        await state.clear()
+        await callback.message.edit_text(_st("action_cancelled", lang))
+        await callback.answer()
+        return
+    mode = group_start.START_MODES.get(choice)
+    data = await state.get_data()
+    flow = str(data.get("start_flow") or "")
+    sid = str(data.get("start_sid") or "").strip()
+    group_name = str(data.get("start_group") or "").strip()
+    if not mode or not sid or not group_name:
+        await state.clear()
+        await callback.message.edit_text(t("error_generic", lang))
+        await callback.answer()
+        return
+    if flow == "restore":
+        await _finish_restore(callback, state, lang, sid, group_name, mode)
+    else:
+        await _finish_transfer(callback, state, lang, sid, group_name, flow == "dual", mode)
+
+
 async def execute_student_transfer(
     bot: Any,
     user_id: int,
@@ -2851,14 +2957,19 @@ async def execute_student_transfer(
     sid: str,
     target_group: str,
     keep_in_old_group: bool,
+    start_mode: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     "🔄 Guruhni o‘zgartirish" core (inline flow + AI assistant): transfer or
     dual-enroll in Sheets, start the new group's initial notice timer, sync the
     student across sheets and notify the student, father, mother, the new and
-    (on a move) the old teacher. Returns {"ok", "admin_notice", ...}.
+    (on a move) the old teacher. ``start_mode``: "full" (📅 Oy boshidan) / "new"
+    (🆕 Bugundan) / None (no held lesson yet). A move never changes what the
+    student owes; a second group is a new enrollment and is billed like one.
+    Returns {"ok", "admin_notice", ...}.
     """
     sheets = get_sheets_manager()
+    start_info = await group_start.load_start_info(sheets, target_group)
     try:
         result = await sheets.a_transfer_or_enroll_student(
             sid, target_group, keep_in_old_group
@@ -2872,6 +2983,9 @@ async def execute_student_transfer(
     new_student_id = result["new_student_id"]
     updated_student = result["student"]
     student_name = str(updated_student.get("F.I.O.") or "").strip()
+    start_note = await _apply_start_choice_safe(
+        sheets, new_group, new_student_id, start_mode, start_info, keep_in_old_group, lang
+    )
     schedule_group_initial_notice(bot, new_group)
 
     await sheets.a_sync_student_across_all_sheets(
@@ -3066,6 +3180,8 @@ async def execute_student_transfer(
             old_group=html.escape(old_group),
             new_group=html.escape(new_group),
         )
+    if start_note:
+        admin_notice += f"\n\n{start_note}"
 
     return {
         "ok": True,
@@ -3343,9 +3459,15 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
             restored = False
             if cur_group.lower() == RESERVE_GROUP_NAME.lower() and sobiq:
                 if await sheets.a_get_group(sobiq):
+                    if await _ask_transfer_start(
+                        callback, state, lang, flow="restore", sid=sid,
+                        group_name=sobiq, student_name=old_fio or sid,
+                    ):
+                        await callback.answer()
+                        return
                     try:
-                        restored_stu = await sheets.a_restore_student_from_reserve(
-                            sid, sobiq
+                        restored_stu, _note = await execute_restore(
+                            sheets, sid, sobiq, None, lang
                         )
                         restored = True
                     except Exception:
@@ -3683,8 +3805,33 @@ async def stu_transfer_keep_confirmed(
         await callback.answer()
         return
 
+    student = await get_sheets_manager().a_get_student_by_id(sid) or {}
+    if await _ask_transfer_start(
+        callback,
+        state,
+        lang,
+        flow="dual" if keep_in_old_group else "move",
+        sid=sid,
+        group_name=target_group,
+        student_name=str(student.get("F.I.O.") or "").strip() or sid,
+    ):
+        await callback.answer()
+        return
+    await _finish_transfer(callback, state, lang, sid, target_group, keep_in_old_group, None)
+
+
+async def _finish_transfer(
+    callback: CallbackQuery,
+    state: FSMContext,
+    lang: str,
+    sid: str,
+    target_group: str,
+    keep_in_old_group: bool,
+    start_mode: Optional[str],
+) -> None:
+    user_id = callback.from_user.id
     transfer = await execute_student_transfer(
-        callback.bot, user_id, lang, sid, target_group, keep_in_old_group
+        callback.bot, user_id, lang, sid, target_group, keep_in_old_group, start_mode
     )
     if not transfer["ok"]:
         await state.clear()

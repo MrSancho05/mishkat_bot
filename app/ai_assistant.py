@@ -58,7 +58,7 @@ from app.database import (
     mark_lead_contacted,
     save_lesson_topic,
 )
-from app.services import money_input
+from app.services import group_start, money_input
 from app.services.uz_script import enforce_script
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager, parse_weekdays
 from app.utils import (
@@ -1568,7 +1568,11 @@ async def tool_prepare_partial_payment_edit(
 
 
 async def tool_prepare_student_status(
-    ctx: ToolContext, student: str = "", action: str = "", target_group: str = ""
+    ctx: ToolContext,
+    student: str = "",
+    action: str = "",
+    target_group: str = "",
+    enroll_mode: str = "",
 ) -> dict[str, Any]:
     action = (action or "").strip().lower()
     if action not in {"to_zaxira", "restore"}:
@@ -1588,10 +1592,16 @@ async def tool_prepare_student_status(
     grp, err = await _match_group(ctx, target)
     if not grp:
         return err
+    mode = _enroll_mode(enroll_mode)
+    if not mode:
+        early = await _start_mode_question(grp["Guruh_Nomi"])
+        if early:
+            return early
     payload = {
         "student_id": str(stu["Talaba_ID"]),
         "student_name": stu.get("F.I.O."),
         "group": grp["Guruh_Nomi"],
+        "enroll_mode": mode,
     }
     return await _make_draft(ctx, "restore", payload)
 
@@ -2005,8 +2015,32 @@ async def tool_prepare_device_link(
     return await _make_draft(ctx, "device_link", payload)
 
 
+def _start_mode_line(payload: dict[str, Any], lang: str) -> list[str]:
+    from app.locales import t as locale_t
+
+    key = {"full": "btn_enroll_full", "new": "btn_enroll_new"}.get(str(payload.get("enroll_mode") or ""))
+    return [locale_t(key, lang)] if key else []
+
+
+async def _start_mode_question(group_name: str) -> Optional[dict[str, Any]]:
+    """The 📅 / 🆕 question when the group already has held lessons, else None."""
+    info = await group_start.load_start_info(get_sheets_manager(), group_name)
+    if not group_start.needs_start_choice(info):
+        return None
+    return {
+        "error": "enroll_mode_required",
+        "past_lessons": group_start.held_count(info),
+        "cycle": info.get("cycle_title"),
+        "ask": "Oy boshidan beri o'qiyaptimi yoki bugundan (yangi qo'shilgan)?",
+    }
+
+
 async def tool_prepare_student_transfer(
-    ctx: ToolContext, student: str = "", target_group: str = "", keep_in_old_group: bool = False
+    ctx: ToolContext,
+    student: str = "",
+    target_group: str = "",
+    keep_in_old_group: bool = False,
+    enroll_mode: str = "",
 ) -> dict[str, Any]:
     stu, err = await _match_student(ctx, student)
     if not stu:
@@ -2017,7 +2051,13 @@ async def tool_prepare_student_transfer(
     old_group = str(stu.get("Guruh") or "").strip()
     if old_group.lower() == grp["Guruh_Nomi"].strip().lower():
         return {"error": "already_in_this_group"}
+    mode = _enroll_mode(enroll_mode)
+    if not mode:
+        early = await _start_mode_question(grp["Guruh_Nomi"])
+        if early:
+            return early
     payload = {
+        "enroll_mode": mode,
         "student_id": str(stu["Talaba_ID"]),
         "student_name": str(stu.get("F.I.O.") or ""),
         "old_group": old_group,
@@ -3245,7 +3285,7 @@ async def tool_prepare_add_student(
     except Exception:
         logger.exception("Elapsed-lesson lookup failed for %s", gname)
         elapsed = {}
-    past = int((elapsed or {}).get("past_dates_count") or 0)
+    past = group_start.held_count(elapsed)
     if past > 0 and not mode:
         return {
             "error": "enroll_mode_required",
@@ -3543,17 +3583,10 @@ async def tool_prepare_request_decision(
         return {"error": "ambiguous_request", "candidates": [f"#{r['id']} {r.get('full_name') or r.get('parent_name')}" for r in hits[:5]]}
     req = hits[0]
     mode = _enroll_mode(enroll_mode)
-    if kind == "join" and dec == "approve" and not mode:
-        try:
-            elapsed = await get_sheets_manager().a_get_active_cycle_elapsed_info(str(req.get("group_name") or ""))
-        except Exception:
-            elapsed = {}
-        if int((elapsed or {}).get("past_dates_count") or 0) > 0:
-            return {
-                "error": "enroll_mode_required",
-                "past_lessons": int(elapsed.get("past_dates_count") or 0),
-                "ask": "Oy boshidan yoki bugundan?",
-            }
+    if kind in {"join", "parent_join"} and dec == "approve" and not mode:
+        early = await _start_mode_question(str(req.get("group_name") or ""))
+        if early:
+            return early
     return await _make_draft(
         ctx,
         "request_decision",
@@ -3722,12 +3755,12 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
     "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["topic"]), tool_prepare_lesson_topic),
-    "prepare_student_status": (_ADMIN, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S}, ["student", "action"]), tool_prepare_student_status),
+    "prepare_student_status": (_ADMIN, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["student", "action"]), tool_prepare_student_status),
     "prepare_student_edit": (_ADMIN, "DRAFT editing one student field: F.I.O., Talaba_Tel, Talaba_TG, Otasi_FIO, Otasi_Tel, Onasi_FIO, Onasi_Tel.", _schema({"student": _S, "field": _S, "value": _S}, ["student", "field", "value"]), tool_prepare_student_edit),
     "prepare_device_link": (_ADMIN, "DRAFT generating the device-binding link (?start=stu_<ID>) for a student without the bot; optional phone.", _schema({"student": _S, "phone": _S}, ["student"]), tool_prepare_device_link),
     "prepare_attendance_clear": (_BOTH, "DRAFT clearing (deleting) a mistakenly entered attendance of today or a past lesson date back to unlogged (counter -1 if it was logged).", _schema({"group": _S, "date": _S, "session": _I}, ["group"]), tool_prepare_attendance_clear),
     "prepare_topic_delete": (_BOTH, "DRAFT deleting a saved lesson topic of a date (to EDIT a topic just call send_lesson_topic again).", _schema({"group": _S, "date": _S}, ["group", "date"]), tool_prepare_topic_delete),
-    "prepare_student_transfer": (_ADMIN, "DRAFT moving a student to another group; keep_in_old_group=true keeps them in both groups.", _schema({"student": _S, "target_group": _S, "keep_in_old_group": _B}, ["student", "target_group"]), tool_prepare_student_transfer),
+    "prepare_student_transfer": (_ADMIN, "DRAFT moving a student to another group; keep_in_old_group=true keeps them in both groups. enroll_mode: full = oy boshidan, new = bugundan (ask when required).", _schema({"student": _S, "target_group": _S, "keep_in_old_group": _B, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["student", "target_group"]), tool_prepare_student_transfer),
     # ---------------- admin only
     "list_leads": (_ADMIN, "Leads (Qiziquvchilar_Lidlar). only_new=true hides contacted ones.", _schema({"only_new": _B, "limit": _I}), tool_list_leads),
     "list_teachers": (_ADMIN, "All teachers with phone, username, status and their groups.", _schema({}), tool_list_teachers),
@@ -4526,6 +4559,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
         lines += [student_line, group_line]
         if action == "device_link" and payload.get("phone"):
             lines.append(f"📱 <b>{esc(payload['phone'])}</b>")
+        lines += _start_mode_line(payload, lang)
     elif action == "student_edit":
         lines += [
             student_line,
@@ -4540,6 +4574,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             if keep
             else ("🚪 Eski guruhdan chiqariladi" if not cy else "🚪 Эски гуруҳдан чиқарилади"),
         ]
+        lines += _start_mode_line(payload, lang)
     elif action == "lead":
         lines += [
             f"{tr('lbl_lead', lang)}: <b>#{payload['lead_id']} {esc(str(payload.get('name') or ''))}</b>",
@@ -5258,9 +5293,11 @@ async def _execute_draft_inner(
         return tr("done_to_zaxira", lang, student=esc(name), group=esc(old_group))
 
     if action == "restore":
-        from app.handlers.students import _notify_restore_from_reserve
+        from app.handlers.students import _notify_restore_from_reserve, execute_restore
 
-        restored = await sheets.a_restore_student_from_reserve(str(payload["student_id"]), group_name)
+        restored, note = await execute_restore(
+            sheets, str(payload["student_id"]), group_name, payload.get("enroll_mode") or None, lang
+        )
         name = str(restored.get("F.I.O.") or payload.get("student_name") or payload["student_id"])
         new_group = str(restored.get("Guruh") or group_name)
         await log_audit_event(
@@ -5271,7 +5308,7 @@ async def _execute_draft_inner(
             actor_name=actor_name,
         )
         await _notify_restore_from_reserve(bot, restored, new_group, actor_id)
-        return tr("done_restore", lang, student=esc(name), group=esc(new_group))
+        return tr("done_restore", lang, student=esc(name), group=esc(new_group)) + (f"\n\n{note}" if note else "")
 
     if action == "student_edit":
         from app.handlers.students import execute_student_field_update
@@ -5317,6 +5354,7 @@ async def _execute_draft_inner(
             str(payload["student_id"]),
             group_name,
             bool(payload.get("keep_in_old_group")),
+            payload.get("enroll_mode") or None,
         )
         if not result.get("ok"):
             return tr("exec_failed", lang, reason="transfer_failed")

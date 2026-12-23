@@ -1441,14 +1441,17 @@ TEXTS: dict[str, dict[str, str]] = {
             "Hozirgi tanlov: <b>{selected}</b>\n\n"
             "<i>O‘tgan yoki kelgusi sanani bosing.</i>"
         ),
-        "btn_enroll_full": "📚 Oy boshidan beri o‘qiydi",
-        "btn_enroll_new": "🆕 Bugundan qo‘shildi (Yangi talaba)",
+        "btn_enroll_full": "📅 Oy boshidan beri o'qiyapti",
+        "btn_enroll_new": "🆕 Bugundan (yangi qo'shilgan)",
         "enroll_choice_prompt": (
             "🗓 <b>{group}</b> guruhining joriy o‘quv oyida (<b>{cycle_title}</b>) "
             "<b>{past_count} ta</b> dars allaqachon o‘tib bo‘lgan.\n\n"
             "👤 Talaba: <b>{student_name}</b>\n\n"
             "Talaba qaysi holatda qo‘shiladi?"
         ),
+        "start_marked_dates": "📅 Davomat ✅ belgilandi: <b>{dates}</b>",
+        "start_mark_failed": "⚠️ Talaba guruhga o‘tkazildi, lekin davomatni avtomatik belgilab bo‘lmadi. Uni qo‘lda belgilang.",
+        "start_marked_none": "📅 O‘tgan darslar belgilanmadi, davomat bugundan hisoblanadi.",
         "enroll_result_full": (
             "📚 O‘tgan <b>{marked} ta</b> dars jimgina ✅ deb belgilandi (xabarnomasiz).\n"
             "💰 To‘liq oylik to‘lov: <b>{amount} so'm</b>"
@@ -3158,14 +3161,17 @@ TEXTS: dict[str, dict[str, str]] = {
             "Ҳозирги танлов: <b>{selected}</b>\n\n"
             "<i>Ўтган ёки келгуси санани босинг.</i>"
         ),
-        "btn_enroll_full": "📚 Ой бошидан бери ўқийди",
-        "btn_enroll_new": "🆕 Бугундан қўшилди (Янги талаба)",
+        "btn_enroll_full": "📅 Ой бошидан бери ўқияпти",
+        "btn_enroll_new": "🆕 Бугундан (янги қўшилган)",
         "enroll_choice_prompt": (
             "🗓 <b>{group}</b> гуруҳининг жорий ўқув ойида (<b>{cycle_title}</b>) "
             "<b>{past_count} та</b> дарс аллақачон ўтиб бўлган.\n\n"
             "👤 Талаба: <b>{student_name}</b>\n\n"
             "Талаба қайси ҳолатда қўшилади?"
         ),
+        "start_marked_dates": "📅 Давомат ✅ белгиланди: <b>{dates}</b>",
+        "start_mark_failed": "⚠️ Талаба гуруҳга ўтказилди, лекин давоматни автоматик белгилаб бўлмади. Уни қўлда белгиланг.",
+        "start_marked_none": "📅 Ўтган дарслар белгиланмади, давомат бугундан ҳисобланади.",
         "enroll_result_full": (
             "📚 Ўтган <b>{marked} та</b> дарс жимгина ✅ деб белгиланди (хабарномасиз).\n"
             "💰 Тўлиқ ойлик тўлов: <b>{amount} сўм</b>"

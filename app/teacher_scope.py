@@ -91,6 +91,7 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "stu_del",
     "stu_new_grp",
     "transfer_keep",
+    "transfer_start",
     "res_",
     "attach_stu_",
     "legacy:",

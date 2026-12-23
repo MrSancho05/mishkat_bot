@@ -35,8 +35,9 @@ from aiogram.types import (
 
 from app.config import ADMIN_IDS, DB_PATH
 from app.database import add_user_role, get_user_lang, get_user_roles, upsert_user
-from app.keyboards import join_share_phone_kb
+from app.keyboards import enroll_choice_kb, join_share_phone_kb
 from app.locales import t
+from app.services import group_start
 from app.sheets import SheetsManager, get_sheets_manager
 from app.utils import format_clickable_person, format_clickable_phone
 from app.utils import make_group_join_slug, now_tashkent
@@ -323,12 +324,14 @@ def enroll_children_for_parent(sheets: SheetsManager, req: dict[str, Any]) -> li
     return created
 
 
-async def approve_parent_join(bot: Any, req: dict[str, Any], sheets: SheetsManager) -> list[dict[str, Any]]:
+async def approve_parent_join(
+    bot: Any, req: dict[str, Any], sheets: SheetsManager, start_mode: Optional[str] = None
+) -> list[dict[str, Any]]:
     created = await asyncio.to_thread(enroll_children_for_parent, sheets, req)
     for child in created:
         try:
             await sheets.a_enroll_student_in_active_cycle(
-                req["group_name"], child["Talaba_ID"], child["F.I.O."], None
+                req["group_name"], child["Talaba_ID"], child["F.I.O."], start_mode
             )
         except Exception:
             logger.exception("Active-cycle enrollment failed for %s", child["Talaba_ID"])
@@ -577,7 +580,9 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    kind, _, raw_id = (callback.data or "").partition(":")
+    kind, _, rest = (callback.data or "").partition(":")
+    raw_id, _, raw_mode = rest.partition(":")
+    start_mode = raw_mode if raw_mode in {"full", "new"} else None
     try:
         req_id = int(raw_id)
     except ValueError:
@@ -590,6 +595,22 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
         await callback.message.answer(pt("no_permission", lang))
         return
     approve = kind == "pjoin_ok"
+    if approve and start_mode is None and str(req.get("status") or "") == "pending":
+        # 📅 Oy boshidan / 🆕 Bugundan first; nothing is saved yet.
+        info = await group_start.load_start_info(get_sheets_manager(), str(req["group_name"]))
+        if group_start.needs_start_choice(info):
+            children = ", ".join(str(c) for c in req.get("children") or [])
+            await callback.message.edit_text(
+                group_start.start_choice_text(info, str(req["group_name"]), children or "—", lang),
+                reply_markup=enroll_choice_kb(
+                    f"pjoin_ok:{req_id}:full",
+                    f"pjoin_ok:{req_id}:new",
+                    lang,
+                    extra_row=(t("join_btn_reject", lang), f"pjoin_no:{req_id}"),
+                ),
+                parse_mode="HTML",
+            )
+            return
     claimed = await claim_parent_join_request(req_id, "approved" if approve else "rejected")
     if not claimed:
         await callback.message.edit_reply_markup(reply_markup=None)
@@ -605,7 +626,9 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
             logger.debug("reject notice failed", exc_info=True)
         return
     try:
-        created = await approve_parent_join(callback.bot, claimed, get_sheets_manager())
+        created = await approve_parent_join(
+            callback.bot, claimed, get_sheets_manager(), start_mode
+        )
     except Exception:
         logger.exception("Parent join approval failed for request %s", req_id)
         async with aiosqlite.connect(DB_PATH) as db:

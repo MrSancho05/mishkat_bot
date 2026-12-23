@@ -6636,3 +6636,91 @@ async def get_users_activity() -> dict[int, dict[str, Any]]:
         item["roles"] = _parse_roles_list(item.get("roles"), item.get("role"))
         out[int(item["telegram_id"])] = item
     return out
+
+
+# ----------------------------------------------------------------------
+# 📅 ✅ marks the bot wrote while enrolling / transferring a student
+# ----------------------------------------------------------------------
+# One row per student + lesson. provisional = 1 until the lesson is held for
+# the whole group (teacher attendance or the nightly pass): such a lone ✅ must
+# not make the lesson look "already marked" for everybody else.
+
+_ENROLLMENT_MARKS_SQL = """
+CREATE TABLE IF NOT EXISTS enrollment_attendance (
+    group_name TEXT NOT NULL,
+    student_id TEXT NOT NULL,
+    lesson_date TEXT NOT NULL,
+    session INTEGER NOT NULL DEFAULT 0,
+    mark TEXT NOT NULL DEFAULT '✅',
+    provisional INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (group_name, student_id, lesson_date, session)
+);
+"""
+
+
+def save_enrollment_marks_sync(
+    group_name: str, student_id: str, lessons: list[tuple[date, int]]
+) -> None:
+    """Blocking (Sheets thread): stores the ✅ lessons of one enrollment."""
+    import sqlite3
+    from contextlib import closing
+
+    now = now_tashkent().isoformat()
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+        db.execute(_ENROLLMENT_MARKS_SQL)
+        db.executemany(
+            "INSERT OR REPLACE INTO enrollment_attendance "
+            "(group_name, student_id, lesson_date, session, mark, provisional, created_at) "
+            "VALUES (?, ?, ?, ?, '✅', 1, ?);",
+            [
+                (_lesson_key(group_name), str(student_id).strip(), d.isoformat(), int(s or 0), now)
+                for d, s in lessons
+            ],
+        )
+
+
+def provisional_enrollment_marks_sync(group_name: str) -> dict[tuple[str, int], set[str]]:
+    """{("DD.MM", session): {STUDENT_ID upper}} of still-provisional ✅ marks."""
+    import sqlite3
+    from contextlib import closing
+
+    out: dict[tuple[str, int], set[str]] = {}
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+        db.execute(_ENROLLMENT_MARKS_SQL)
+        rows = db.execute(
+            "SELECT lesson_date, session, student_id FROM enrollment_attendance "
+            "WHERE group_name = ? AND provisional = 1;",
+            (_lesson_key(group_name),),
+        ).fetchall()
+    for iso, session, sid in rows:
+        key = (f"{iso[8:10]}.{iso[5:7]}", int(session or 0))
+        out.setdefault(key, set()).add(str(sid).strip().upper())
+    return out
+
+
+def settle_enrollment_marks_sync(group_name: str, day_month: str, session: int = 0) -> None:
+    """The lesson ("DD.MM") is now held for the whole group."""
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+        db.execute(_ENROLLMENT_MARKS_SQL)
+        db.execute(
+            "UPDATE enrollment_attendance SET provisional = 0 "
+            "WHERE group_name = ? AND session = ? "
+            "AND substr(lesson_date, 9, 2) || '.' || substr(lesson_date, 6, 2) = ?;",
+            (_lesson_key(group_name), int(session or 0), day_month),
+        )
+
+
+async def get_enrollment_marks(group_name: str, student_id: str) -> list[str]:
+    """ISO dates marked ✅ for the student when they joined the group."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_ENROLLMENT_MARKS_SQL)
+        async with db.execute(
+            "SELECT lesson_date FROM enrollment_attendance "
+            "WHERE group_name = ? AND student_id = ? ORDER BY lesson_date, session;",
+            (_lesson_key(group_name), str(student_id).strip()),
+        ) as cur:
+            return [str(r[0]) for r in await cur.fetchall()]

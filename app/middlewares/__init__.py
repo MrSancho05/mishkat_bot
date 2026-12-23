@@ -369,6 +369,7 @@ SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "res_grp:",
     "res_restore:",
     "transfer_keep:",
+    "transfer_start:",
     "topic_save:",
     "topic_bc:",
     "publish_topics:",

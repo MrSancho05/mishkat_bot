@@ -32,7 +32,7 @@ from app.utils import (
     make_group_join_slug,
     now_tashkent,
 )
-from app.services import role_switch
+from app.services import group_start, role_switch
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ
 from app.database import (
     get_group_name_by_tg_chat_id,
@@ -4212,21 +4212,12 @@ async def cb_join_approve(
     # Mid-cycle enrollment: when lessons of the active cycle already passed, the
     # Admin / Teacher first chooses how the new student joins (nothing is saved yet).
     if enroll_mode is None and str(req.get("status") or "") == "pending":
-        try:
-            elapsed = await sheets_mgr.a_get_active_cycle_elapsed_info(req["group_name"])
-        except Exception:
-            logger.exception("Elapsed-lesson lookup failed for %s", req["group_name"])
-            elapsed = {}
-        if int(elapsed.get("past_dates_count") or 0) > 0:
+        elapsed = await group_start.load_start_info(sheets_mgr, req["group_name"])
+        if group_start.needs_start_choice(elapsed):
             try:
                 await callback.message.edit_text(
-                    t(
-                        "enroll_choice_prompt",
-                        lang,
-                        group=html.escape(req["group_name"]),
-                        cycle_title=html.escape(str(elapsed.get("cycle_title") or "—")),
-                        past_count=int(elapsed.get("past_dates_count") or 0),
-                        student_name=html.escape(req["full_name"]),
+                    group_start.start_choice_text(
+                        elapsed, req["group_name"], req["full_name"], lang
                     ),
                     reply_markup=enroll_choice_kb(
                         f"join_approve:{request_id}:full",
@@ -4312,7 +4303,7 @@ async def cb_join_approve(
             else f"\n\n👨‍👩‍👧 Ота-она таклиф ҳаволаси:\n<code>{html.escape(parent_link)}</code>"
         )
         enroll_note = ""
-        if enroll_info.get("past_dates_count") and enroll_info.get("mode") == "full":
+        if group_start.needs_start_choice(enroll_info) and enroll_info.get("mode") == "full":
             enroll_note = "\n\n" + t(
                 "enroll_result_full",
                 lang,
@@ -4321,7 +4312,7 @@ async def cb_join_approve(
                     await get_group_monthly_fee(sheets_mgr, resolved_req["group_name"])
                 ),
             )
-        elif enroll_info.get("past_dates_count") and enroll_info.get("mode") == "new":
+        elif group_start.needs_start_choice(enroll_info) and enroll_info.get("mode") == "new":
             enroll_note = "\n\n" + t(
                 "enroll_result_new",
                 lang,
