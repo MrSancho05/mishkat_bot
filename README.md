@@ -113,6 +113,7 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   - Admin / Ustoz / Kuzatuvchi — yuqoridagilar + "🏫 Boshqa talaba uchun"; hech kim ulanmagan bo‘lsa, darhol guruh → talaba;
   - ulanmagan hisob — chek qabul qilinmaydi.
   Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
+  Karta egasi "❌ Pul tushmadi"ni bossa, Adminlar bilan birga chek yuborgan kishiga ham xabar boradi.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
 - **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
   Shu buyruq bo‘limning o‘zida yozilsa, uning chat ID va topic ID raqamlari ham chiqadi.

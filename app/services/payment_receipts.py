@@ -81,6 +81,14 @@ TX = {
         "busy": "Tasdiqlanmoqda…",
         "dates_missing": "Avvalgi qarz sanalari kiritilmagan. Admin avval sanalarni kiritsin.",
         "submitter_ok": "✅ Chekingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
+        "submitter_no": (
+            "❌ <b>Chekingiz tasdiqlanmadi</b> (chek #{id})\n\n"
+            "🎓 {name}\n"
+            "💰 Summa: <b>{amount}</b>\n\n"
+            "Bu pul kartaga tushmagan, shuning uchun to‘lov yozilmadi. To‘lovni tekshirib, chekni qayta "
+            "yuboring yoki Administratorga murojaat qiling.\n\n"
+            "Mishkat NTM Ma'muriyati"
+        ),
         "partial": (
             "{done}/{total} kishining to‘lovi yozildi, qolganida xatolik bo‘ldi. "
             "Davom ettirish uchun «✅ Pul tushdi»ni qayta bosing."
@@ -149,6 +157,14 @@ TX = {
     },
     "cyrl": {
         "submitter_ok": "✅ Чекингиз тасдиқланди.\n🎓 {name}\n💰 Сумма: <b>{amount}</b>",
+        "submitter_no": (
+            "❌ <b>Чекингиз тасдиқланмади</b> (чек #{id})\n\n"
+            "🎓 {name}\n"
+            "💰 Сумма: <b>{amount}</b>\n\n"
+            "Бу пул картага тушмаган, шунинг учун тўлов ёзилмади. Тўловни текшириб, чекни қайта "
+            "юборинг ёки Администраторга мурожаат қилинг.\n\n"
+            "Мишкат НТМ Маъмурияти"
+        ),
         "advance_note": (
             "💰 <b>Аванс</b>\n\n"
             "👤 Талаба: <b>{name}</b>\n"
@@ -828,6 +844,29 @@ async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[di
         logger.warning("[RECEIPT] submitter notice to %s failed", uid, exc_info=True)
 
 
+async def _notify_submitter_rejected(
+    bot: Any, receipt: dict[str, Any], children: list[dict[str, Any]], actor_id: int
+) -> bool:
+    """❌ to whoever sent the receipt (any role), in their language. The card owner
+    who pressed the button and the admins (own notice) are not told twice."""
+    uid = int(receipt.get("submitted_by") or 0)
+    if bot is None or not uid or uid in {int(actor_id), *(int(a) for a in config.ADMIN_IDS)}:
+        return False
+    names = [str(c.get("student_name") or c["student_id"]) for c in children]
+    try:
+        text = tx(
+            "submitter_no", await database.get_user_lang(uid),
+            id=receipt.get("id"),
+            name=html.escape(", ".join(dict.fromkeys(names)) or "—"),
+            amount=money(receipt.get("detected_amount") or receipt.get("amount")),
+        )
+        await bot.send_message(uid, text, parse_mode="HTML")
+        return True
+    except Exception:
+        logger.warning("[RECEIPT] reject notice to submitter %s failed", uid, exc_info=True)
+        return False
+
+
 async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
     """
     ✅ Pul tushdi (card owner only): pays ONLY the receipt's targets of every
@@ -910,7 +949,7 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
 
 
 async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
-    """❌ Pul tushmadi (card owner only): nothing is paid; admins are told at once."""
+    """❌ Pul tushmadi (card owner only): nothing is paid; admins and the sender are told at once."""
     if not can_decide(actor_id):
         return {"ok": False, "reason": "denied"}
     current = await database.get_payment_receipt(receipt_id) or {}
@@ -948,8 +987,9 @@ async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: s
             sent += 1
         except Exception:
             logger.warning("[RECEIPT] admin reject notice to %s failed", admin_id, exc_info=True)
-    logger.info("[RECEIPT] #%s rejected by %s (%d admin DM)", receipt_id, actor_id, sent)
-    return {"ok": True, "admins_notified": sent}
+    told = await _notify_submitter_rejected(bot, receipt, children, actor_id)
+    logger.info("[RECEIPT] #%s rejected by %s (%d admin DM, sender told: %s)", receipt_id, actor_id, sent, told)
+    return {"ok": True, "admins_notified": sent, "submitter_notified": told}
 
 
 # ----------------------------------------------------------------------
