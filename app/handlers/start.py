@@ -23,6 +23,7 @@ from aiogram.types import (
 
 from app import database
 from app import states as app_states
+from app.services import receipt_hint
 from app.scheduler import normalize_chat_id_text, schedule_group_initial_notice
 from app.utils import (
     format_clickable_person,
@@ -268,6 +269,11 @@ def _lt(key: str, lang: str = "latn", **kwargs: Any) -> str:
     safe_lang = lang if lang in LOCAL_TEXTS else "latn"
     template = LOCAL_TEXTS[safe_lang].get(key) or LOCAL_TEXTS["latn"].get(key, key)
     return template.format(**kwargs) if kwargs else template
+
+
+def _receipt_line(role: str, lang: str) -> str:
+    """Newly approved students / parents learn that receipts go to the bot."""
+    return "\n\n" + receipt_hint.text("welcome", lang) if role in ("student", "parent") else ""
 
 
 def _with_signature(text: str, lang: str = "latn") -> str:
@@ -2240,7 +2246,8 @@ async def _handle_deep_link(
                         lang,
                         parent_name=html.escape(parent_name),
                         children_lines="\n".join(linked_lines),
-                    ),
+                    )
+                    + _receipt_line("parent", lang),
                     lang,
                 ),
                 reply_markup=build_main_menu("parent", lang, has_dual_role=has_dual),
@@ -2314,7 +2321,8 @@ async def _handle_deep_link(
                             student_name=html.escape(student_name),
                             group=html.escape(group_name),
                             children_lines=children_lines,
-                        ),
+                        )
+                        + _receipt_line("parent", lang),
                         lang,
                     ),
                     reply_markup=build_main_menu("parent", lang, has_dual_role=has_dual),
@@ -2555,7 +2563,7 @@ async def cb_dual_role_decision(
         try:
             await callback.bot.send_message(
                 chat_id=chat_id,
-                text=_with_signature(f"{user_msg}\n\n{welcome_line}", target_lang),
+                text=_with_signature(f"{user_msg}\n\n{welcome_line}{_receipt_line(new_role, target_lang)}", target_lang),
                 reply_markup=build_main_menu(
                     new_role, target_lang, has_dual_role=has_dual
                 ),
@@ -2621,7 +2629,7 @@ async def cb_dual_role_decision(
     try:
         await callback.bot.send_message(
             chat_id=chat_id,
-            text=_with_signature(f"{user_msg}\n\n{welcome_line}", target_lang),
+            text=_with_signature(f"{user_msg}\n\n{welcome_line}{_receipt_line(new_role, target_lang)}", target_lang),
             reply_markup=build_main_menu(
                 new_role, target_lang, has_dual_role=has_dual
             ),
@@ -3938,7 +3946,8 @@ async def msg_parent_reg_contact(
                         lang,
                         parent_name=html.escape(full_name),
                         children_lines="\n".join(linked_lines),
-                    ),
+                    )
+                    + _receipt_line("parent", lang),
                     lang,
                 ),
                 reply_markup=build_main_menu("parent", lang, has_dual_role=has_dual),
@@ -4341,7 +4350,9 @@ async def cb_join_approve(
         )
         await callback.bot.send_message(
             chat_id=student_tg_id,
-            text=_with_signature(f"{stu_msg}{parent_fwd}", student_lang),
+            text=_with_signature(
+                f"{stu_msg}{parent_fwd}\n\n" + receipt_hint.text("welcome", student_lang), student_lang
+            ),
             reply_markup=build_main_menu("student", student_lang, has_dual_role=has_dual),
             parse_mode="HTML",
         )

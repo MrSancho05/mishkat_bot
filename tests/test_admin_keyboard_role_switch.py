@@ -82,6 +82,7 @@ def test_boshqa_is_deduplicated_and_uses_general_settings():
             ["menu_admin_manage_admins", "btn_admin_observers"],
             ["menu_admin_courses", "btn_archive_group"],
             ["menu_year_rollover", "menu_general_settings"],
+            ["menu_receipt_announce"],
             ["btn_home"],
         ]
         assert rows == [[t(k, lang) for k in row] for row in keys]

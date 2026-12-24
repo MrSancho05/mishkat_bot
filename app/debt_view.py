@@ -23,6 +23,7 @@ from app.database import (
     save_notification_details,
 )
 from app.keyboards import build_expandable_notif_kb
+from app.services import receipt_hint
 from app.locales import (
     MONTHS_UZ,
     WEEKDAYS_FULL,
@@ -633,7 +634,10 @@ async def send_expandable_notice(
     """Sends the short notice with a 📄 Batafsil / 📋 Qisqacha toggle. Logs failures."""
     notif_id = f"dbt{uuid.uuid4().hex[:12]}_{lang if lang in ('latn', 'cyrl') else 'latn'}"
     reply_markup = None
-    if detailed_text and detailed_text != short_text:
+    expandable = bool(detailed_text) and detailed_text != short_text
+    short_text = receipt_hint.with_hint(short_text, lang)
+    detailed_text = receipt_hint.with_hint(detailed_text, lang)
+    if expandable:
         try:
             await save_notification_details(notif_id, short_text, detailed_text)
             reply_markup = build_expandable_notif_kb(notif_id, expanded=False, lang=lang)
@@ -643,7 +647,7 @@ async def send_expandable_notice(
         await bot.send_message(
             chat_id=chat_id,
             text=short_text,
-            reply_markup=reply_markup,
+            reply_markup=receipt_hint.keyboard(lang, reply_markup),
             parse_mode="HTML",
             disable_web_page_preview=True,
         )

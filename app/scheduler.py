@@ -19,6 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.services import receipt_hint
 from app.services import group_freeze, observers, remaining_payments
 from app.services.money_input import format_amount as _money_format_amount
 from app import config
@@ -786,7 +787,10 @@ async def handle_cycle_completion(
                     else ""
                 )
                 if await _safe_send_message(
-                    bot, stu_chat_id, s_prefix + student_bodies.get(s_lang, student_bodies["latn"])
+                    bot,
+                    stu_chat_id,
+                    receipt_hint.with_hint(s_prefix + student_bodies.get(s_lang, student_bodies["latn"]), s_lang),
+                    reply_markup=receipt_hint.keyboard(s_lang),
                 ):
                     digest.add(
                         group=group_name,
@@ -824,7 +828,7 @@ async def handle_cycle_completion(
                 card_owner=card_owner,
                 has_dual_role=is_dual,
             )
-            await _safe_send_message(bot, par_chat_id, combined)
+            await _send_fee_reminder(bot, par_chat_id, combined, p_lang)
 
     # Teacher report
     ustoz_chat_id = _parse_int_chat_id(group.get("Ustoz_Chat_ID"))
@@ -901,7 +905,14 @@ async def process_completed_cycles(bot: Bot) -> None:
             card_owner=card_owner,
             has_dual_role=is_dual,
         )
-        await _safe_send_message(bot, par_chat_id, combined)
+        await _send_fee_reminder(bot, par_chat_id, combined, p_lang)
+
+
+async def _send_fee_reminder(bot: Bot, chat_id: int, text: str, lang: str) -> bool:
+    """A private fee / debt reminder: + receipt note and «📎 Chek yuborish»."""
+    return await _safe_send_message(
+        bot, chat_id, receipt_hint.with_hint(text, lang), reply_markup=receipt_hint.keyboard(lang)
+    )
 
 
 # ----------------------------------------------------------------------
@@ -2088,7 +2099,7 @@ async def weekly_debt_reminder(bot: Bot) -> None:
                 [(it["student_name"], await _remaining_entries(it))], s_lang
             )
             s_msg = insert_before_signature(s_msg, s_block)
-            await _safe_send_message(bot, stu_cid, f"{s_prefix}{s_msg}")
+            await _send_fee_reminder(bot, stu_cid, f"{s_prefix}{s_msg}", s_lang)
             await asyncio.sleep(0.05)
 
     # 2) Parent DMs (strictly 1 message per parent chat: single or combined)
@@ -2153,7 +2164,7 @@ async def weekly_debt_reminder(bot: Bot) -> None:
             [(it["student_name"], await _remaining_entries(it)) for it in p_items], p_lang
         )
         p_msg = insert_before_signature(p_msg, p_block)
-        await _safe_send_message(bot, par_chat_id, f"{p_prefix}{p_msg}")
+        await _send_fee_reminder(bot, par_chat_id, f"{p_prefix}{p_msg}", p_lang)
         await asyncio.sleep(0.05)
 
     # 3) Stage 2 - Group Telegram Chat reminder: COUNT ONLY (no names / personal

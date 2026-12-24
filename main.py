@@ -10,6 +10,7 @@ from app.config import BOT_TOKEN
 from app.database import init_db
 from app.errors import on_unhandled_error
 from app.handlers.ai import media_router as ai_media_router
+from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
 from app.handlers.users_status import router as users_status_router
 from app.handlers.ai import router as ai_router
@@ -180,6 +181,7 @@ async def main() -> None:
     # 🧾 Payment receipts: the file step (photo / PDF) must win over the AI
     # media router; pay_ok / pay_no come from the admin «Cheklar» topic.
     dp.include_router(receipts_router)
+    dp.include_router(receipt_announce_router)
     dp.include_router(ai_media_router)
     dp.include_router(start_router)
     # 👁 Kuzatuvchi: observer status + admin «👁 Kuzatuvchilar» panel.

@@ -115,6 +115,10 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
   Karta egasi "❌ Pul tushmadi"ni bossa, Adminlar bilan birga chek yuborgan kishiga ham xabar boradi.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
+- **Eslatmalar:** shaxsiy to‘lov va qarz eslatmalarida chek haqida qisqa izoh va "📎 Chek yuborish" tugmasi bor;
+  tugma faylni qanday biriktirishni tushuntiradi.
+- **📢 Chek haqida e'lon** (Admin → ➕ Boshqa): faol talaba va ota-onalarga bir martadan e'lon. Avval namuna va
+  qabul qiluvchilar soni ko‘rsatiladi; "✅ Ha, yuborish" bosilmaguncha hech narsa yuborilmaydi.
 - **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
   Shu buyruq bo‘limning o‘zida yozilsa, uning chat ID va topic ID raqamlari ham chiqadi.
 - **Ustozlar / Adminlar:** taklif havolasi, guruhga biriktirish, o‘chirish; dinamik adminlar.

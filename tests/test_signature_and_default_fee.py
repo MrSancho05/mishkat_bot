@@ -58,13 +58,18 @@ def test_old_signature_strings_are_gone_from_the_codebase():
         "Hurmat bilan, Mishkat",
     ]
     this_file = Path(__file__).resolve()
+    # The receipt announcement closes with the wording the owner asked for.
+    asked_for = {
+        ROOT / "app" / "handlers" / "receipt_announce.py": {"Ҳурмат билан, Мишкат", "Hurmat bilan, Mishkat"},
+        ROOT / "tests" / "test_receipt_hint_and_announce.py": {"Hurmat bilan, Mishkat"},
+    }
     for path in list(ROOT.glob("*.py")) + list((ROOT / "app").rglob("*.py")) + list(
         (ROOT / "tests").glob("*.py")
     ):
         if path.resolve() == this_file:
             continue
         source = path.read_text(encoding="utf-8")
-        for bad in forbidden:
+        for bad in set(forbidden) - asked_for.get(path, set()):
             assert bad not in source, f"{bad!r} still in {path.relative_to(ROOT)}"
 
 

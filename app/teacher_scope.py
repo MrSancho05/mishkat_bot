@@ -61,6 +61,7 @@ TEACHER_BLOCKED_MENU_KEYS: tuple[str, ...] = (
     "menu_admin_manage_teachers",
     "menu_admin_manage_admins",
     "menu_announcement",
+    "menu_receipt_announce",
     "menu_year_rollover",
     "btn_archive_group",
     "btn_admin_observers",

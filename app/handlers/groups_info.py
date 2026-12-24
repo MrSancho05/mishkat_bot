@@ -21,6 +21,7 @@ from aiogram.types import (
 )
 
 import app.config as _app_config
+from app.services import receipt_hint
 from app.services import group_freeze, money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
@@ -1575,7 +1576,8 @@ async def _notify_upfront_cycle_payment(
                     fee_blk = f"\n💰 Ойлик тўлов суммаси: <b>{html.escape(format_uzs(fee_per_student, s_lang))}</b>"
                 await bot.send_message(
                     chat_id=s_cid,
-                    text=_lt(
+                    reply_markup=receipt_hint.keyboard(s_lang),
+                    text=receipt_hint.with_hint(lang=s_lang, message=_lt(
                         "upfront_cycle_student_notice",
                         s_lang,
                         student_name=html.escape(stu_name),
@@ -1585,7 +1587,7 @@ async def _notify_upfront_cycle_payment(
                         end_date=html.escape(format_uz_date(end_raw, s_lang)),
                         fee_block=fee_blk,
                         card_block=_card_block_for(s_lang),
-                    ),
+                    )),
                     parse_mode="HTML",
                 )
             except Exception:
@@ -1632,7 +1634,8 @@ async def _notify_upfront_cycle_payment(
 
             await bot.send_message(
                 chat_id=p_cid,
-                text=_lt(
+                reply_markup=receipt_hint.keyboard(p_lang),
+                text=receipt_hint.with_hint(lang=p_lang, message=_lt(
                     "upfront_cycle_parent_notice",
                     p_lang,
                     children_names=children_names,
@@ -1642,7 +1645,7 @@ async def _notify_upfront_cycle_payment(
                     end_date=html.escape(format_uz_date(end_raw, p_lang)),
                     fee_block=fee_blk,
                     card_block=_card_block_for(p_lang),
-                ),
+                )),
                 parse_mode="HTML",
             )
         except Exception:
@@ -2162,6 +2165,8 @@ async def cb_notif_toggle(callback: CallbackQuery) -> None:
 
     new_text = details["detailed_text"] if is_expanded else details["short_text"]
     kb = build_expandable_notif_kb(notif_id, expanded=is_expanded, lang=kb_lang)
+    if receipt_hint.has_button(getattr(callback.message, "reply_markup", None)):
+        kb = receipt_hint.keyboard(kb_lang, kb)  # a reminder keeps its button
     try:
         await callback.message.edit_text(
             new_text,

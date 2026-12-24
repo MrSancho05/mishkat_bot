@@ -34,6 +34,7 @@ from aiogram.types import (
 )
 
 from app.config import ADMIN_IDS, DB_PATH
+from app.services import receipt_hint
 from app.database import add_user_role, get_user_lang, get_user_roles, upsert_user
 from app.keyboards import enroll_choice_kb, join_share_phone_kb
 from app.locales import t
@@ -654,7 +655,8 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
     try:
         await callback.bot.send_message(
             parent_id,
-            pt("approved_parent", parent_lang, group=html.escape(str(claimed["group_name"])), children=names),
+            pt("approved_parent", parent_lang, group=html.escape(str(claimed["group_name"])), children=names)
+            + "\n\n" + receipt_hint.text("welcome", parent_lang),
             reply_markup=build_main_menu("parent", parent_lang),
             parse_mode="HTML",
         )

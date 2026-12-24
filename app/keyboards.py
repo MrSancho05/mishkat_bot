@@ -363,6 +363,7 @@ def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         ("menu_year_rollover", "menu_general_settings"),
     ):
         builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
+    builder.row(KeyboardButton(text=t("menu_receipt_announce", lang)))
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 

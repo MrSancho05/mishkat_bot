@@ -40,6 +40,7 @@ from app import database
 from app.keyboards import groups_inline_kb, students_list_kb
 from app.locales import button_texts, t
 from app.services import payment_receipts as R
+from app.services import receipt_hint
 from app.services.fin_texts import money
 from app.services.money_input import parse_money_exact
 from app.states import ReceiptStates
@@ -116,7 +117,6 @@ UI = {
         "picked": "🧾 Chek: <code>{name}</code> — <b>{group}</b>",
         "empty_group": "Bu guruhda talaba yo‘q.",
         "admin_only": "❌ Sizda ushbu buyruqdan foydalanish huquqi yo‘q.",
-        "btn_hint": "🧾 To‘lov qildingizmi? Chekni shu yerga biriktiring:",
         "expired": "Sessiya eskirdi. «📎 Chek biriktirish» tugmasini qayta bosing.",
     },
     "cyrl": {
@@ -184,7 +184,6 @@ UI = {
         "picked": "🧾 Чек: <code>{name}</code> — <b>{group}</b>",
         "empty_group": "Бу гуруҳда талаба йўқ.",
         "admin_only": "❌ Сизда ушбу буйруқдан фойдаланиш ҳуқуқи йўқ.",
-        "btn_hint": "🧾 Тўлов қилдингизми? Чекни шу ерга бириктиринг:",
         "expired": "Сессия эскирди. «📎 Чек бириктириш» тугмасини қайта босинг.",
     },
 }
@@ -287,21 +286,36 @@ def entry_kb(students: list[dict[str, Any]], lang: str = "latn") -> Optional[Inl
 
 
 async def send_entry_buttons(message: Message, students: list[dict[str, Any]], lang: str) -> None:
-    """«📎 Chek biriktirish» under the student / parent payments view: one named
-    button per person of this account, so it is always clear who it is for."""
+    """Under the student / parent payments view: how to send a receipt, «📎 Chek
+    yuborish» and one named button per person of this account."""
     people, groups = await _submit_scope(message.from_user.id)
     kb = entry_kb(people or students, lang)
-    rows = list(kb.inline_keyboard) if kb else []
+    rows = [[receipt_hint.button(lang)], *(kb.inline_keyboard if kb else [])]
     if len(people) > 1:
         rows.append(_all_row(people, message.from_user.id, lang))
     if groups:
         rows.append([InlineKeyboardButton(text=ui("btn_other", lang), callback_data="rcpt:other")])
-    if not rows:
-        return
     try:
-        await message.answer(ui("btn_hint", lang), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await message.answer(receipt_hint.text("screen", lang), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     except Exception:
         logger.warning("[RECEIPT] entry buttons failed", exc_info=True)
+
+
+@router.callback_query(F.data == receipt_hint.CALLBACK)
+async def cb_receipt_hint(callback: CallbackQuery, state: FSMContext) -> None:
+    """«📎 Chek yuborish» under a reminder: how to attach. The file sent next is
+    routed exactly like any other one."""
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    own, groups = await _submit_scope(callback.from_user.id)
+    await callback.answer()
+    if not own and not groups:
+        await callback.message.answer(ui("not_linked", lang), parse_mode="HTML")
+        return
+    if str(await state.get_state() or "").startswith("ReceiptStates"):
+        await state.clear()  # an older draft must not decide who this file is for
+    await callback.message.answer(receipt_hint.text("prompt", lang))
 
 
 def _cancel_kb(lang: str, skip: bool = False) -> InlineKeyboardMarkup:

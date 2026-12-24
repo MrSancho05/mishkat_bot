@@ -510,7 +510,7 @@ def test_fee_notice_gets_the_cycle_period_lines(monkeypatch):
 
     sent = []
 
-    async def fake_send(bot, cid, text, dedupe=None):
+    async def fake_send(bot, cid, text, dedupe=None, **_kwargs):
         sent.append((cid, text))
         return True
 

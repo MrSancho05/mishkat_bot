@@ -16,6 +16,7 @@ import logging
 from typing import Any, Iterable, Optional
 
 from app import database
+from app.services import receipt_hint
 from app.services.fin_texts import ft, money, relation_title
 from app.utils import now_tashkent
 
@@ -128,7 +129,13 @@ async def notify_family_links(
                 details=(details_by_lang or {}).get(lang, details),
                 when=stamp,
             )
-            await bot.send_message(chat_id=cid, text=text, parse_mode="HTML")
+            if kind in ("fee", "reminder"):
+                await bot.send_message(
+                    chat_id=cid, text=receipt_hint.with_hint(text, lang),
+                    reply_markup=receipt_hint.keyboard(lang), parse_mode="HTML",
+                )
+            else:
+                await bot.send_message(chat_id=cid, text=text, parse_mode="HTML")
             sent += 1
         except Exception:
             logger.exception("Family link notice failed for chat_id=%s", cid)

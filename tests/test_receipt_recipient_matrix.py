@@ -248,6 +248,6 @@ def test_payments_view_names_every_person(world):
     world.link("FM-2", STUDENT)
     bot = ApiBot()
     run(P._send_receipt_entry(media(bot, STUDENT, text="x"), [sheets.students["FM-1"]], "latn"))
-    assert datas(last_kb(bot)) == ["rcpt:start:FM-1", "rcpt:start:FM-2", "rcpt:fam:all"]
-    assert "Bola 1" in labels(bot)[0] and "Bola 2" in labels(bot)[1]
+    assert datas(last_kb(bot)) == ["rcpt:hint", "rcpt:start:FM-1", "rcpt:start:FM-2", "rcpt:fam:all"]
+    assert "Bola 1" in labels(bot)[1] and "Bola 2" in labels(bot)[2]
     assert run(H.can_submit(STUDENT, sheets.students["FM-2"])) and not run(H.can_submit(STRANGER, sheets.students["FM-2"]))

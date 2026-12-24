@@ -20,6 +20,7 @@ from aiogram.types import (
 )
 
 from app import database
+from app.services import receipt_hint
 from app.utils import (
     format_clickable_person,
     format_clickable_phone,
@@ -705,10 +706,13 @@ async def _safe_send(
     text: str,
     reply_markup: Any = None,
     dedupe: Optional[tuple[str, str, str, str]] = None,
+    remind: str = "",
 ) -> bool:
     """
     Never raises. `dedupe` = (entity_type, group, student_id, date_or_cycle):
     the message is skipped when this chat already got exactly this content.
+    `remind` = the recipient's language of a fee reminder: adds the receipt note
+    and «📎 Chek yuborish» (not part of the dedupe content).
     """
 
     from app.scheduler import deliver_message
@@ -719,10 +723,14 @@ async def _safe_send(
         return False
     chat_id = parsed
 
+    body, markup = text, reply_markup
+    if remind:
+        body, markup = receipt_hint.with_hint(text, remind), receipt_hint.keyboard(remind, reply_markup)
+
     async def _send() -> bool:
         try:
             return await deliver_message(
-                bot, chat_id, text, reply_markup, tag=f"[{(dedupe or ('SEND',))[0].upper()}]"
+                bot, chat_id, body, markup, tag=f"[{(dedupe or ('SEND',))[0].upper()}]"
             )
         except Exception:
             logger.exception("[ATTENDANCE] Send to %s crashed", chat_id)
@@ -1019,6 +1027,7 @@ async def _send_cycle_fee_notices(
                 stu_cid,
                 _with_period(t("cycle_fee_notice_student", s_lang, **_common(s_lang)), s_lang),
                 dedupe=("cycle_fee", group_name, sid, cycle_title),
+                remind=s_lang,
             ):
                 students_sent += 1
         for p_cid, p_sheet_name in _collect_parent_targets(student, stu_cid):
@@ -1043,6 +1052,7 @@ async def _send_cycle_fee_notices(
                     p_lang,
                 ),
                 dedupe=("cycle_fee_parent", group_name, sid, cycle_title),
+                remind=p_lang,
             ):
                 parents_sent += 1
         # 🔗 Linked family bot users: separate, clearly titled fee notice.
@@ -1292,7 +1302,7 @@ async def _trigger_cycle_completion(
                 if stu_key not in seen_dm_group:
                     seen_dm_group.add(stu_key)
                     s_lang = await get_user_lang(stu_cid)
-                    reached = bool(await _safe_send(bot, stu_cid, _build_cycle_end_text(s_lang))) or reached
+                    reached = bool(await _safe_send(bot, stu_cid, _build_cycle_end_text(s_lang), remind=s_lang)) or reached
 
             for par_cid in _collect_parent_chat_ids(student, stu_cid):
                 parent_key = (par_cid, group_key)
@@ -1301,7 +1311,7 @@ async def _trigger_cycle_completion(
                 seen_parent_group.add(parent_key)
                 seen_dm_group.add(parent_key)
                 p_lang = await get_user_lang(par_cid)
-                reached = bool(await _safe_send(bot, par_cid, _build_cycle_end_text(p_lang))) or reached
+                reached = bool(await _safe_send(bot, par_cid, _build_cycle_end_text(p_lang), remind=p_lang)) or reached
             if reached:
                 digest.add(
                     group=group_name,

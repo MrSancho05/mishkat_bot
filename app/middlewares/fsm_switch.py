@@ -51,6 +51,7 @@ _MAIN_MENU_KEYS = (
     "menu_admin_debtors",
     "menu_admin_courses",
     "menu_announcement",
+    "menu_receipt_announce",
     "menu_homework",
     "menu_more",
     "menu_year_rollover",

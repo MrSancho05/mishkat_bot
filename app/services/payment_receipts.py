@@ -25,9 +25,11 @@ Flow
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
+import weakref
 from typing import Any, Optional
 
 from aiogram.exceptions import TelegramAPIError
@@ -595,6 +597,12 @@ async def test_log_destination(bot: Any) -> tuple[bool, str]:
 
 # Receipts being posted right now: a second identical submission must not post too.
 _POSTING: set[int] = set()
+_STORE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _store_lock() -> asyncio.Lock:
+    """One lock per event loop (asyncio locks cannot be shared between loops)."""
+    return _STORE_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
 
 def _undelivered_twin(receipt: dict[str, Any], student_ids: set[str]) -> bool:
@@ -636,37 +644,40 @@ async def submit_children(
 ) -> dict[str, Any]:
     """Stores ONE pending receipt for 1..N students and posts ONE message.
     A repeated receipt is neither stored nor posted: {"duplicate": True, ...}."""
-    receipt = await database.create_payment_receipt(
-        children[0]["student_id"],
-        sum(int(c["amount"]) for c in children),
-        student_name=", ".join(c["student_name"] for c in children),
-        group_name=", ".join(dict.fromkeys(c["group_name"] for c in children)),
-        detected_amount=detected.get("detected_amount"),
-        detected_date=str(detected.get("detected_date") or ""),
-        is_old_date=bool(detected.get("is_old_date")),
-        payment_code=str(detected.get("payment_code") or ""),
-        receipt_file_id=file_id,
-        receipt_file_type=file_type,
-        file_unique_id=file_unique_id,
-        target_items=[t for c in children for t in c["targets"]],
-        surplus=sum(int(c["surplus"]) for c in children),
-        children=children,
-        amount_assumed=amount_assumed,
-        submitted_by=int(submitted_by or 0),
-        submitted_by_name=submitted_by_name,
-        reject_duplicates=True,
-    )
-    receipt_id = int(receipt["id"])
-    if receipt.get("duplicate"):
-        if not _undelivered_twin(receipt, {c["student_id"] for c in children}):
-            logger.info("[RECEIPT] duplicate of #%s refused (by %s)", receipt_id, submitted_by)
-            return receipt
-        receipt.pop("duplicate")
+    # One store at a time: a second copy must not see this one as stored but not
+    # yet marked "being posted", or it would take it for a failed post and repost.
+    async with _store_lock():
+        receipt = await database.create_payment_receipt(
+            children[0]["student_id"],
+            sum(int(c["amount"]) for c in children),
+            student_name=", ".join(c["student_name"] for c in children),
+            group_name=", ".join(dict.fromkeys(c["group_name"] for c in children)),
+            detected_amount=detected.get("detected_amount"),
+            detected_date=str(detected.get("detected_date") or ""),
+            is_old_date=bool(detected.get("is_old_date")),
+            payment_code=str(detected.get("payment_code") or ""),
+            receipt_file_id=file_id,
+            receipt_file_type=file_type,
+            file_unique_id=file_unique_id,
+            target_items=[t for c in children for t in c["targets"]],
+            surplus=sum(int(c["surplus"]) for c in children),
+            children=children,
+            amount_assumed=amount_assumed,
+            submitted_by=int(submitted_by or 0),
+            submitted_by_name=submitted_by_name,
+            reject_duplicates=True,
+        )
+        receipt_id = int(receipt["id"])
+        if receipt.get("duplicate"):
+            if not _undelivered_twin(receipt, {c["student_id"] for c in children}):
+                logger.info("[RECEIPT] duplicate of #%s refused (by %s)", receipt_id, submitted_by)
+                return receipt
+            receipt.pop("duplicate")
+        _POSTING.add(receipt_id)  # before the next copy is looked at
     logger.info(
         "[RECEIPT] #%s %s: %s so'm, %s student(s), surplus %s",
         receipt_id, receipt.get("student_id"), receipt.get("amount"), len(children), receipt.get("surplus"),
     )
-    _POSTING.add(receipt_id)
     try:
         await post_receipt(bot, receipt)
     finally:
