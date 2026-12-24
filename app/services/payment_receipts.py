@@ -70,7 +70,7 @@ TX = {
         "done_no": "❌ Pul tushmadi — rad etdi: {actor} ({when})",
         "assumed": "🧮 Hisobga olinadi: <b>{amount}</b> (eng eski 1 oy)",
         "code": "🔖 To‘lov kodi: <code>{code}</code>",
-        "title_many": "🧾 <b>Yangi to‘lov cheki — {n} ta farzand uchun</b>",
+        "title_many": "🧾 <b>Yangi to‘lov cheki — {n} kishi uchun</b>",
         "child": "🎓 <code>{name}</code> — <b>{group}</b>",
         "child_none": "• summa ajratilmadi",
         "lines_more": "• … va yana {n} qator",
@@ -82,7 +82,7 @@ TX = {
         "dates_missing": "Avvalgi qarz sanalari kiritilmagan. Admin avval sanalarni kiritsin.",
         "submitter_ok": "✅ Chekingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
         "partial": (
-            "{done}/{total} farzand to‘lovi yozildi, qolganida xatolik bo‘ldi. "
+            "{done}/{total} kishining to‘lovi yozildi, qolganida xatolik bo‘ldi. "
             "Davom ettirish uchun «✅ Pul tushdi»ni qayta bosing."
         ),
         "failed": "To‘lovni yozib bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
@@ -582,12 +582,13 @@ _POSTING: set[int] = set()
 
 
 def _undelivered_twin(receipt: dict[str, Any], student_ids: set[str]) -> bool:
-    """An identical receipt whose Cheklar post failed: sending again retries it."""
+    """An identical receipt whose Cheklar post failed: sending again retries it.
+    Without ``student_ids`` (nobody is chosen yet) any undelivered one passes."""
     return (
         receipt.get("status") == "pending"
         and not receipt.get("log_message_id")
         and int(receipt.get("id") or 0) not in _POSTING
-        and {c["student_id"] for c in receipt_children(receipt)} == student_ids
+        and (not student_ids or {c["student_id"] for c in receipt_children(receipt)} == student_ids)
     )
 
 
@@ -801,6 +802,7 @@ async def _notify_advance(bot: Any, child: dict[str, Any]) -> None:
 async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[dict[str, Any]]) -> None:
     """Family chats already get the payment / advance messages. A Talaba / Ota-ona
     account linked only in SQLite is in none of them, but was promised an answer."""
+    from app.services import family_links
     from app.sheets import get_sheets_manager
 
     uid = int(receipt.get("submitted_by") or 0)
@@ -810,6 +812,9 @@ async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[di
         user = await database.get_user(uid) or {}
         if str(user.get("role") or "") not in {"student", "parent"}:
             return
+        linked = {str(x.get("student_id") or "").strip() for x in await family_links.links_for_target(uid)}
+        if linked & {c["student_id"] for c in children}:
+            return  # 🔗 family links get their own copy of the payment message
         for child in children:
             student = await get_sheets_manager().a_get_student_by_id(child["student_id"]) or {}
             if uid in _family_chats(student):

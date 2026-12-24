@@ -1,6 +1,6 @@
 """
 Receipts of linked families go straight to the card owner: 1 student / 1 child
-at once, 2+ children through «Barcha farzandlarim uchun» (one combined receipt)
+at once, 2+ children through «Barchasi uchun» (one combined receipt)
 or one child; duplicates, unlinked accounts and interrupted confirmations.
 """
 
@@ -190,8 +190,7 @@ def test_staff_always_pick_group_and_student(fam, uid):
     fam.install(1)
     bot = ApiBot()
     push(bot, FakeState(), media(bot, uid))
-    assert not posts(bot) and fam.reads == 0
-    assert f"rcpt:grp:{GROUP}" in datas(last_kb(bot))
+    assert not posts(bot) and datas(last_kb(bot)) == [f"rcpt:grp:{GROUP}", "rcpt:cancel"]
 
 
 def test_unlinked_account_is_refused(fam):
@@ -217,13 +216,14 @@ def test_three_children_one_combined_receipt(fam):
     source = send_to_picker(bot, state)
     kb = last_kb(bot).inline_keyboard
     assert [r[0].text for r in kb] == [
-        "👨‍👩‍👧‍👦 Barcha farzandlarim uchun", *(f"👤 Bola {i} ({GROUP})" for i in (1, 2, 3)), "❌ Bekor qilish"]
+        *(f"👤 Bola {i} ({GROUP})" for i in (1, 2, 3)), "👨‍👩‍👧‍👦 Barchasi uchun (3 kishi)", "❌ Bekor qilish"]
+    assert "Kim uchun to‘lov qilyapsiz?" in last_text(bot)
     assert "1,500,000" in last_text(bot) and "to‘g‘ri keladi" in last_text(bot) and not posts(bot)
 
     tap(bot, state, PARENT, "rcpt:fam:all", source=source)
     assert len(posts(bot)) == 1 and fam.reads == 1
     cap = posts(bot)[0].caption
-    assert len(cap) < 1024 and "3 ta farzand" in cap and cap.count("OKTABR 2026") == 3 and "NOYABR" not in cap
+    assert len(cap) < 1024 and "3 kishi uchun" in cap and cap.count("OKTABR 2026") == 3 and "NOYABR" not in cap
     for i in (1, 2, 3):
         assert f"<code>Bola {i}</code> — <b>{GROUP}</b>" in cap
     rid = receipt_id(posts(bot)[0])
@@ -278,7 +278,7 @@ def test_only_payable_children_are_offered(fam):
     sheets.students["FM-2"].update({"Status": "Ketgan", "Qarzdor_Oylar": OCT["cycle_title"]})
     bot = ApiBot()
     push(bot, FakeState(), media(bot, PARENT))
-    assert datas(last_kb(bot)) == ["rcpt:fam:all", "rcpt:fam:FM-1", "rcpt:fam:FM-2", "rcpt:cancel"]
+    assert datas(last_kb(bot)) == ["rcpt:fam:FM-1", "rcpt:fam:FM-2", "rcpt:fam:all", "rcpt:cancel"]
 
 
 def _entry(sid, *dues, fee=500):

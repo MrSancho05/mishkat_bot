@@ -107,9 +107,10 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   hammaga qarz eslatmasi.
 - **📎 Chek biriktirish:** "💳 To‘lovlar & Qarz" ichida va to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
-  - Talaba yoki 1 farzandli ota-ona — chek darhol karta egasiga ketadi;
-  - 2+ farzandli ota-ona — "👨‍👩‍👧‍👦 Barcha farzandlarim uchun" (bitta umumiy chek) yoki bitta farzand;
-  - Admin / Ustoz / Kuzatuvchi — guruh va talabani o‘zi tanlaydi;
+  hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:
+  - faqat 1 kishi — chek darhol karta egasiga ketadi;
+  - 2+ kishi — "Kim uchun to‘lov qilyapsiz?": o‘zi, har bir qarindosh yoki "Barchasi uchun" (bitta umumiy chek);
+  - Admin / Ustoz / Kuzatuvchi — yuqoridagilar + "🏫 Boshqa talaba uchun"; hech kim ulanmagan bo‘lsa, darhol guruh → talaba;
   - ulanmagan hisob — chek qabul qilinmaydi.
   Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.

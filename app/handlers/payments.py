@@ -3380,6 +3380,7 @@ async def cmd_student_parent_payments(message: Message) -> None:
             if await family_links.links_for_target(user_id):
                 # Only linked relatives (no own record): family view alone.
                 await _send_family_block(message, user_id, [], lang)
+                await _send_receipt_entry(message, [], lang)
                 return
             await message.answer(t("unregistered_user", lang))
             return

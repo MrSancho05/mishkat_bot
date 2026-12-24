@@ -141,7 +141,7 @@ def test_menu_button_opens_picker_then_asks_for_file(env):
     push(bot, state, media(bot, ADMIN, text="📎 Chek biriktirish"))
     assert datas(last_kb(bot)) == [f"rcpt:grp:{GROUP}", "rcpt:cancel"]
     tap(bot, state, ADMIN, f"rcpt:grp:{GROUP}")
-    assert datas(last_kb(bot)) == [f"rcpt:stu:{SID}", "rcpt:menu", "rcpt:cancel"]
+    assert datas(last_kb(bot)) == [f"rcpt:stu:{SID}", "rcpt:other", "rcpt:cancel"]
     tap(bot, state, ADMIN, f"rcpt:stu:{SID}")
     assert state.state == "ReceiptStates:waiting_file"
 
@@ -156,9 +156,9 @@ def test_admin_direct_file_to_cheklar(env, pdf, file_id, kind, method):
     bot, state = ApiBot(), FakeState()
     source = media(bot, ADMIN, pdf=pdf)
     push(bot, state, source)
-    prompt = bot.of("SendMessage")[-1]
+    assert bot.of("SendMessage")[-1].reply_parameters.message_id == source.message_id
+    prompt = bot.of("EditMessageText")[-1]
     assert "Bu to‘lov chekimi? Qaysi talaba uchun?" in prompt.text
-    assert prompt.reply_parameters.message_id == source.message_id
     assert datas(prompt.reply_markup) == [f"rcpt:grp:{GROUP}", "rcpt:cancel"]
     tap(bot, state, ADMIN, f"rcpt:grp:{GROUP}", source=source)
     tap(bot, state, ADMIN, f"rcpt:stu:{SID}", source=source)
