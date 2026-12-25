@@ -22,6 +22,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.config import DB_PATH
+from app.database import count_unreachable_users
 from app.database import (
     AUDIT_PAYMENT_CONFIRMED,
     AUDIT_PAYMENT_PARTIAL,
@@ -295,7 +296,7 @@ async def cmd_more_menu(message: Message, state: FSMContext) -> None:
     lang = await get_user_lang(user_id)
     role = await _active_role(user_id)
     if await _is_admin(user_id):
-        markup = admin_more_menu_kb(lang)
+        markup = admin_more_menu_kb(lang, blocked=await count_unreachable_users())
     elif role == "teacher":
         # Ustoz: no ➕ Boshqa at all — only the 4 core buttons exist.
         await message.answer(

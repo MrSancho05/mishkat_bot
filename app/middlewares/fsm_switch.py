@@ -52,6 +52,7 @@ _MAIN_MENU_KEYS = (
     "menu_admin_courses",
     "menu_announcement",
     "menu_receipt_announce",
+    "menu_blocked_users",
     "menu_homework",
     "menu_more",
     "menu_year_rollover",
@@ -154,7 +155,8 @@ _IN_FLOW_CALLBACK_RE = re.compile(
 
 
 def is_menu_button(text: str) -> bool:
-    return text in MAIN_MENU_BUTTONS
+    # "🚫 Bloklaganlar (3)": the live count is not part of the label.
+    return re.sub(r" \(\d+\)$", "", text) in MAIN_MENU_BUTTONS
 
 
 def is_cancel_text(text: str) -> bool:

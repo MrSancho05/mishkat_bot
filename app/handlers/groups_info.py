@@ -21,6 +21,7 @@ from aiogram.types import (
 )
 
 import app.config as _app_config
+from app.services import delivery
 from app.services import receipt_hint
 from app.services import group_freeze, money_input
 from app.services.money_input import format_amount as _money_format_amount
@@ -1350,6 +1351,7 @@ def _format_changes_list(
     )
 
 
+@delivery.reports_to_admins
 async def _broadcast_group_update(
     bot: Any,
     sheets: SheetsManager,
@@ -1488,6 +1490,7 @@ async def _broadcast_group_update(
     return sent_count
 
 
+@delivery.reports_to_admins
 async def _notify_upfront_cycle_payment(
     bot: Any,
     sheets: SheetsManager,

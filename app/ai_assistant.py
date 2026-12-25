@@ -32,6 +32,7 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 
+from app.services import delivery
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.locales import format_uz_date_list
@@ -5539,6 +5540,7 @@ async def _execute_draft_inner(
             mode="homework" if action == "homework" else str(payload.get("mode") or "general"),
             target_date=date.fromisoformat(str(target)) if target else None,
         )
+        await delivery.report_actor(bot, actor_id, result.get("failed") or {})
         return format_announcement_report(result, lang)
 
     if action == "debt_notice":
@@ -5548,6 +5550,7 @@ async def _execute_draft_inner(
         result = await send_targeted_debt_notices(
             bot, actor_id, actor_name, teacher_name, list(payload["student_ids"])
         )
+        await delivery.report_actor(bot, actor_id, result.get("failed") or {})
         text = tr(
             "done_debt_notice",
             lang,

@@ -20,6 +20,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.services import delivery
 from app.services import money_input
 from app.services import debt_queue, family_links, payment_history, payment_notice, remaining_payments
 from app.services.fin_texts import ft as fin_ft
@@ -4169,6 +4170,7 @@ def _format_parent_debt_reminder_text(
 
 
 @router.callback_query(F.data == "debt_remind_all")
+@delivery.reports_to_actor
 async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
     if not callback.from_user or not callback.message:
         await callback.answer()

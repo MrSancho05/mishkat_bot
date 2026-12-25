@@ -6839,3 +6839,88 @@ async def get_enrollment_marks(group_name: str, student_id: str) -> list[str]:
             (_lesson_key(group_name), str(student_id).strip()),
         ) as cur:
             return [str(r[0]) for r in await cur.fetchall()]
+
+
+# ----------------------------------------------------------------------
+# 🚫 Delivery reachability: who the bot can no longer write to (per chat_id)
+# ----------------------------------------------------------------------
+
+
+async def _ensure_reachability_table(db: Any) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_reachability (
+            chat_id INTEGER PRIMARY KEY,
+            tg_username TEXT,
+            bot_blocked INTEGER NOT NULL DEFAULT 0,
+            bot_blocked_reason TEXT,
+            bot_blocked_at TEXT
+        );
+        """
+    )
+
+
+async def mark_user_unreachable(chat_id: int, reason: str) -> None:
+    """Keeps the first detection time while the user stays unreachable."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_reachability_table(db)
+        await db.execute(
+            """
+            INSERT INTO user_reachability (chat_id, bot_blocked, bot_blocked_reason, bot_blocked_at)
+            VALUES (?, 1, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                bot_blocked_at = CASE WHEN bot_blocked = 1 THEN bot_blocked_at ELSE excluded.bot_blocked_at END,
+                bot_blocked = 1,
+                bot_blocked_reason = excluded.bot_blocked_reason;
+            """,
+            (int(chat_id), str(reason or ""), now_tashkent().isoformat()),
+        )
+        await db.commit()
+
+
+async def mark_user_active(chat_id: int, username: Optional[str] = None) -> None:
+    """The user is reachable again. ``username`` (from their own update; "" =
+    they have none) is remembered for the Admin's lists."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_reachability_table(db)
+        if username is not None:
+            await db.execute(
+                "INSERT OR IGNORE INTO user_reachability (chat_id) VALUES (?);", (int(chat_id),)
+            )
+            await db.execute(
+                "UPDATE user_reachability SET tg_username = ? WHERE chat_id = ?;",
+                (username, int(chat_id)),
+            )
+        await db.execute(
+            "UPDATE user_reachability SET bot_blocked = 0, bot_blocked_reason = NULL, "
+            "bot_blocked_at = NULL WHERE chat_id = ? AND bot_blocked = 1;",
+            (int(chat_id),),
+        )
+        await db.commit()
+
+
+async def get_reachability_rows(only_blocked: bool = True) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_reachability_table(db)
+        where = "WHERE bot_blocked = 1" if only_blocked else ""
+        async with db.execute(
+            f"SELECT * FROM user_reachability {where} ORDER BY bot_blocked_at DESC, chat_id;"
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def count_unreachable_users() -> int:
+    return len(await get_reachability_rows())
+
+
+async def list_unreachable_users() -> list[dict[str, Any]]:
+    """Unreachable users with name, role, children & groups, phone, @username,
+    chat_id, reason and detection time."""
+    from app.services.delivery import profiles
+
+    rows = await get_reachability_rows()
+    return await profiles(
+        {int(r["chat_id"]): str(r.get("bot_blocked_reason") or "") for r in rows},
+        {int(r["chat_id"]): str(r.get("bot_blocked_at") or "") for r in rows},
+    )

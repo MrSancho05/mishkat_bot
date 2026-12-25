@@ -119,6 +119,9 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   tugma faylni qanday biriktirishni tushuntiradi.
 - **📢 Chek haqida e'lon** (Admin → ➕ Boshqa): faol talaba va ota-onalarga bir martadan e'lon. Avval namuna va
   qabul qiluvchilar soni ko‘rsatiladi; "✅ Ha, yuborish" bosilmaguncha hech narsa yuborilmaydi.
+- **🚫 Bloklaganlar** (Admin → ➕ Boshqa): botni bloklagan yoki topilmagan foydalanuvchilar (ism, rol, farzand,
+  telefon, @username, ID, sabab, sana). E’lon va eslatmalardan keyin yetmaganlar ham shu tafsilotlar bilan chiqadi.
+  Foydalanuvchi botga yana yozsa, ro‘yxatdan o‘zi chiqadi.
 - **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
   Shu buyruq bo‘limning o‘zida yozilsa, uning chat ID va topic ID raqamlari ham chiqadi.
 - **Ustozlar / Adminlar:** taklif havolasi, guruhga biriktirish, o‘chirish; dinamik adminlar.

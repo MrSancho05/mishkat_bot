@@ -12,14 +12,14 @@ from typing import Any
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import database
 from app.locales import button_texts
-from app.services import observers, receipt_hint
+from app.services import delivery, observers, receipt_hint
 from app.utils import now_tashkent
 
 logger = logging.getLogger(__name__)
@@ -41,9 +41,7 @@ _UI = {
         "nobody": "Botga ulangan faol talaba yoki ota-ona topilmadi.",
         "busy": "E’lon hozir yuborilmoqda…",
         "sending": "⏳ Yuborilmoqda… ({count} ta)",
-        "report": "✅ <b>E’lon yuborildi</b>\n\n📨 Yetkazildi: <b>{ok} ta</b>\n🚫 Yetkazilmadi: <b>{bad} ta</b>"
-                  "{blocked}",
-        "blocked": " (botni bloklagan: {n} ta)",
+        "report": "✅ <b>E’lon yuborildi</b>\n\n📨 Yetkazildi: <b>{ok} ta</b>",
     },
     "cyrl": {
         "admin_only": "❌ Сизда ушбу буйруқдан фойдаланиш ҳуқуқи йўқ.",
@@ -56,9 +54,7 @@ _UI = {
         "nobody": "Ботга уланган фаол талаба ёки ота-она топилмади.",
         "busy": "Эълон ҳозир юборилмоқда…",
         "sending": "⏳ Юборилмоқда… ({count} та)",
-        "report": "✅ <b>Эълон юборилди</b>\n\n📨 Етказилди: <b>{ok} та</b>\n🚫 Етказилмади: <b>{bad} та</b>"
-                  "{blocked}",
-        "blocked": " (ботни блоклаган: {n} та)",
+        "report": "✅ <b>Эълон юборилди</b>\n\n📨 Етказилди: <b>{ok} та</b>",
     },
 }
 
@@ -149,25 +145,24 @@ async def menu_receipt_announce(message: Message, state: FSMContext) -> None:
     await message.answer(preview, reply_markup=kb, parse_mode="HTML")
 
 
-async def _deliver(bot: Any, chat_id: int) -> str:
-    """'ok' | 'blocked' | 'failed'."""
+async def _deliver(bot: Any, chat_id: int) -> bool:
     lang = await database.get_user_lang(chat_id)
     for attempt in (1, 2):
         try:
             await bot.send_message(
                 chat_id, announcement(lang), reply_markup=receipt_hint.keyboard(lang), parse_mode="HTML"
             )
-            return "ok"
+            return True
         except TelegramRetryAfter as exc:
             if attempt == 2:
+                await delivery.record(chat_id, exc)
                 break
             await asyncio.sleep(exc.retry_after)
-        except TelegramForbiddenError:
-            return "blocked"
-        except Exception:
-            logger.warning("[RECEIPT_ANNOUNCE] delivery to %s failed", chat_id, exc_info=True)
+        except Exception as exc:
+            logger.warning("[RECEIPT_ANNOUNCE] delivery to %s failed: %s", chat_id, exc)
+            await delivery.record(chat_id, exc)
             break
-    return "failed"
+    return False
 
 
 @router.callback_query(F.data.in_({"rcpt_ann:yes", "rcpt_ann:no"}))
@@ -191,21 +186,18 @@ async def cb_receipt_announce(callback: CallbackQuery) -> None:
         # Removes the buttons first: a second press cannot send again.
         await callback.message.edit_text(ui("sending", lang, count=len(people)))
         await database.set_bot_state(SENT_KEY, now_tashkent().strftime("%d.%m.%Y %H:%M"))
-        counts = {"ok": 0, "blocked": 0, "failed": 0}
+        sent = 0
         # Kuzatuvchi gets one summary copy instead of one per family.
-        async with observers.digest_scope(callback.bot) as digest:
-            bodies = {lg: announcement(lg) for lg in ("latn", "cyrl")}
-            for chat_id in people:
-                result = await _deliver(callback.bot, chat_id)
-                counts[result] += 1
-                if result == "ok":
-                    digest.add(group="Barcha", kind="receipt_announce", when="", bodies=bodies, recipient=str(chat_id))
-                await asyncio.sleep(0.05)
-        logger.info("[RECEIPT_ANNOUNCE] by %s: %s", callback.from_user.id, counts)
-        await callback.message.answer(
-            ui(
-                "report", lang, ok=counts["ok"], bad=counts["blocked"] + counts["failed"],
-                blocked=ui("blocked", lang, n=counts["blocked"]) if counts["blocked"] else "",
-            ),
-            parse_mode="HTML",
-        )
+        with delivery.collect() as failed:
+            async with observers.digest_scope(callback.bot) as digest:
+                bodies = {lg: announcement(lg) for lg in ("latn", "cyrl")}
+                for chat_id in people:
+                    if await _deliver(callback.bot, chat_id):
+                        sent += 1
+                        digest.add(
+                            group="Barcha", kind="receipt_announce", when="", bodies=bodies, recipient=str(chat_id)
+                        )
+                    await asyncio.sleep(0.05)
+        logger.info("[RECEIPT_ANNOUNCE] by %s: sent %s, failed %s", callback.from_user.id, sent, len(failed))
+        await callback.message.answer(ui("report", lang, ok=sent), parse_mode="HTML")
+        await delivery.report_actor(callback.bot, callback.from_user.id, failed)

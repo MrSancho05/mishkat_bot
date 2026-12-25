@@ -7,9 +7,11 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from app.config import BOT_TOKEN
+from app.services.delivery import DeliveryTrackingRequestMiddleware
 from app.database import init_db
 from app.errors import on_unhandled_error
 from app.handlers.ai import media_router as ai_media_router
+from app.handlers.blocked_users import router as blocked_users_router
 from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
 from app.handlers.users_status import router as users_status_router
@@ -39,6 +41,7 @@ from app.middlewares import (
     LoadingFeedbackMiddleware,
     LoadingTouchTrackerRequestMiddleware,
     ObserverMirrorRequestMiddleware,
+    ReachabilityMiddleware,
     ActivityTouchMiddleware,
     ObserverReadOnlyMiddleware,
     TeacherScopeMiddleware,
@@ -127,6 +130,8 @@ async def main() -> None:
     # Outermost: after a message is delivered, private messages of Ustoz /
     # Talaba / Ota-ona are mirrored once to every 👁 Kuzatuvchi (background).
     bot.session.middleware(ObserverMirrorRequestMiddleware())
+    # 🚫 Final outcome of every send: blocked / unknown chats are remembered.
+    bot.session.middleware(DeliveryTrackingRequestMiddleware())
     # 🔄 Records every delivered main keyboard (sees it before the main-admin
     # role-switch row is added) and gives stale users the fresh keyboard.
     bot.session.middleware(KeyboardRefreshRequestMiddleware())
@@ -146,6 +151,9 @@ async def main() -> None:
     observer_guard = ObserverReadOnlyMiddleware()
     # 👥 users.last_active_at (Admin «Foydalanuvchilar holati»), every role.
     activity_touch = ActivityTouchMiddleware()
+    reachability = ReachabilityMiddleware()
+    dp.message.outer_middleware(reachability)
+    dp.callback_query.outer_middleware(reachability)
     dp.message.outer_middleware(activity_touch)
     # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
     dp.message.outer_middleware(observer_guard)
@@ -182,6 +190,7 @@ async def main() -> None:
     # media router; pay_ok / pay_no come from the admin «Cheklar» topic.
     dp.include_router(receipts_router)
     dp.include_router(receipt_announce_router)
+    dp.include_router(blocked_users_router)
     dp.include_router(ai_media_router)
     dp.include_router(start_router)
     # 👁 Kuzatuvchi: observer status + admin «👁 Kuzatuvchilar» panel.

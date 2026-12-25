@@ -18,6 +18,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from app import database
 from app.database import get_user_lang, is_observer
 from app.keyboards import admin_more_menu_kb, observer_menu_kb
 from app.locales import button_texts, t
@@ -145,7 +146,7 @@ async def msg_observer_assign_id(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
     if raw in _CANCEL_TEXTS:
         await state.clear()
-        await message.answer(t("fsm_cancelled", lang), reply_markup=admin_more_menu_kb(lang))
+        await message.answer(t("fsm_cancelled", lang), reply_markup=admin_more_menu_kb(lang, blocked=await database.count_unreachable_users()))
         return
     if not await _is_admin(user_id):
         await state.clear()

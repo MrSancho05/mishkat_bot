@@ -23,6 +23,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from app.services import delivery
 from app.announcements import execute_announcement
 from app.config import ADMIN_IDS
 from app.database import get_user_lang, is_dynamic_admin
@@ -60,7 +61,7 @@ T: dict[str, dict[str, str]] = {
         "btn_cancel": "❌ Bekor qilish",
         "cancelled": "❌ Bekor qilindi.",
         "sending": "⏳ Yuborilmoqda...",
-        "done": "✅ Yuborildi. Jami yetkazildi: <b>{count}</b> ta xabar.",
+        "done": "✅ Yuborildi.\n📨 Yetkazildi: <b>{count} ta</b>",
         "done_holiday_group": "• <b>{group}</b>: qo‘shimcha dars — <b>{new_date}</b>",
         "skipped": "⚠️ O‘tkazib yuborildi: {items}",
     },
@@ -86,7 +87,7 @@ T: dict[str, dict[str, str]] = {
         "btn_cancel": "❌ Бекор қилиш",
         "cancelled": "❌ Бекор қилинди.",
         "sending": "⏳ Юборилмоқда...",
-        "done": "✅ Юборилди. Жами етказилди: <b>{count}</b> та хабар.",
+        "done": "✅ Юборилди.\n📨 Етказилди: <b>{count} та</b>",
         "done_holiday_group": "• <b>{group}</b>: қўшимча дарс — <b>{new_date}</b>",
         "skipped": "⚠️ Ўтказиб юборилди: {items}",
     },
@@ -349,6 +350,7 @@ async def cb_ann_send(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.bot.send_message(
         user_id, format_announcement_report(result, lang), parse_mode="HTML"
     )
+    await delivery.report_actor(callback.bot, user_id, result.get("failed") or {})
 
 
 def format_announcement_report(result: dict[str, Any], lang: str) -> str:

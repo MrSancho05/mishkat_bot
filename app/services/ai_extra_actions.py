@@ -21,6 +21,7 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any, Optional
 
+from app.services import delivery
 from app import database
 
 logger = logging.getLogger(__name__)
@@ -502,6 +503,7 @@ async def exec_remind_all_debtors(
     if not ids:
         return _fail(lang, "qarzdor topilmadi", "қарздор топилмади")
     result = await send_targeted_debt_notices(bot, actor_id, actor_name, teacher_name, ids)
+    await delivery.report_actor(bot, actor_id, result.get("failed") or {})
     students = int(result.get("students_notified") or 0)
     parents = int(result.get("parents_notified") or 0)
     return _l(

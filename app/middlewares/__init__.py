@@ -35,6 +35,7 @@ from app.locales import button_texts, t
 from app.middlewares.fsm_switch import (  # noqa: E402,F401  (re-exported)
     DEEP_LINK_START_RE,
     MAIN_MENU_BUTTONS,
+    is_menu_button,
     FsmSwitchMiddleware,
 )
 
@@ -724,7 +725,7 @@ async def _is_observer_receipt_step(message: Message, state: Optional[FSMContext
     if receipt_media(message) is not None:
         return True
     text = (message.text or "").strip()
-    if state is None or not text or text.startswith("/") or text in MAIN_MENU_BUTTONS:
+    if state is None or not text or text.startswith("/") or is_menu_button(text):
         return False
     return str(await state.get_state() or "").startswith("ReceiptStates:")
 
@@ -884,6 +885,27 @@ class ObserverMirrorRequestMiddleware(BaseRequestMiddleware):
         except Exception:
             _mw_logger.debug("observer mirror hook failed", exc_info=True)
         return result
+
+
+class ReachabilityMiddleware(BaseMiddleware):
+    """Any private message / button press: the user can be written to again."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = getattr(event, "from_user", None)
+        chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
+        if user is not None and not user.is_bot and getattr(chat, "type", "") == "private":
+            try:
+                from app.database import mark_user_active
+
+                await mark_user_active(user.id, user.username or "")
+            except Exception:
+                _mw_logger.debug("reachability touch failed", exc_info=True)
+        return await handler(event, data)
 
 
 # ----------------------------------------------------------------------

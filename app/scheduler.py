@@ -19,6 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.services import delivery
 from app.services import receipt_hint
 from app.services import group_freeze, observers, remaining_payments
 from app.services.money_input import format_amount as _money_format_amount
@@ -849,6 +850,7 @@ async def handle_cycle_completion(
         )
 
 
+@delivery.reports_to_admins
 async def process_completed_cycles(bot: Bot) -> None:
     now_date = today_tashkent()
     sheets = get_sheets_manager()
@@ -1932,6 +1934,7 @@ def insert_before_signature(text: str, block: str) -> str:
     return f"{text.rstrip()}\n\n{block}"
 
 
+@delivery.reports_to_admins
 async def weekly_debt_reminder(bot: Bot) -> None:
     sheets = get_sheets_manager()
     try:

@@ -19,6 +19,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.services import delivery
 from app import database
 from app.services import receipt_hint
 from app.utils import (
@@ -976,6 +977,7 @@ def auto_lesson_progress_text(
     )
 
 
+@delivery.reports_to_admins
 async def _send_cycle_fee_notices(
     bot: Any,
     group_name: str,
@@ -1146,6 +1148,7 @@ async def _broadcast_group_lesson_progress(
     return delivered
 
 
+@delivery.reports_to_admins
 async def _trigger_cycle_completion(
     bot: Any,
     sheets: SheetsManager,

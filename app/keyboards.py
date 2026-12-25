@@ -353,7 +353,11 @@ def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     return builder.as_markup(resize_keyboard=True)
 
 
-def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
+# The label carries a live count: "🚫 Bloklaganlar (3)".
+BLOCKED_BUTTON_RE = r"^🚫 (Bloklaganlar|Блоклаганлар)( \(\d+\))?$"
+
+
+def admin_more_menu_kb(lang: str = "latn", blocked: int = 0) -> ReplyKeyboardMarkup:
     """➕ Boshqa (admin): everything that is not on the home screen."""
     builder = ReplyKeyboardBuilder()
     for left, right in (
@@ -363,7 +367,8 @@ def admin_more_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
         ("menu_year_rollover", "menu_general_settings"),
     ):
         builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
-    builder.row(KeyboardButton(text=t("menu_receipt_announce", lang)))
+    label = t("menu_blocked_users", lang) + (f" ({blocked})" if blocked else "")
+    builder.row(KeyboardButton(text=t("menu_receipt_announce", lang)), KeyboardButton(text=label))
     builder.row(KeyboardButton(text=t("btn_home", lang)))
     return builder.as_markup(resize_keyboard=True)
 

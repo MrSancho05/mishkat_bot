@@ -16,6 +16,7 @@ import logging
 from datetime import date
 from typing import Any, Optional
 
+from app.services import delivery
 from app.database import (
     AUDIT_ANNOUNCEMENT,
     AUDIT_DEBT_NOTICE,
@@ -163,7 +164,14 @@ def _sum_counts(per_group: list[dict[str, Any]]) -> int:
     )
 
 
-async def execute_announcement(
+async def execute_announcement(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """_announce + who did not get it (see its docstring)."""
+    with delivery.collect() as failed:
+        result = await _announce(*args, **kwargs)
+    return {**result, "failed": dict(failed)}
+
+
+async def _announce(
     bot: Any,
     actor_id: int,
     actor_name: str,
@@ -181,7 +189,8 @@ async def execute_announcement(
       full 8 / 12 lessons are kept; then the holiday notice + new date is sent
       to the group chat, teacher, students and parents.
     mode = "homework": "📚 Uyga vazifa:" broadcast + homework log.
-    Returns {"groups": [...], "delivered": int, "skipped": [...]}.
+    Returns {"groups": [...], "delivered": int, "skipped": [...],
+    "failed": {chat_id: reason}}.
     """
     sheets = get_sheets_manager()
     groups = await _resolve_groups(group_names)
@@ -332,7 +341,14 @@ def family_debt_details(child: dict[str, Any]) -> str:
     return ("🗓 " + "; ".join(parts[:6]) + "\n") if parts else ""
 
 
-async def send_targeted_debt_notices(
+async def send_targeted_debt_notices(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """_send_debt_notices + "failed": {chat_id: reason}."""
+    with delivery.collect() as failed:
+        result = await _send_debt_notices(*args, **kwargs)
+    return {**result, "failed": dict(failed)}
+
+
+async def _send_debt_notices(
     bot: Any,
     actor_id: int,
     actor_name: str,

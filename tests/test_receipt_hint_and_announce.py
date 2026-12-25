@@ -141,9 +141,9 @@ def test_preview_confirm_dedupe_and_blocked_chats(fam, admins):  # noqa: F811
     press(bot, ADMIN, "rcpt_ann:yes")
     (got,) = bot.of("SendMessage", PARENT)
     assert got.text == A.announcement("latn") and datas(got.reply_markup) == ["rcpt:hint"]
-    report = texts(bot, ADMIN)[-1]
-    assert f"Yetkazildi: <b>{len(expected) - 1} ta</b>" in report and "Yetkazilmadi: <b>1 ta</b>" in report
-    assert "bloklagan: 1 ta" in report
+    report, details = texts(bot, ADMIN)[-2:]
+    assert f"Yetkazildi: <b>{len(expected) - 1} ta</b>" in report
+    assert "Yetkazilmadi: <b>1 ta</b>" in details and "Botni bloklagan" in details and str(STRANGER) in details
     menu(bot, ADMIN)
     assert "avval yuborilgan" in texts(bot, ADMIN)[-1]
 
