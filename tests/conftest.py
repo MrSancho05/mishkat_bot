@@ -225,3 +225,16 @@ def date_legacy_rows(student_id, start=None):
             cur = end + _td(days=3)
 
     _asyncio.run(_go())
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_blocked_users():
+    """A chat one test made unreachable must not show up in the next one."""
+    yield
+    import sqlite3
+
+    with sqlite3.connect(os.environ["DB_PATH"]) as db:
+        try:
+            db.execute("DELETE FROM user_reachability;")
+        except sqlite3.OperationalError:
+            pass  # no test created the table yet
