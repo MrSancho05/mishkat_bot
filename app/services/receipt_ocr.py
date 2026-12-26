@@ -148,15 +148,31 @@ def pdf_text(data: bytes) -> str:
     return text[:MAX_PDF_TEXT] if len(text) >= MIN_PDF_TEXT else ""
 
 
-def pdf_page_png(data: bytes) -> Optional[bytes]:
-    """Page 1 rendered as a PNG, or None."""
+def pdf_pages(data: bytes) -> int:
+    """Number of pages; 0 for an unreadable file."""
     try:
         import pypdfium2 as pdfium
 
         with _PDF_LOCK:
             doc = pdfium.PdfDocument(data)
             try:
-                page = doc[0]
+                return len(doc)
+            finally:
+                doc.close()
+    except Exception:
+        logger.warning("[RECEIPT_OCR] PDF could not be opened", exc_info=True)
+        return 0
+
+
+def pdf_page_png(data: bytes, index: int = 0) -> Optional[bytes]:
+    """One page (the first by default) rendered as a PNG, or None."""
+    try:
+        import pypdfium2 as pdfium
+
+        with _PDF_LOCK:
+            doc = pdfium.PdfDocument(data)
+            try:
+                page = doc[index]
                 scale = min(3.0, RENDER_SIDE / max(1.0, *page.get_size()))
                 image = page.render(scale=scale).to_pil()
                 out = io.BytesIO()

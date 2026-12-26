@@ -94,6 +94,7 @@ async def capture(student_id: str = "", group_name: str = "", lesson_date: str =
         scopes.append(("group_counters", "group_name", group_name))
         if lesson_date:
             scopes.append(("attendance_escalations", "group_id", group_name))
+            scopes.append(("excused_absences", "group_name", group_name))
     cap = Capture(scopes)
     cap.before = await asyncio.to_thread(_read, scopes)
     token = RECORDER.set(cap.recorder)
@@ -126,6 +127,16 @@ def register(cap: Capture, kind: str, user_id: int, info: Optional[dict[str, Any
         "cap": cap, "kind": kind, "user_id": int(user_id), "info": info or {}, "until": now + WINDOW,
     }
     return token
+
+
+def active(user_id: int, kind: str) -> list[dict[str, Any]]:
+    """This user's actions that can still be undone, newest first."""
+    now = time.monotonic()
+    return [
+        {"token": token, "seconds": int(e["until"] - now), "target": str(e["info"].get("target") or "")}
+        for token, e in reversed(_ENTRIES.items())
+        if e["user_id"] == int(user_id) and e["kind"] == kind and e["until"] > now
+    ]
 
 
 async def run(token: str, user_id: int) -> dict[str, Any]:

@@ -1072,13 +1072,14 @@ async def _rename_group_in_sqlite(old_name: str, new_name: str) -> None:
             "UPDATE join_requests SET group_name = ? WHERE LOWER(group_name) = LOWER(?);",
             (new_name.strip(), old_name.strip()),
         )
-        try:
-            await db.execute(
-                "UPDATE lesson_topics SET group_name = ? WHERE LOWER(group_name) = LOWER(?);",
-                (new_name.strip(), old_name.strip()),
-            )
-        except Exception:
-            pass
+        for table in ("lesson_topics", "homework", "excused_absences"):
+            try:
+                await db.execute(
+                    f"UPDATE {table} SET group_name = ? WHERE LOWER(group_name) = LOWER(?);",
+                    (new_name.strip(), old_name.strip()),
+                )
+            except aiosqlite.OperationalError:
+                logging.getLogger(__name__).debug("no table %s to rename in", table)
         try:
             # group_name of the prorated overrides is stored lower-cased
             await db.execute(

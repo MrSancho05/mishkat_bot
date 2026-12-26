@@ -193,6 +193,26 @@ def parse_intent(text: str, group_names: list[str]) -> Optional[dict[str, Any]]:
 # ----------------------------------------------------------------------
 
 
+async def build_pdf(user_id: int, lang: str, group_key: str = "") -> Optional[tuple[bytes, str, str]]:
+    """(file, name, caption) of all groups or one; None when nobody owes."""
+    from app.handlers import payments as P
+
+    views = await P._get_debtor_views(user_id, lang, refresh=True) or {}
+    groups = views.get("groups") or []
+    if group_key:
+        groups = [g for g in groups if g["key"] == group_key]
+    if not groups:
+        return None
+    when = now_tashkent()
+    single = (groups[0]["name"] or "—") if group_key else ""
+    data = await asyncio.to_thread(debtors_pdf.render, groups, when=when, lang=lang, single=single)
+    caption = tx(
+        "caption", lang, scope=single or tx("all", lang),
+        count=sum(g["count"] for g in groups), total=money(sum(g["total"] for g in groups), lang),
+    )
+    return data, debtors_pdf.filename(when, single), caption
+
+
 async def send_pdf(message: Any, user_id: int, group_key: str = "") -> bool:
     """Sends the PDF of all groups (or one) into ``message``'s chat."""
     from app.handlers import payments as P
@@ -206,24 +226,12 @@ async def send_pdf(message: Any, user_id: int, group_key: str = "") -> bool:
     except TelegramAPIError:
         logger.debug("[DEBTORS_PDF] progress message not sent", exc_info=True)
     try:
-        views = await P._get_debtor_views(user_id, lang, refresh=True) or {}
-        groups = views.get("groups") or []
-        if group_key:
-            groups = [g for g in groups if g["key"] == group_key]
-        if not groups:
+        built = await build_pdf(user_id, lang, group_key)
+        if built is None:
             await message.answer(tx("empty", lang))
             return True
-        when = now_tashkent()
-        single = (groups[0]["name"] or "—") if group_key else ""
-        data = await asyncio.to_thread(debtors_pdf.render, groups, when=when, lang=lang, single=single)
-        await message.answer_document(
-            BufferedInputFile(data, filename=debtors_pdf.filename(when, single)),
-            caption=tx(
-                "caption", lang, scope=single or tx("all", lang),
-                count=sum(g["count"] for g in groups), total=money(sum(g["total"] for g in groups), lang),
-            ),
-            parse_mode=None,
-        )
+        data, name, caption = built
+        await message.answer_document(BufferedInputFile(data, filename=name), caption=caption, parse_mode=None)
         return True
     except Exception:
         logger.exception("[DEBTORS_PDF] could not build or send the report")

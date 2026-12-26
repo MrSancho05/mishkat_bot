@@ -128,6 +128,27 @@ GEMINI_MODEL: str = GEMINI_PRIMARY_MODEL
 AI_ENABLED: bool = bool(GEMINI_API_KEY)
 
 
+# ----------------------------------------------------------------------
+# 📱 Admin Mini App (all optional). Without a valid https WEBAPP_URL nothing is
+# served and no button is shown.
+# ----------------------------------------------------------------------
+
+
+def _webapp_url(raw: str) -> str:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(raw.strip())
+    if parts.scheme != "https" or not parts.hostname:
+        return ""
+    path = parts.path.rstrip("/") or "/app"
+    return f"https://{parts.netloc}{path}/"
+
+
+WEBAPP_URL: str = _webapp_url(os.getenv("WEBAPP_URL", ""))
+WEBAPP_HOST: str = os.getenv("WEBAPP_HOST", "").strip() or "127.0.0.1"
+WEBAPP_PORT: int = _optional_int("WEBAPP_PORT") or 8088
+
+
 # 👁 Kuzatuvchi (observer): a read-only role managed by admins. Observers get
 # one mirrored copy of every private message sent to Ustoz / Talaba / Ota-ona
 # (never Admin messages, never group chats). They have no write actions and no AI.

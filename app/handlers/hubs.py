@@ -37,6 +37,7 @@ from app.services.hub_nav import HubCallback, HubMessage
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
 from app.states import AttendanceStates, PaymentStates, StudentManageStates
 from app.utils import format_clickable_person, format_clickable_phone, today_tashkent
+from app.webapp import menu as webapp_menu
 
 logger = logging.getLogger(__name__)
 router = Router(name="hubs")
@@ -301,6 +302,9 @@ async def screen_today(user_id: int, lang: str) -> tuple[str, InlineKeyboardMark
     )
     lines += ["", tx("today_hint" if rows else "today_done", lang)]
     rows.append([_b("b_refresh", lang, "hub:today")])
+    app_button = webapp_menu.inline_button(lang)
+    if app_button is not None and await role_switch.is_real_admin(user_id):
+        rows.insert(0, [app_button])
     return "\n".join(lines), _kb(rows)
 
 

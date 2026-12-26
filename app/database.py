@@ -3205,6 +3205,66 @@ async def list_pending_role_change_requests(limit: int = 30) -> list[dict[str, A
             return [_normalize_role_change_row(r) for r in await cursor.fetchall()]
 
 
+_EXCUSED_SQL = """
+CREATE TABLE IF NOT EXISTS excused_absences (
+    group_name TEXT NOT NULL,
+    lesson_date TEXT NOT NULL,
+    session INTEGER NOT NULL DEFAULT 0,
+    student_id TEXT NOT NULL,
+    created_by INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (group_name, lesson_date, session, student_id)
+);
+"""
+
+
+async def set_excused(
+    group_name: str, lesson_date: str, session: int, student_ids: list[str], created_by: int
+) -> None:
+    """Exactly who was absent with a reason in this lesson. The attendance sheet
+    itself keeps ❌, so lesson counters and fees work as before."""
+    async with db_connect(DB_PATH) as db:
+        await db.execute(_EXCUSED_SQL)
+        await db.execute(
+            "DELETE FROM excused_absences WHERE group_name = ? AND lesson_date = ? AND session = ?;",
+            (group_name, lesson_date, int(session or 0)),
+        )
+        await db.executemany(
+            "INSERT INTO excused_absences VALUES (?, ?, ?, ?, ?, ?);",
+            [(group_name, lesson_date, int(session or 0), sid, int(created_by), now_tashkent().isoformat())
+             for sid in dict.fromkeys(student_ids)],
+        )
+        await db.commit()
+
+
+async def get_excused(group_name: str, lesson_date: str, session: int = 0) -> set[str]:
+    async with db_connect(DB_PATH) as db:
+        await db.execute(_EXCUSED_SQL)
+        async with db.execute(
+            "SELECT student_id FROM excused_absences WHERE group_name = ? AND lesson_date = ? AND session = ?;",
+            (group_name, lesson_date, int(session or 0)),
+        ) as cur:
+            return {str(r[0]) for r in await cur.fetchall()}
+
+
+async def list_homework(group_name: str = "", limit: int = 100) -> list[dict[str, Any]]:
+    """Newest first; every group when ``group_name`` is empty."""
+    async with db_connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM homework WHERE ? = '' OR group_name = ? ORDER BY id DESC LIMIT ?;",
+            (group_name, group_name, int(limit)),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def delete_homework(homework_id: int) -> bool:
+    async with db_connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM homework WHERE id = ?;", (int(homework_id),))
+        await db.commit()
+        return cur.rowcount > 0
+
+
 async def save_homework(
     group_name: str, lesson_date: str, text: str, created_by: Optional[int] = None
 ) -> int:
@@ -5050,6 +5110,16 @@ async def list_payment_history(
             return [dict(r) for r in await cur.fetchall()]
 
 
+async def list_recent_payments(limit: int = 5000) -> list[dict[str, Any]]:
+    """The newest ledger rows of everybody (newest first)."""
+    async with db_connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM payment_history ORDER BY created_ts DESC, id DESC LIMIT ?;", (int(limit),)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
 async def list_legacy_payment_history(debt_id: int) -> list[dict[str, Any]]:
     """Ledger rows linked to one old-debt row (payments and reverts)."""
     async with db_connect(DB_PATH) as db:
@@ -6372,6 +6442,8 @@ _RECEIPT_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("children", "TEXT NOT NULL DEFAULT '[]'"),
     # 1 = the amount was not readable: one oldest month per student is assumed
     ("amount_assumed", "INTEGER NOT NULL DEFAULT 0"),
+    # 1 = the card owner corrected the amount before deciding
+    ("amount_corrected", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -6564,6 +6636,26 @@ async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int
             (int(chat_id), int(message_id), 1 if is_media else 0, int(receipt_id)),
         )
         await db.commit()
+
+
+async def set_receipt_amount(receipt_id: int, children: list[dict[str, Any]], expected: list[dict[str, Any]]) -> bool:
+    """Replaces the amount split of a receipt that nobody has decided or changed
+    since ``expected`` was read; False when it was."""
+    def pack(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    async with db_connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        cur = await db.execute(
+            "UPDATE payment_receipts SET amount = ?, surplus = ?, children = ?, target_items = ?, "
+            "amount_assumed = 0, amount_corrected = 1 WHERE id = ? AND status = 'pending' AND children = ?;",
+            (
+                sum(int(c["amount"]) for c in children), sum(int(c["surplus"]) for c in children),
+                pack(children), pack([t for c in children for t in c["targets"]]), int(receipt_id), pack(expected),
+            ),
+        )
+        await db.commit()
+        return cur.rowcount == 1
 
 
 async def save_receipt_children(receipt_id: int, children: list[dict[str, Any]]) -> None:

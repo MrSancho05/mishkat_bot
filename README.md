@@ -508,6 +508,8 @@ CENTER_LONGITUDE=69.0000
 | `LESSON_DURATION_MINUTES` | — | Standart: 90 |
 | `BACKUP_CHAT_ID`, `BACKUP_THREAD_ID` | — | Arxiv hisobot manzili (bo‘lmasa birinchi admin) |
 | `SHEETS_MIRROR` | — | Standart: `1`. `0` — favqulodda holat: to‘g‘ridan-to‘g‘ri Google Sheets bilan ishlash |
+| `WEBAPP_URL` | — | Admin Mini App’ning tashqi `https://` manzili, masalan `https://app.example.uz/app/`. Bo‘sh bo‘lsa Mini App o‘chiq, bot odatdagidek ishlaydi |
+| `WEBAPP_HOST`, `WEBAPP_PORT` | — | Mini App shu serverda tinglaydigan manzil. Standart: `127.0.0.1` va `8088` |
 | `CENTER_*` | — | Mehmonlar uchun markaz ma'lumotlari (bo‘shlari ko‘rsatilmaydi) |
 
 > `.env`, `*.json` (shu jumladan `credentials.json`) va `*.db` fayllari `.gitignore`da — ularni hech qachon commit qilmang.
@@ -598,6 +600,49 @@ crontab -e
 ```text
 0 23 * * * /home/opc/mishkat_bot/venv/bin/python /home/opc/mishkat_bot/backup.py
 ```
+
+---
+
+### 5.10. 📱 Admin Mini App
+
+Telegram ichida ochiladigan ilova: `Bugun`, `To‘lovlar`, `O‘quv`, `Boshqaruv`. **Faqat Adminlar uchun**: tugma faqat Adminlar chatida turadi, server esa har bir so‘rovda Telegram imzosini (`initData`, 24 soat) va Admin huquqini qayta tekshiradi (`401` / `403`). Kod: `app/webapp/`.
+
+Telegram faqat `https://` manzilni ochadi, shuning uchun serverda HTTPS proksi kerak. Ikki yo‘ldan **bittasini** tanlang.
+
+**A) Caddy + domen** (sertifikatni o‘zi oladi). Domenning `A` yozuvi server IP’siga qaragan bo‘lsin; Oracle Cloud’dagi Security List’da va serverdagi `firewalld`da 80 va 443-portlar ochiq bo‘lsin. `/etc/caddy/Caddyfile`:
+
+```
+app.example.uz {
+    reverse_proxy 127.0.0.1:8088
+}
+```
+
+**B) Cloudflare Tunnel** (port ochish kerak emas, domen Cloudflare’da bo‘lishi kerak). `~/.cloudflared/config.yml`:
+
+```yaml
+tunnel: TUNNEL_ID
+credentials-file: /home/opc/.cloudflared/TUNNEL_ID.json
+ingress:
+  - hostname: app.example.uz
+    service: http://127.0.0.1:8088
+  - service: http_status:404
+```
+
+Keyin `.env` ga qo‘shing va botni qayta ishga tushiring:
+
+```env
+WEBAPP_URL=https://app.example.uz/app/
+WEBAPP_HOST=127.0.0.1
+WEBAPP_PORT=8088
+```
+
+```bash
+sudo systemctl restart mishkat_bot
+```
+
+Bir daqiqa ichida har bir Admin chatida `📱 Mini App` tugmasi va `📋 Bugun` bo‘limida shu nomli tugma chiqadi. O‘chirish uchun `WEBAPP_URL` ni olib tashlab, botni qayta ishga tushiring: tugmalar o‘zi yo‘qoladi. `8088`-portni internetga ochmang.
+
+> «Sababli» belgisi faqat Mini App’da ko‘rinadi: jadvalda u `❌` bo‘lib turadi, hisob-kitob o‘zgarmaydi.
 
 ---
 

@@ -55,6 +55,7 @@ TX = {
         "amount": "💰 Chekdagi summa: <b>{amount}</b>",
         "amount_none": "💰 Chekdagi summa: <i>aniqlanmadi</i>",
         "declared": "🧮 Kiritilgan summa: <b>{amount}</b>",
+        "corrected": "✏️ Tuzatilgan summa: <b>{amount}</b>",
         "date": "📅 Chek sanasi: <b>{date}</b>",
         "date_old": " ⚠️ eski sana",
         "date_none": "📅 Chek sanasi: <i>aniqlanmadi</i>",
@@ -481,6 +482,8 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
     detected = receipt.get("detected_amount")
     if detected:
         lines.append(tx("amount", amount=money(detected)) + tx("ai_read"))
+        if int(receipt.get("amount_corrected") or 0):
+            lines.append(tx("corrected", amount=money(amount)))
     else:
         lines.append(tx("amount_none"))
         if amount:
@@ -813,7 +816,7 @@ def denied_text() -> str:
     return tx("denied", owner=str(config.CARD_OWNER_NAME)[:80])
 
 
-async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str) -> None:
+async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str, kb: Any = None) -> None:
     chat_id = int(receipt.get("log_chat_id") or 0)
     message_id = int(receipt.get("log_message_id") or 0)
     if bot is None or not chat_id or not message_id:
@@ -822,12 +825,12 @@ async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str) -> N
         if int(receipt.get("log_is_media") or 0):
             await bot.edit_message_caption(
                 chat_id=chat_id, message_id=message_id,
-                caption=build_caption(receipt, suffix=suffix), parse_mode="HTML", reply_markup=None,
+                caption=build_caption(receipt, suffix=suffix), parse_mode="HTML", reply_markup=kb,
             )
         else:
             await bot.edit_message_text(
                 build_caption(receipt, suffix=suffix, limit=TEXT_LIMIT),
-                chat_id=chat_id, message_id=message_id, parse_mode="HTML", reply_markup=None,
+                chat_id=chat_id, message_id=message_id, parse_mode="HTML", reply_markup=kb,
                 disable_web_page_preview=True,
             )
     except Exception:
@@ -1066,6 +1069,37 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
     await _notify_submitter(bot, receipt, children, actor_id)
     logger.info("[RECEIPT] #%s confirmed by %s: applied %s, advance +%s", receipt_id, actor_id, applied, surplus)
     return {"ok": True, "applied": applied, "surplus": surplus, "balance": balance, "settlement": settlement}
+
+
+async def change_amount(bot: Any, receipt_id: int, amount: int, actor_id: int) -> dict[str, Any]:
+    """
+    ✏️ The card owner corrects the amount of a waiting receipt: the same
+    students, their oldest months first, recalculated from today's debts.
+    reason: denied | already (decided, half-way confirmed or changed meanwhile).
+    """
+    from app.sheets import get_sheets_manager
+
+    if not can_decide(actor_id):
+        return {"ok": False, "reason": "denied"}
+    receipt = await database.get_payment_receipt(receipt_id) or {}
+    stored = list(receipt.get("children") or [])
+    children = receipt_children(receipt)
+    if receipt.get("status") != "pending" or int(amount) <= 0 or any("applied" in c for c in children):
+        return {"ok": False, "reason": "already"}
+    students = []
+    for child in children:
+        row = await get_sheets_manager().a_get_student_by_id(str(child["student_id"])) or {}
+        students.append({
+            **row, "Talaba_ID": child["student_id"], "Guruh": child["group_name"],
+            "F.I.O.": child["student_name"] or row.get("F.I.O."),
+        })
+    plan = await plan_students(students, int(amount))
+    if not await database.set_receipt_amount(receipt_id, plan, stored):
+        return {"ok": False, "reason": "already"}
+    receipt = await database.get_payment_receipt(receipt_id) or {}
+    await _edit_log_message(bot, receipt, "", decision_kb(receipt_id))
+    logger.info("[RECEIPT] #%s amount corrected to %s by %s", receipt_id, amount, actor_id)
+    return {"ok": True, "receipt": receipt}
 
 
 async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:

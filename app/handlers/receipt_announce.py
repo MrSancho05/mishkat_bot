@@ -166,6 +166,25 @@ async def _deliver(bot: Any, chat_id: int) -> bool:
     return False
 
 
+async def send_all(bot: Any, actor_id: int, people: list[int]) -> tuple[int, dict[int, str]]:
+    """Sends the template to ``people``: (delivered, {chat_id: reason})."""
+    await database.set_bot_state(SENT_KEY, now_tashkent().strftime("%d.%m.%Y %H:%M"))
+    sent = 0
+    # Kuzatuvchi gets one summary copy instead of one per family.
+    with delivery.collect() as failed:
+        async with observers.digest_scope(bot) as digest:
+            bodies = {lg: announcement(lg) for lg in ("latn", "cyrl")}
+            for chat_id in people:
+                if await _deliver(bot, chat_id):
+                    sent += 1
+                    digest.add(
+                        group="Barcha", kind="receipt_announce", when="", bodies=bodies, recipient=str(chat_id)
+                    )
+                await asyncio.sleep(0.05)
+    logger.info("[RECEIPT_ANNOUNCE] by %s: sent %s, failed %s", actor_id, sent, len(failed))
+    return sent, dict(failed)
+
+
 @router.callback_query(F.data.in_({"rcpt_ann:yes", "rcpt_ann:no"}))
 async def cb_receipt_announce(callback: CallbackQuery) -> None:
     if not callback.from_user or not callback.message:
@@ -189,19 +208,6 @@ async def cb_receipt_announce(callback: CallbackQuery) -> None:
         people = await recipients()
         # Removes the buttons first: a second press cannot send again.
         await callback.message.edit_text(ui("sending", lang, count=len(people)))
-        await database.set_bot_state(SENT_KEY, now_tashkent().strftime("%d.%m.%Y %H:%M"))
-        sent = 0
-        # Kuzatuvchi gets one summary copy instead of one per family.
-        with delivery.collect() as failed:
-            async with observers.digest_scope(callback.bot) as digest:
-                bodies = {lg: announcement(lg) for lg in ("latn", "cyrl")}
-                for chat_id in people:
-                    if await _deliver(callback.bot, chat_id):
-                        sent += 1
-                        digest.add(
-                            group="Barcha", kind="receipt_announce", when="", bodies=bodies, recipient=str(chat_id)
-                        )
-                    await asyncio.sleep(0.05)
-        logger.info("[RECEIPT_ANNOUNCE] by %s: sent %s, failed %s", callback.from_user.id, sent, len(failed))
+        sent, failed = await send_all(callback.bot, callback.from_user.id, people)
         await callback.message.answer(ui("report", lang, ok=sent), parse_mode="HTML")
         await delivery.report_actor(callback.bot, callback.from_user.id, failed)

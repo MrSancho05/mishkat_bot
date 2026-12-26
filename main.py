@@ -61,6 +61,7 @@ from app.services.keyboard_refresh import (
 )
 from app.sheets import get_sheets_manager
 from app.utils import send_annual_archive_document, to_tashkent
+from app.webapp import menu as webapp_menu, server as webapp_server
 
 logging.basicConfig(
     level=logging.INFO,
@@ -264,6 +265,11 @@ async def main() -> None:
     # 'NOYABR 2026 (Sikl #1)' above 13.12 … becomes 'DEKABR 2026 (Sikl #1)').
     cycle_title_heal = asyncio.create_task(_heal_and_fix(bot))
 
+    # 📱 Admin Mini App (only with WEBAPP_URL). Also takes the button away from
+    # former Admins, or from everybody when the app was switched off.
+    webapp = await webapp_server.start(bot)
+    webapp_buttons = asyncio.create_task(webapp_menu.keep_synced(bot))
+
     try:
         await dp.start_polling(
             bot,
@@ -275,7 +281,8 @@ async def main() -> None:
         if sync_task is not None:
             sync_task.cancel()
         scheduler.shutdown(wait=False)
-        for task in (rollover_check, freeze_sync, keyboard_sync, deploy_notice, cycle_title_heal):
+        await webapp_server.stop(webapp)
+        for task in (webapp_buttons, rollover_check, freeze_sync, keyboard_sync, deploy_notice, cycle_title_heal):
             if not task.done():
                 task.cancel()
         await bot.session.close()

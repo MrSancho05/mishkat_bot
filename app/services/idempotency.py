@@ -42,6 +42,17 @@ async def claim(operation_id: str, kind: str, user_id: Optional[int] = None) -> 
     return {"status": row[0], "result": json.loads(row[1]) if row and row[1] else None} if row else None
 
 
+async def peek(operation_id: str) -> Optional[dict[str, Any]]:
+    """The state of an operation without starting it; None = never started."""
+    async with connect(database.DB_PATH) as db:
+        await db.execute(_SQL)
+        async with db.execute(
+            "SELECT status, result_json FROM operations WHERE operation_id = ?;", (operation_id,)
+        ) as got:
+            row = await got.fetchone()
+    return {"status": row[0], "result": json.loads(row[1]) if row[1] else None} if row else None
+
+
 async def finish(operation_id: str, result: Any = None) -> None:
     async with connect(database.DB_PATH) as db:
         await db.execute(
