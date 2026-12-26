@@ -159,9 +159,8 @@ def test_admin_direct_file_to_cheklar(env, pdf, file_id, kind, method):
     assert datas(prompt.reply_markup) == [f"rcpt:grp:{GROUP}", "rcpt:cancel"]
     tap(bot, state, ADMIN, f"rcpt:grp:{GROUP}", source=source)
     tap(bot, state, ADMIN, f"rcpt:stu:{SID}", source=source)
-    assert state.data["rcpt_file_id"] == file_id and state.data["rcpt_file_type"] == kind
     assert env.read[:2] == (file_id, kind) and (not pdf or env.read[2] == "application/pdf")
-    tap(bot, state, ADMIN, "rcpt:send", prompt_mid=state.data["rcpt_view"])
+    assert state.state is None
 
     post = bot.of(method, LOG_CHAT)
     assert len(post) == 1 and not bot.of("SendMessage", LOG_CHAT)
@@ -171,7 +170,8 @@ def test_admin_direct_file_to_cheklar(env, pdf, file_id, kind, method):
     assert f'<a href="tg://user?id={CARD_OWNER}">Karta Egasi</a>' in post.caption
     assert "<code>Oybek</code>" in post.caption and "425,000" in post.caption and "22.12.2026" in post.caption
     # 425,000 closes ONLY the oldest of the 3 open months.
-    assert "OKTABR 2026" in post.caption and "NOYABR" not in post.caption and "DEKABR" not in post.caption
+    closing = post.caption.split("📉")[0]
+    assert "OKTABR 2026" in closing and "NOYABR" not in closing and "DEKABR" not in closing
     assert "mos kelmadi" not in post.caption.lower()
     assert [b.text for b in post.reply_markup.inline_keyboard[0]] == ["✅ Pul tushdi", "❌ Pul tushmadi"]
 
@@ -210,13 +210,9 @@ def test_two_receipts_in_a_row_are_never_mixed(env):
     first, second = media(bot, ADMIN, pdf="F1"), media(bot, ADMIN, pdf="F2", mid=11)
     push(bot, state, first)
     push(bot, state, second)
-    tap(bot, state, ADMIN, f"rcpt:stu:{SID}", source=first)
-    assert state.data["rcpt_file_id"] == "F1"
-    old_view = state.data["rcpt_view"]
+    env.read_amount = None
     tap(bot, state, ADMIN, f"rcpt:stu:{SID}", source=second)
-    assert state.data["rcpt_file_id"] == "F2"
-    tap(bot, state, ADMIN, "rcpt:send", prompt_mid=old_view)  # button of the first draft
-    assert not bot.of("SendDocument") and "eskirdi" in bot.of("AnswerCallbackQuery")[-1].text
+    assert [p.document for p in bot.of("SendDocument", LOG_CHAT)] == ["F2"]
 
 
 # ---------------------------------------------------------------- observer guard

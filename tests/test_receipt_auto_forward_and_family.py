@@ -27,7 +27,8 @@ from tests.test_receipt_direct_and_cheklar_errors import ApiBot, datas, last_kb,
 
 PARENT, STUDENT = 9_280_002, 9_280_001
 FEE = 500_000
-SENT = "✅ Chekingiz karta egasiga tasdiqlash uchun yuborildi. Tasdiqlangach xabar olasiz."
+SENT = ("✅ Chekingiz qabul qilindi va tasdiqlash uchun mas'ul xodimga yuborildi. "
+        "Tasdiqlangach, sizga xabar beramiz.")
 
 
 class FamilySheets(SpanSheets):
@@ -128,7 +129,8 @@ def test_single_student_is_forwarded_at_once(fam, uid, pdf):
     assert len(posts(bot)) == 1 and state.state is None
     post = posts(bot)[0]
     assert len(post.caption) < 1024 and f'tg://user?id={CARD_OWNER}' in post.caption
-    assert "Bola 1" in post.caption and "OKTABR 2026" in post.caption and "NOYABR" not in post.caption
+    closing = post.caption.split("📉")[0]
+    assert "Bola 1" in post.caption and "OKTABR 2026" in closing and "NOYABR" not in closing
     assert "BP12345" in post.caption
     assert [b.text for b in post.reply_markup.inline_keyboard[0]] == ["✅ Pul tushdi", "❌ Pul tushmadi"]
     text = last_text(bot)
@@ -140,11 +142,14 @@ def test_single_student_is_forwarded_at_once(fam, uid, pdf):
     assert sheets.paid == [("FM-1", OCT["cycle_title"])]
 
 
-def test_unreadable_receipt_still_forwards_the_oldest_month(fam):
+def test_unreadable_receipt_asks_once_and_may_be_sent_without_the_sum(fam):
     fam.install(1)
     fam.read = {}
     bot = ApiBot()
-    push(bot, FakeState(), media(bot, PARENT))
+    state = FakeState()
+    push(bot, state, media(bot, PARENT))
+    assert not posts(bot) and datas(last_kb(bot)) == ["rcpt:skipamt", "rcpt:cancel"]
+    tap(bot, state, PARENT, "rcpt:skipamt", prompt_mid=state.data["rcpt_view"])
     cap = posts(bot)[0].caption
     assert "aniqlanmadi" in cap and "eng eski 1 oy" in cap and "Kiritilgan" not in cap and "OKTABR" in cap
 
@@ -159,14 +164,12 @@ def test_unreadable_receipt_without_debt_asks_the_amount(fam):
     assert state.state is None and "Avansga: <b>+500,000" in posts(bot)[0].caption
 
 
-def test_open_form_is_asked_first(fam):
+def test_open_form_is_left_alone_by_a_single_students_receipt(fam):
     fam.install(1)
     bot, state = ApiBot(), FakeState({"k": 1}, "ProfileEditStates:sharing_phone")
-    source = send_to_picker(bot, state)
-    assert not posts(bot) and state.data == {"k": 1}
-    assert datas(last_kb(bot)) == ["rcpt:fam:FM-1", "rcpt:cancel"]
-    tap(bot, state, PARENT, "rcpt:fam:FM-1", source=source)
+    push(bot, state, media(bot, PARENT))
     assert len(posts(bot)) == 1 and state.data == {"k": 1}
+    assert state.state == "ProfileEditStates:sharing_phone"
 
 
 def test_failed_delivery_tells_parent_and_admin_and_resend_works(fam):
@@ -213,17 +216,11 @@ def test_three_children_one_combined_receipt(fam):
     sheets = fam.install(3)
     fam.read["detected_amount"] = 1_500_000
     bot, state = ApiBot(), FakeState()
-    source = send_to_picker(bot, state)
-    kb = last_kb(bot).inline_keyboard
-    assert [r[0].text for r in kb] == [
-        *(f"👤 Bola {i} ({GROUP})" for i in (1, 2, 3)), "👨‍👩‍👧‍👦 Barchasi uchun (3 kishi)", "❌ Bekor qilish"]
-    assert "Kim uchun to‘lov qilyapsiz?" in last_text(bot)
-    assert "1,500,000" in last_text(bot) and "to‘g‘ri keladi" in last_text(bot) and not posts(bot)
-
-    tap(bot, state, PARENT, "rcpt:fam:all", source=source)
+    send_to_picker(bot, state)  # one month of everybody: nothing to ask
+    assert "Kim uchun" not in last_text(bot) and last_text(bot).startswith(SENT)
     assert len(posts(bot)) == 1 and fam.reads == 1
     cap = posts(bot)[0].caption
-    assert len(cap) < 1024 and "3 kishi uchun" in cap and cap.count("OKTABR 2026") == 3 and "NOYABR" not in cap
+    assert len(cap) < 1024 and "3 kishi uchun" in cap and cap.count("OKTABR 2026") == 3
     for i in (1, 2, 3):
         assert f"<code>Bola {i}</code> — <b>{GROUP}</b>" in cap
     rid = receipt_id(posts(bot)[0])

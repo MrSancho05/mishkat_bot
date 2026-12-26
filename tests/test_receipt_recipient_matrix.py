@@ -89,12 +89,14 @@ def test_b_student_with_a_relative_is_asked(world, via_link):
     lone(sheets, "FM-2", None if via_link else STUDENT, "Otasi_Chat_ID")
     if via_link:
         world.link("FM-2", STUDENT)
-    world.read["detected_amount"] = 1_000_000
+    world.read["detected_amount"] = 900_000  # less than a month for both
     bot, state = ApiBot(), FakeState()
     source = send_to_picker(bot, state, uid=STUDENT)
     assert not posts(bot) and "Kim uchun to‘lov qilyapsiz?" in last_text(bot)
     assert labels(bot) == ["🙋 O‘zim uchun (Bola 1)", f"👤 Bola 2 ({GROUP})",
                            "👨‍👩‍👧‍👦 Barchasi uchun (2 kishi)", "❌ Bekor qilish"]
+    H._READ_CACHE.clear()
+    world.read["detected_amount"] = 1_000_000
     tap(bot, state, STUDENT, "rcpt:fam:all", source=source)
     assert len(posts(bot)) == 1 and "Bola 1" in posts(bot)[0].caption and "Bola 2" in posts(bot)[0].caption
     rid = receipt_id(posts(bot)[0])
@@ -172,8 +174,7 @@ def test_c_staff_with_one_linked_person_is_asked(world, uid, column, label):
     assert datas(last_kb(bot)) == [f"rcpt:grp:{GROUP}", "rcpt:menu", "rcpt:cancel"]
     tap(bot, state, uid, f"rcpt:grp:{GROUP}", source=source)
     tap(bot, state, uid, "rcpt:stu:FM-2", source=source)
-    assert not posts(bot) and "Bola 2" in last_text(bot) and "OKTABR 2026" in labels(bot)[0]
-    tap(bot, state, uid, "rcpt:send", prompt_mid=state.data["rcpt_view"], source=source)
+    assert "OKTABR 2026" in posts(bot)[0].caption  # no "which month?" question
     assert "Bola 2" in posts(bot)[0].caption and "Bola 1" not in posts(bot)[0].caption
 
 

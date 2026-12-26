@@ -221,7 +221,6 @@ class FamilyLinkStates(StatesGroup):
 
 
 class ReceiptStates(StatesGroup):
-    """🧾 Payment receipt: file -> (amount) -> which month(s) -> send to Cheklar."""
+    """🧾 Payment receipt: file -> (amount) -> Cheklar; months are picked FIFO."""
     waiting_file = State()
     waiting_amount = State()
-    choosing_targets = State()

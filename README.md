@@ -116,10 +116,15 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:
+  - summa chekdan avtomatik o‘qiladi (rasm; PDF — avval matni, skan bo‘lsa 1-sahifa rasmi). O‘qilmasa, bir marta so‘raladi;
+  - oylar hech qachon so‘ralmaydi: eng eski qarzdan boshlab (FIFO), qarz bo‘lmasa joriy oy / avans;
   - faqat 1 kishi — chek darhol karta egasiga ketadi;
-  - 2+ kishi — "Kim uchun to‘lov qilyapsiz?": o‘zi, har bir qarindosh yoki "Barchasi uchun" (bitta umumiy chek);
-  - Admin / Ustoz / Kuzatuvchi — yuqoridagilar + "🏫 Boshqa talaba uchun"; hech kim ulanmagan bo‘lsa, darhol guruh → talaba;
+  - 2+ kishi — summa barcha qarzni yoki har birining eng eski 1 oyini qoplasa, so‘ralmasdan taqsimlanadi;
+    yetmasa — "Kim uchun to‘lov qilyapsiz?": o‘zi, har bir qarindosh yoki "Barchasi uchun" (bitta umumiy chek);
+  - Admin / Ustoz / Kuzatuvchi — yuqoridagi tugmalar + "🏫 Boshqa talaba uchun"; hech kim ulanmagan bo‘lsa, darhol guruh → talaba;
   - ulanmagan hisob — chek qabul qilinmaydi.
+  Karta egasi kartasida yopiladigan oylar va qoladigan qarz ko‘rinadi; tasdiqlangach yuborgan kishiga
+  yopilgan oylar va aniq qolgan qarz yoziladi.
   Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
   Karta egasi "❌ Pul tushmadi"ni bossa, Adminlar bilan birga chek yuborgan kishiga ham xabar boradi.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.

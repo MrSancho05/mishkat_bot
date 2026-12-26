@@ -61,6 +61,15 @@ TX = {
         "targets": "🗂 Yopiladigan oy(lar):",
         "target_line": "• {label}{span} — <b>{amount}</b>",
         "target_partial": " (qisman)",
+        "ai_read": " 🤖 (AI o‘qidi)",
+        "after": "📉 Tasdiqlangach qoladigan qarz: <b>{amount}</b>{months}",
+        "after_total": "📉 Jami qoladigan qarz: <b>{amount}</b>",
+        "after_months": " (oylar: {labels})",
+        "closed_title": "🗂 Yopildi:",
+        "closed_line": "• {name}{label} — {amount}",
+        "closed_advance": "• ➕ Avansga: {amount}",
+        "debt_clear": "Qarzingiz to‘liq yopildi — qolgan qarz: 0 so‘m ✅",
+        "debt_left": "📉 Qolgan qarz: <b>{amount}</b>{months}",
         "targets_none": "• Ochiq qarz yo‘q",
         "targets_more": "• … va yana {n} ta oy",
         "advance": "➕ Avansga: <b>+{amount}</b>",
@@ -159,6 +168,13 @@ TX = {
     },
     "cyrl": {
         "submitter_ok": "✅ Чекингиз тасдиқланди.\n🎓 {name}\n💰 Сумма: <b>{amount}</b>",
+        "target_partial": " (қисман)",
+        "after_months": " (ойлар: {labels})",
+        "closed_title": "🗂 Ёпилди:",
+        "closed_line": "• {name}{label} — {amount}",
+        "closed_advance": "• ➕ Авансга: {amount}",
+        "debt_clear": "Қарзингиз тўлиқ ёпилди — қолган қарз: 0 сўм ✅",
+        "debt_left": "📉 Қолган қарз: <b>{amount}</b>{months}",
         "submitter_no": (
             "❌ <b>Чекингиз тасдиқланмади</b> (чек #{id})\n\n"
             "🎓 {name}\n"
@@ -301,11 +317,35 @@ def allocate_children(entries: list[dict[str, Any]], amount: Optional[int]) -> l
             child["surplus"] += part
             child["amount"] += part
             left -= part
+    for child in out:
+        # What this child will still owe once the receipt is confirmed.
+        left = child["amount"] - child["surplus"]
+        rest = []
+        for item in child["items"]:
+            part = min(left, int(item["due"]))
+            left -= part
+            if int(item["due"]) > part:
+                rest.append((str(item.get("label") or ""), int(item["due"]) - part))
+        child["remaining_due"] = sum(due for _label, due in rest)
+        child["remaining_labels"] = [label for label, _due in rest if label]
     return [{k: v for k, v in c.items() if k not in {"items", "fee"}} for c in out]
 
 
-async def plan_students(students: list[dict[str, Any]], amount: Optional[int]) -> list[dict[str, Any]]:
-    """The children list of a receipt: what is paid for whom."""
+def covers_everyone(entries: list[dict[str, Any]], amount: Optional[int]) -> bool:
+    """True when nobody has to be asked whom ``amount`` is for: it pays all the
+    debt, or at least the oldest month of EVERY student (a monthly fee for a
+    student who owes nothing)."""
+    if not amount or not entries:
+        return False
+    total = sum(int(i["due"]) for e in entries for i in e["items"])
+    if total > 0 and amount >= total:
+        return True
+    one_month = sum(int(e["items"][0]["due"]) if e["items"] else int(e.get("fee") or 0) for e in entries)
+    return one_month > 0 and amount >= one_month
+
+
+async def student_entries(students: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every student with their unpaid queue and monthly fee."""
     from app.handlers import payments as P
     from app.services import debt_queue
 
@@ -322,7 +362,12 @@ async def plan_students(students: list[dict[str, Any]], amount: Optional[int]) -
             "items": [target_view(i) for i in queue["items"] if int(i.get("due") or 0) > 0],
             "fee": P._parse_group_fee(group),
         })
-    return allocate_children(entries, amount)
+    return entries
+
+
+async def plan_students(students: list[dict[str, Any]], amount: Optional[int]) -> list[dict[str, Any]]:
+    """The children list of a receipt: what is paid for whom."""
+    return allocate_children(await student_entries(students), amount)
 
 
 def receipt_children(receipt: dict[str, Any]) -> list[dict[str, Any]]:
@@ -377,6 +422,32 @@ def _target_lines(child: dict[str, Any], spans: bool = True) -> list[str]:
     return out
 
 
+def script_label(text: Any, lang: str) -> str:
+    """A month / debt label in the reader's script, HTML-safe."""
+    from app.services.uz_script import latin_to_cyrillic
+
+    value = str(text or "—")
+    return html.escape(latin_to_cyrillic(value) if lang == "cyrl" else value)
+
+
+def _months(labels: list[str], lang: str = "latn") -> str:
+    if not labels:
+        return ""
+    shown = [script_label(x.split(" — ")[-1], lang) for x in labels[:3]]
+    if len(labels) > 3:
+        shown.append(f"+{len(labels) - 3}")
+    return tx("after_months", lang, labels=", ".join(shown))
+
+
+def _after_line(child: dict[str, Any]) -> str:
+    if "remaining_due" not in child:
+        return ""
+    return tx(
+        "after", amount=money(child["remaining_due"]),
+        months=_months(list(child.get("remaining_labels") or [])),
+    )
+
+
 def _child_lines(children: list[dict[str, Any]], spans: bool) -> list[str]:
     out: list[str] = []
     for child in children:
@@ -388,7 +459,9 @@ def _child_lines(children: list[dict[str, Any]], spans: bool) -> list[str]:
         body = _target_lines(child, spans)
         if int(child.get("surplus") or 0) > 0:
             body.append("• " + tx("advance", amount=money(child["surplus"])))
-        out += body or [tx("child_none")]
+        body = body or [tx("child_none")]
+        after = _after_line(child)
+        out += body + ([after] if after else [])
     return out
 
 
@@ -407,7 +480,7 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         lines.append(tx("group", group=html.escape(str(child["group_name"] or "—")[:80])))
     detected = receipt.get("detected_amount")
     if detected:
-        lines.append(tx("amount", amount=money(detected)))
+        lines.append(tx("amount", amount=money(detected)) + tx("ai_read"))
     else:
         lines.append(tx("amount_none"))
         if amount:
@@ -431,6 +504,10 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         surplus = int(children[0].get("surplus") or 0)
         if surplus > 0:
             foot.append(tx("advance", amount=money(surplus)))
+        if _after_line(children[0]):
+            foot.append(_after_line(children[0]))
+    if many and all("remaining_due" in c for c in children):
+        foot.append(tx("after_total", amount=money(sum(int(c["remaining_due"]) for c in children))))
     if receipt.get("submitted_by_name"):
         foot.append(tx("sender", name=html.escape(str(receipt["submitted_by_name"])[:60])))
     foot += ["", tx("note")]
@@ -826,31 +903,62 @@ async def _notify_advance(bot: Any, child: dict[str, Any]) -> None:
     )
 
 
-async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[dict[str, Any]]) -> None:
-    """Family chats already get the payment / advance messages. A Talaba / Ota-ona
-    account linked only in SQLite is in none of them, but was promised an answer."""
-    from app.services import family_links
-    from app.sheets import get_sheets_manager
+async def _refresh_remaining(children: list[dict[str, Any]]) -> None:
+    """The exact debt each child has now, after the payment was written."""
+    from app.services import debt_queue
 
+    for child in children:
+        try:
+            queue = await debt_queue.load_queue(str(child.get("group_name") or ""), str(child["student_id"]))
+            items = [i for i in queue["items"] if int(i.get("due") or 0) > 0]
+            child["remaining_due"] = sum(int(i["due"]) for i in items)
+            child["remaining_labels"] = [target_view(i)["label"] for i in items]
+        except Exception:
+            logger.warning("[RECEIPT] remaining debt of %s unknown", child.get("student_id"), exc_info=True)
+            child.pop("remaining_due", None)
+
+
+def confirmation_summary(receipt: dict[str, Any], children: list[dict[str, Any]], lang: str) -> str:
+    """Confirmed amount, the closed months and the exact remaining debt."""
+    lines = [tx(
+        "submitter_ok", lang,
+        name=html.escape(str(receipt.get("student_name") or "")),
+        amount=money(receipt.get("amount"), lang),
+    ), ""]
+    closed = []
+    for child in children:
+        name = f"{html.escape(str(child.get('student_name') or ''))}: " if len(children) > 1 else ""
+        targets = list(child.get("targets") or [])
+        for target, part in zip(targets, _allocations(targets, int(child.get("applied") or 0))):
+            if part <= 0:
+                continue
+            partial = tx("target_partial", lang) if part < int(target.get("due") or 0) else ""
+            closed.append(tx(
+                "closed_line", lang, name=name,
+                label=script_label(target.get("label"), lang), amount=money(part, lang),
+            ) + partial)
+        if int(child.get("surplus") or 0) > 0:
+            closed.append(tx("closed_advance", lang, amount=money(child["surplus"], lang)))
+    if closed:
+        lines += [tx("closed_title", lang), *closed, ""]
+    if all("remaining_due" in c for c in children):
+        left = sum(int(c["remaining_due"]) for c in children)
+        labels = list(dict.fromkeys(x for c in children for x in c.get("remaining_labels") or []))
+        lines.append(
+            tx("debt_left", lang, amount=money(left, lang), months=_months(labels, lang))
+            if left > 0 else tx("debt_clear", lang)
+        )
+    return "\n".join(lines).strip()
+
+
+async def _notify_submitter(bot: Any, receipt: dict[str, Any], children: list[dict[str, Any]], actor_id: int) -> None:
+    """Whoever sent the receipt is told what it paid and what is still owed."""
     uid = int(receipt.get("submitted_by") or 0)
-    if bot is None or not uid:
+    if bot is None or not uid or uid == int(actor_id):
         return
     try:
-        user = await database.get_user(uid) or {}
-        if str(user.get("role") or "") not in {"student", "parent"}:
-            return
-        linked = {str(x.get("student_id") or "").strip() for x in await family_links.links_for_target(uid)}
-        if linked & {c["student_id"] for c in children}:
-            return  # 🔗 family links get their own copy of the payment message
-        for child in children:
-            student = await get_sheets_manager().a_get_student_by_id(child["student_id"]) or {}
-            if uid in _family_chats(student):
-                return
-        text = tx(
-            "submitter_ok", await database.get_user_lang(uid),
-            name=html.escape(str(receipt.get("student_name") or "")), amount=money(receipt.get("amount")),
-        )
-        await bot.send_message(uid, text, parse_mode="HTML")
+        lang = await database.get_user_lang(uid)
+        await bot.send_message(uid, confirmation_summary(receipt, children, lang), parse_mode="HTML")
     except Exception:
         logger.warning("[RECEIPT] submitter notice to %s failed", uid, exc_info=True)
 
@@ -952,9 +1060,10 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
         receipt_id, "processing", "confirmed", actor_id, actor_name,
         result=json.dumps({"applied": applied, "surplus": surplus, "balance": balance}),
     )
+    await _refresh_remaining(children)
     receipt["children"] = children
     await _edit_log_message(bot, receipt, tx("done_ok", actor=html.escape(actor_name or str(actor_id)), when=when))
-    await _notify_submitter(bot, receipt, children)
+    await _notify_submitter(bot, receipt, children, actor_id)
     logger.info("[RECEIPT] #%s confirmed by %s: applied %s, advance +%s", receipt_id, actor_id, applied, surplus)
     return {"ok": True, "applied": applied, "surplus": surplus, "balance": balance, "settlement": settlement}
 
@@ -1068,6 +1177,9 @@ __all__ = [
     "build_caption",
     "can_decide",
     "confirm_receipt",
+    "confirmation_summary",
+    "covers_everyone",
+    "student_entries",
     "decision_kb",
     "denied_text",
     "find_duplicate",

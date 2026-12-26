@@ -15,10 +15,12 @@ month-by-month payer never sees a "summa mos kelmadi" style warning.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
 import re
+import threading
 from datetime import date, datetime
 from typing import Any, Optional
 
@@ -120,6 +122,51 @@ async def _download(bot: Any, file_id: str) -> Optional[bytes]:
     return data if 0 < len(data) <= MAX_BYTES else None
 
 
+MIN_PDF_TEXT = 30  # less text than this = a scanned page
+MAX_PDF_TEXT = 6000
+RENDER_SIDE = 2000  # longest side of the rendered page, px
+_PDF_LOCK = threading.Lock()  # pdfium is not thread safe
+
+
+def pdf_text(data: bytes) -> str:
+    """Embedded text of the first 2 pages; "" for a scan or an unreadable file."""
+    try:
+        import pypdfium2 as pdfium
+
+        with _PDF_LOCK:
+            doc = pdfium.PdfDocument(data)
+            try:
+                parts = [doc[i].get_textpage().get_text_bounded() for i in range(min(len(doc), 2))]
+            finally:
+                doc.close()
+    except Exception:
+        logger.warning("[RECEIPT_OCR] PDF text extraction failed", exc_info=True)
+        return ""
+    text = "\n".join(parts).strip()
+    return text[:MAX_PDF_TEXT] if len(text) >= MIN_PDF_TEXT else ""
+
+
+def pdf_page_png(data: bytes) -> Optional[bytes]:
+    """Page 1 rendered as a PNG, or None."""
+    try:
+        import pypdfium2 as pdfium
+
+        with _PDF_LOCK:
+            doc = pdfium.PdfDocument(data)
+            try:
+                page = doc[0]
+                scale = min(3.0, RENDER_SIDE / max(1.0, *page.get_size()))
+                image = page.render(scale=scale).to_pil()
+                out = io.BytesIO()
+                image.save(out, format="PNG")
+            finally:
+                doc.close()
+        return out.getvalue()
+    except Exception:
+        logger.warning("[RECEIPT_OCR] PDF rendering failed", exc_info=True)
+        return None
+
+
 async def extract_receipt(bot: Any, file_id: str, file_type: str, mime: str = "") -> dict[str, Any]:
     """Best-effort Gemini extraction; the empty result on ANY failure."""
     from app.config import AI_ENABLED, GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL
@@ -138,20 +185,33 @@ async def extract_receipt(bot: Any, file_id: str, file_type: str, mime: str = ""
         from app.ai_assistant import _get_client
 
         client = _get_client()
-        contents = [types.Part.from_bytes(data=data, mime_type=mime_type), PROMPT]
         config = types.GenerateContentConfig(temperature=0, max_output_tokens=200)
-        reply = None
-        for model in dict.fromkeys([GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL]):
-            try:
-                reply = await client.aio.models.generate_content(
-                    model=model, contents=contents, config=config
-                )
-                break
-            except Exception:
-                logger.warning("[RECEIPT_OCR] %s failed", model, exc_info=True)
-        if reply is None:
+
+        async def ask(part: Any) -> dict[str, Any]:
+            for model in dict.fromkeys([GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL]):
+                try:
+                    reply = await client.aio.models.generate_content(
+                        model=model, contents=[part, PROMPT], config=config
+                    )
+                except Exception:
+                    logger.warning("[RECEIPT_OCR] %s failed", model, exc_info=True)
+                    continue
+                return parse_model_text(getattr(reply, "text", "") or "")
             return empty_result()
-        return parse_model_text(getattr(reply, "text", "") or "")
+
+        def blob(payload: bytes, kind: str) -> Any:
+            return types.Part.from_bytes(data=payload, mime_type=kind)
+
+        if mime_type != "application/pdf":
+            return await ask(blob(data, mime_type))
+        # PDF: its own text first; a scan (or text without a sum) -> page 1 as an image.
+        text = await asyncio.to_thread(pdf_text, data)
+        found = await ask("Receipt text:\n" + text) if text else empty_result()
+        if found["detected_amount"]:
+            return found
+        image = await asyncio.to_thread(pdf_page_png, data)
+        seen = await ask(blob(image, "image/png") if image else blob(data, mime_type))
+        return seen if seen["detected_amount"] or not any(found.values()) else found
     except Exception:
         logger.warning("[RECEIPT_OCR] extraction failed", exc_info=True)
         return empty_result()

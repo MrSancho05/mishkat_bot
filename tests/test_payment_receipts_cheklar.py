@@ -470,11 +470,16 @@ class Msg:
     async def edit_reply_markup(self, reply_markup=None, **_kw):
         self.edits.append(("", reply_markup))
 
+    async def reply(self, text, reply_markup=None, **_kw):
+        self.answers.append((text, reply_markup))
+        return Msg(self.bot, self.from_user.id)
 
-def test_parent_flow_attach_choose_months_and_send(renv, monkeypatch):
+
+def test_parent_flow_attach_amount_and_send(renv, monkeypatch):
     sid = "RC-FLOW"
     parent = 9_261_002
     renv.install([_student(sid, "Oybek 9261", 9_261_000)], [dict(OCT), dict(NOV)])
+    monkeypatch.setattr(P, "_get_authorized_groups", AsyncMock(return_value=(False, [])))
     bot = LogBot()
 
     async def fake_ocr(_bot, file_id, file_type, mime=""):
@@ -502,31 +507,12 @@ def test_parent_flow_attach_choose_months_and_send(renv, monkeypatch):
 
     msg = Msg(bot, parent, text="850 000")
     run(H.msg_receipt_amount(msg, state))
-    assert state.state == "ReceiptStates:choosing_targets"
-    text, kb = msg.answers[-1]
-    rows = [[b.callback_data for b in r] for r in kb.inline_keyboard]
-    assert rows[0] == ["rcpt:tg:0"] and rows[1] == ["rcpt:tg:1"]
-    assert all(b.text.startswith("☑️") for r in kb.inline_keyboard[:2] for b in r)
-    assert "mos kelmadi" not in text.lower()
-
-    # Untick November -> only October stays selected (FIFO prefix).
-    cb = CB("rcpt:tg:1", parent, bot)
-    cb.message = Msg(bot, parent)
-    run(H.cb_receipt_toggle(cb, state))
-    marks = [r[0].text[:2] for r in cb.message.edits[-1][1].inline_keyboard[:2]]
-    assert marks[0].startswith("☑") and marks[1].startswith("⬜")
-    assert "Avansga" in cb.message.edits[-1][0]  # 850,000 - 425,000
-
-    cb = CB("rcpt:send", parent, bot)
-    cb.message = Msg(bot, parent)
-    run(H.cb_receipt_send(cb, state))
-    assert state.state is None
+    assert state.state is None  # posted at once: the months are never asked
     receipts = bot.of("send_photo")
     assert len(receipts) == 1 and receipts[0]["photo"] == "PH-BIG"
     assert "Kiritilgan summa: <b>850,000 so'm</b>" in receipts[0]["caption"]
     rid = int(receipts[0]["reply_markup"].inline_keyboard[0][0].callback_data.split(":")[1])
     stored = run(database.get_payment_receipt(rid))
     assert stored["receipt_file_id"] == "PH-BIG" and stored["receipt_file_type"] == "photo"
-    assert [t["cycle_title"] for t in stored["target_items"]] == ["OKTABR 2026 (Sikl #1)"]
-    assert stored["surplus"] == 425_000 and stored["amount"] == 850_000
-    assert "Chek yuborildi" in cb.message.answers[-1][0]
+    assert [t["cycle_title"] for t in stored["target_items"]] == [OCT["cycle_title"], NOV["cycle_title"]]
+    assert stored["surplus"] == 0 and stored["amount"] == 850_000
