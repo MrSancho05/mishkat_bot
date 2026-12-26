@@ -166,7 +166,7 @@ class CallbackTokenResolverMiddleware(BaseMiddleware):
 # handler is still reading / writing Google Sheets.
 # ----------------------------------------------------------------------
 
-AUTO_ANSWER_DELAY = 0.3
+AUTO_ANSWER_DELAY = 0.15
 _ANSWERED_TTL = 600.0
 # callback_query_id -> (answered_at_monotonic | None, chat_id)
 _CALLBACK_REGISTRY: "OrderedDict[str, list[Any]]" = OrderedDict()

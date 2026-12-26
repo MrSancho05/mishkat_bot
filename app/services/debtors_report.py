@@ -128,7 +128,8 @@ _FILLER = _words(
     "tayyorlang hujjat hujjati hujjatini hisobot hisoboti hisobotini fayl faylini faylda format formatda "
     "formatida shaklida kim kimlar kimning bor menga bizga iltimos hamma barcha barchasi barchasini hammasi "
     "hammasini guruh guruhi guruhini guruhning guruhining guruhdagi guruhidagi boyicha uchun kerak "
-    "список списка в пдф отправь отправьте пришли пришлите скинь покажи покажите сделай сделайте "
+    "hozir hozirgi hozirda bugun bugungi ayni "
+    "сейчас сегодня список списка в пдф отправь отправьте пришли пришлите скинь покажи покажите сделай сделайте "
     "сформируй сформируйте дай дайте мне всех все файл файлом документ формате по группе группы кто "
     "пожалуйста отчет отчёт"
 )

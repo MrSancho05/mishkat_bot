@@ -119,6 +119,10 @@ GEMINI_PRIMARY_MODEL: str = (
 GEMINI_FALLBACK_MODEL: str = (
     os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or "gemini-3.5-flash-lite"
 )
+# Typed (text-only) requests go to the light, fast model first and move to the
+# primary one when it is unavailable. Voice and receipt photos / PDFs always use
+# the accurate primary model.
+GEMINI_TEXT_MODEL: str = os.getenv("GEMINI_TEXT_MODEL", "").strip() or GEMINI_FALLBACK_MODEL
 # Backwards-compatible alias (older code / logs refer to GEMINI_MODEL).
 GEMINI_MODEL: str = GEMINI_PRIMARY_MODEL
 AI_ENABLED: bool = bool(GEMINI_API_KEY)

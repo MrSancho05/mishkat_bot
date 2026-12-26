@@ -102,6 +102,10 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 
 - **🔎 Menyusiz qidiruv:** hech qanday forma ochiq bo‘lmaganda talaba ismi, telefon raqamining bir qismi, guruh nomi
   yoki `qarz`, `yo'qlama`, `yo'qlama Kids` kabi so‘z yozilsa (yoki ovozda aytilsa), darhol amallar kartasi chiqadi.
+- **↩️ Bekor qilish:** qo‘lda kiritilgan to‘lov, yo‘qlama va Faol ↔ Zaxira o‘tkazishdan keyin 30 soniya ichida
+  bitta tugma bilan aynan oldingi holat qaytadi. Karta egasi tasdiqlagan cheklar va e'lonlarda bu tugma yo‘q.
+- **📋 Dars oxiri eslatmasi:** dars tugashiga 15 daqiqa qolganda Ustozga bitta qatorli eslatma (darsga bir marta;
+  yo‘qlama belgilangan bo‘lsa yuborilmaydi).
 - **📄 Qarzdorlar PDF:** qarzdorlar ro‘yxati ostidagi `📄 PDF yuklab olish` (bitta guruhda `📄 Shu guruh PDF`).
   Matn yoki ovoz bilan ham: `qarzdorlar ro'yxati`, `qarzdorlarni PDF qilib ber`,
   `Kids mishkat qarzdorlarini PDF qilib ber`, `список должников`. Faqat Adminlar.
@@ -495,6 +499,7 @@ CENTER_LONGITUDE=69.0000
 | `GEMINI_API_KEY` | — | Bo‘sh bo‘lsa AI o‘chiq |
 | `GEMINI_PRIMARY_MODEL` / `GEMINI_MODEL` | — | Asosiy model |
 | `GEMINI_FALLBACK_MODEL` | — | Zaxira model |
+| `GEMINI_TEXT_MODEL` | — | Yozma so‘rovlar uchun yengil, tez model (standart: zaxira model). Ovoz va cheklar doim asosiy modelda |
 | `PAYMENT_CARD_NUMBER` / `CARD_NUMBER` | — | Bo‘sh bo‘lsa karta qatori chiqmaydi |
 | `PAYMENT_CARD_OWNER` / `CARD_OWNER` | — | Karta egasi |
 | `PAYMENT_LOG_CHAT_ID`, `PAYMENT_LOG_THREAD_ID` | — | Cheklar yuboriladigan guruh / topic (bo‘lmasa karta egasi yoki asosiy admin lichkasiga) |

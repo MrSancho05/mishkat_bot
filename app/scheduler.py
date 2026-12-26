@@ -20,7 +20,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.db_conn import connect as db_connect
-from app.services import backup
+from app.services import backup, idempotency
 from app.services import delivery
 from app.services import receipt_hint
 from app.services import group_freeze, observers, remaining_payments
@@ -2870,6 +2870,75 @@ async def _resync_lesson_end(
     return await get_attendance_escalation(group_name, day_iso, session_key)
 
 
+async def process_lesson_end_reminders(bot: Bot) -> int:
+    """
+    📋 One line to the group's Ustoz from 15 minutes before the lesson end until
+    the escalation takes over; once per lesson, never when it is already marked.
+    """
+    now = now_tashkent()
+    today = now.date()
+    sheets = get_sheets_manager()
+    try:
+        groups = await group_freeze.active_groups(await asyncio.to_thread(sheets.get_all_groups))
+    except Exception:
+        logger.exception("[LESSON_END] Failed loading groups")
+        return 0
+    sent = 0
+    for group in groups:
+        name = str(group.get("Guruh_Nomi") or "").strip()
+        try:
+            for session_key, _label, end_dt in escalation_lessons_for_day(group, today) if name else []:
+                left = (end_dt - now).total_seconds() / 60
+                if not -LESSON_END_REMINDER_LATE < left <= LESSON_END_REMINDER_BEFORE:
+                    continue
+                sent += await _remind_lesson_end(bot, sheets, group, name, today, session_key)
+        except Exception:
+            logger.exception("[LESSON_END] Group %r failed", name)
+    return sent
+
+
+async def _remind_lesson_end(
+    bot: Bot, sheets: SheetsManager, group: dict[str, Any], name: str, today: date, session_key: int
+) -> int:
+    day_iso = today.isoformat()
+    key = f"lesson_end:{name}:{day_iso}:{session_key}"
+    flags = await get_attendance_escalation(name, day_iso, session_key)
+    if flags["marked_manually"] or flags["stage1_sent"] or flags["stage3_completed"]:
+        return 0
+    if await is_lesson_cancelled(name, day_iso, session_key or 1):
+        return 0
+    categorized = await asyncio.to_thread(
+        sheets.get_group_lesson_dates_categorized, name, today.strftime("%d.%m.%Y"), "latn"
+    )
+    entry = _find_lesson_entry(categorized, today, today, session_key)
+    if entry is not None and (entry.get("is_marked") or entry.get("is_cancelled")):
+        return 0
+    teacher_cid, _teacher = await _group_teacher_info(sheets, group)
+    if not teacher_cid or await idempotency.claim(key, "lesson_end_reminder", teacher_cid):
+        return 0
+    lang = await get_user_lang(teacher_cid)
+    ok = await _safe_send_message(
+        bot,
+        teacher_cid,
+        LESSON_END_TEXTS[lang if lang in LESSON_END_TEXTS else "latn"]["text"].format(group=html.escape(name)),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text=LESSON_END_TEXTS[lang if lang in LESSON_END_TEXTS else "latn"]["btn"].format(group=name),
+            callback_data=f"att_now:{session_key}:{day_iso}:{name}",
+        )]]),
+    )
+    if not ok:
+        logger.info("[LESSON_END] %r: teacher %s not reachable", name, teacher_cid)
+    return int(bool(ok))
+
+
+LESSON_END_REMINDER_BEFORE = 15  # minutes before the lesson end
+LESSON_END_REMINDER_LATE = 20    # a restart may still send it a little later
+LESSON_END_TEXTS = {
+    "latn": {"text": "⏰ <b>{group}</b> darsi tugayapti. Yo‘qlamani belgilang.", "btn": "📋 Yo‘qlama ({group})"},
+    "cyrl": {"text": "⏰ <b>{group}</b> дарси тугаяпти. Йўқламани белгиланг.", "btn": "📋 Йўқлама ({group})"},
+}
+
+
 def _find_lesson_entry(
     categorized: dict[str, Any], lesson_day: date, today: date, session_key: int
 ) -> Optional[dict[str, Any]]:
@@ -3290,6 +3359,17 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         coalesce=True,
         # APScheduler's default grace is 1 s: a briefly busy event loop made
         # the minute run "missed" and silently skipped. 55 s keeps it running.
+        misfire_grace_time=55,
+    )
+    scheduler.add_job(
+        process_lesson_end_reminders,
+        trigger=IntervalTrigger(minutes=1, timezone=TZ),
+        next_run_time=now_tz + timedelta(seconds=25),
+        args=[bot],
+        id="lesson_end_reminders",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
         misfire_grace_time=55,
     )
     scheduler.add_job(

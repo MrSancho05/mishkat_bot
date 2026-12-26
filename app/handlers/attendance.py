@@ -19,6 +19,8 @@ from aiogram.types import (
     Message,
 )
 
+from app.handlers.undo import with_undo
+from app.services import undo
 from app.db_conn import connect as db_connect
 from app.services import delivery
 from app import database
@@ -2567,18 +2569,19 @@ async def cb_attendance_finish_instant(
 
     await callback.answer("⏳")
     try:
-        result = await submit_attendance(
-            callback.bot,
-            user_id,
-            callback.from_user.full_name or str(user_id),
-            lang,
-            group_name,
-            lesson_date,
-            marks_map,
-            session=_parse_int(data.get("lesson_session")),
-            cycle_title_hint=cycle_title_hint,
-            on_saved=_on_saved,
-        )
+        async with undo.capture(group_name=group_name, lesson_date=lesson_date.isoformat()) as cap:
+            result = await submit_attendance(
+                callback.bot,
+                user_id,
+                callback.from_user.full_name or str(user_id),
+                lang,
+                group_name,
+                lesson_date,
+                marks_map,
+                session=_parse_int(data.get("lesson_session")),
+                cycle_title_hint=cycle_title_hint,
+                on_saved=_on_saved,
+            )
     except Exception:
         logger.exception("Attendance save failed for %s %s", group_name, lesson_date)
         if await state.get_state() is not None:
@@ -2595,6 +2598,16 @@ async def cb_attendance_finish_instant(
             else _no_groups_nav_kb(lang)
         )
         await callback.message.edit_text(str(result["text"]), reply_markup=markup)
+        return
+    target = f"{group_name} | {lesson_date:%d.%m.%Y}"
+    token = undo.register(
+        cap, "attendance", user_id, {"target": target, "target_html": html.escape(target)}
+    )
+    if token:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=with_undo(None, token, lang))
+        except Exception:
+            logger.debug("Undo button not shown", exc_info=True)
 
 
 @router.callback_query(F.data.startswith("att_extra:"))

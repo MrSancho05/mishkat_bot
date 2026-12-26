@@ -13,7 +13,9 @@ It also remembers who lived in the touched rows (columns A:B), so rows a person
 moved by hand in Google Sheets are found again instead of being overwritten.
 """
 
+import contextvars
 import copy
+import difflib
 import json
 import logging
 import random
@@ -249,8 +251,20 @@ class Tab:
         return [v + [""] * (width - len(v)) for v in out]
 
 
-class NotReady(RuntimeError):
-    """The first full download from Google Sheets has not happened yet."""
+class Recorder:
+    """What one user action changed (↩️ Undo): per tab the rows before its first
+    write and the chain of versions its writes produced."""
+
+    def __init__(self) -> None:
+        self.open = True
+        self.before: dict[int, list[Row]] = {}
+        self.first: dict[int, int] = {}
+        self.last: dict[int, int] = {}
+        self.broken = False  # somebody else wrote in between / a tab was added
+
+
+#: Follows the action into asyncio.to_thread() (contexts are copied there).
+RECORDER: contextvars.ContextVar[Optional[Recorder]] = contextvars.ContextVar("sheet_recorder", default=None)
 
 
 class MirrorStore:
@@ -540,6 +554,60 @@ class MirrorStore:
             payload["probe"] = {"r": r0, "before": before, "after": tab.window(r0, 4)}
         self.enqueue("structure", payload, sid, entity_of(tab.title))
 
+    def rows_copy(self, sheet_id: int) -> Optional[list[Row]]:
+        with self.lock:
+            tab = self.tabs.get(sheet_id)
+            return [r.copy() for r in tab.rows] if tab else None
+
+    def restore(self, changes: dict[int, tuple[list[Row], list[Row], int]]) -> bool:
+        """changes: {sheet_id: (rows before, rows after, version after)}. Puts the
+        old rows back and queues that for Google. Rows other people changed in
+        the meantime are kept; False (and nothing done) if these very rows were."""
+        with self.lock:
+            plans = []
+            for sid, (old, new, version) in changes.items():
+                tab = self.tabs.get(sid)
+                if tab is None:
+                    return False
+                ops = _row_ops(old, new)
+                if tab.version != version:
+                    if len(tab.rows) != len(new) or any(o[0] != "set" for o in ops):
+                        return False
+                    if any(_content(tab.rows[o[1]]) != _content(new[o[1]]) for o in ops):
+                        return False
+                plans.append((sid, ops))
+            for sid, ops in plans:
+                self._apply_row_ops(sid, ops)
+            return True
+
+    def _apply_row_ops(self, sid: int, ops: list[tuple[str, int, Any]]) -> None:
+        for op, r, row in reversed(ops):  # bottom up: indexes above stay valid
+            if op == "del":
+                self.apply_requests([{"deleteDimension": {"range": {
+                    "sheetId": sid, "dimension": "ROWS", "startIndex": r, "endIndex": r + 1}}}])
+                continue
+            if op == "ins":
+                self.apply_requests([{"insertDimension": {"range": {
+                    "sheetId": sid, "dimension": "ROWS", "startIndex": r, "endIndex": r + 1},
+                    "inheritFromBefore": False}}])
+            width = max(len(row.values), len(self.tab(sid).row(r).values))
+            cells = list(row.values) + [""] * (width - len(row.values))
+            now = self.tab(sid).rows[r]
+            # Only cells that differ are written, so untouched numbers stay numbers.
+            line = [
+                None if c < len(now.values) and now.values[c] == v and now.formulas.get(c) == row.formulas.get(c)
+                else row.formulas.get(c) or (v if v.isdigit() or not v else "'" + v)
+                for c, v in enumerate(cells)
+            ]
+            colors = [c for c in range(width) if row.colors.get(c) != now.colors.get(c)]
+            self.write_values(sid, [(r, 0, [line])])
+            self.apply_requests([{"repeatCell": {
+                "range": {"sheetId": sid, "startRowIndex": r, "endRowIndex": r + 1,
+                          "startColumnIndex": c, "endColumnIndex": c + 1},
+                "cell": {"userEnteredFormat": {"backgroundColor": dict(zip(
+                    ("red", "green", "blue"), row.colors.get(c, (1.0, 1.0, 1.0))))}},
+                "fields": "userEnteredFormat.backgroundColor"}} for c in colors])
+
     def new_sheet_id(self) -> int:
         while True:
             sid = random.randint(10_000_000, 2_000_000_000)
@@ -567,7 +635,16 @@ class _Tx:
 
     def touch(self, sheet_id: int) -> Tab:
         tab = self.s.tab(sheet_id)
-        self.touched.setdefault(sheet_id, tab.version)
+        if sheet_id not in self.touched:
+            self.touched[sheet_id] = tab.version
+            rec = RECORDER.get()
+            if rec is not None and rec.open and tab.title != "Audit_Log":
+                if sheet_id not in rec.before:
+                    rec.before[sheet_id] = [r.copy() for r in tab.rows]
+                    rec.first[sheet_id] = tab.version
+                elif rec.last.get(sheet_id) != tab.version:
+                    rec.broken = True
+                rec.last[sheet_id] = tab.version + 1
         return tab
 
     def changed(self, tab: Tab, rows: Iterable[int]) -> None:
@@ -575,6 +652,9 @@ class _Tx:
 
     def new_tab(self, tab: Tab) -> None:
         self.touched.setdefault(tab.sheet_id, 0)
+        rec = RECORDER.get()
+        if rec is not None and rec.open:
+            rec.broken = True
         self.s.tabs[tab.sheet_id] = tab
         self.changed(tab, range(len(tab.rows)))
 
@@ -614,6 +694,28 @@ class _Tx:
             self.s._load(only=sid)
             if sid in self.s.tabs:
                 self.s.tabs[sid].version = version + 1000
+
+
+def _content(row: Row) -> tuple[Any, ...]:
+    vals = list(row.values)
+    while vals and not vals[-1]:
+        vals.pop()
+    return (tuple(vals), tuple(sorted(row.colors.items())), tuple(sorted(row.formulas.items())))
+
+
+def _row_ops(old: list[Row], new: list[Row]) -> list[tuple[str, int, Any]]:
+    """How to turn ``new`` back into ``old``, top to bottom, in ``new`` indexes."""
+    a, b = [_content(r) for r in new], [_content(r) for r in old]
+    out: list[tuple[str, int, Any]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        common = min(i2 - i1, j2 - j1)
+        out += [("set", i1 + k, old[j1 + k]) for k in range(common)]
+        out += [("del", i1 + k, None) for k in range(common, i2 - i1)]
+        # Several inserts at one place run in reverse, so they end up in order.
+        out += [("ins", i2, old[j1 + k]) for k in range(common, j2 - j1)]
+    return out
 
 
 def _sheet_of(req: dict[str, Any]) -> Optional[int]:

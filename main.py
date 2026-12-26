@@ -17,6 +17,7 @@ from app.handlers.blocked_users import router as blocked_users_router
 from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
 from app.handlers.sync_admin import alert_admins as sync_alert, router as sync_admin_router
+from app.handlers.undo import router as undo_router
 from app.handlers.users_status import router as users_status_router
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
@@ -49,7 +50,7 @@ from app.middlewares import (
     TeacherScopeMiddleware,
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
-from app.services import group_freeze, one_time_fixes
+from app.services import debtors_pdf, group_freeze, one_time_fixes
 from app.services.sheet_sync import SyncWorker
 from app.services.hub_nav import HubBackRequestMiddleware
 from app.services.deploy_notice import notify_admins_on_deploy
@@ -127,6 +128,9 @@ async def main() -> None:
     except Exception:
         logger.exception("Debt reconciliation failed; continuing")
 
+    # PDF fonts are parsed once, here, not during somebody's first report.
+    await asyncio.to_thread(debtors_pdf._register_fonts)
+
     bot = Bot(
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
@@ -196,6 +200,7 @@ async def main() -> None:
     dp.include_router(receipt_announce_router)
     dp.include_router(blocked_users_router)
     dp.include_router(sync_admin_router)
+    dp.include_router(undo_router)
     dp.include_router(ai_media_router)
     # 📱 Bottom tabs and their inline hubs (before the older menu buttons:
     # some new tab labels equal old ones).

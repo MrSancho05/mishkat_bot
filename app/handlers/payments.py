@@ -21,6 +21,8 @@ from aiogram.types import (
     Message,
 )
 
+from app.handlers.undo import with_undo
+from app.services import undo
 from app.db_conn import connect as db_connect
 from app.services import debtors_report
 from app.services import delivery
@@ -1931,56 +1933,61 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
     )
     partial = await get_partial_payment(student_id, cycle_title)
 
-    ok = await sheets.a_confirm_student_payment(
-        student_id=student_id,
-        group_name=group_name,
-        cycle_title=cycle_title,
-    )
-    if not ok:
-        await callback.answer(t("error_generic", lang), show_alert=True)
-        return
-    await clear_partial_payment(student_id, cycle_title)
-
-    confirmed_amount = max(
-        0,
-        _cycle_due_amount(cycle, monthly_fee)
-        - (int(partial["paid_amount"]) if partial else 0),
-    )
-    await log_audit_event(
-        actor_id=user_id,
-        action=AUDIT_PAYMENT_CONFIRMED,
-        target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
-        amount=confirmed_amount,
-        details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
-        actor_name=callback.from_user.full_name or "",
-    )
-    span = await _resolve_cycle_span(group_name, cycle)
-    await _record_history(
-        user_id,
-        callback.from_user.full_name or "",
-        student_id,
-        student_name,
-        group_name,
-        confirmed_amount,
-        history_label,
-        span=span,
-    )
-
-    await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment confirmed")
-    student = await sheets.a_get_student_by_id(student_id)
-    if student:
-        await _broadcast_payment_event(
-            bot=callback.bot,
+    async with undo.capture(student_id=student_id) as cap:
+        ok = await sheets.a_confirm_student_payment(
+            student_id=student_id,
             group_name=group_name,
-            student=student,
-            cycle_title=_format_cycle_display_title(cycle, "latn"),
-            is_confirm=True,
-            actor_user_id=user_id,
-            paid_amount=cycle.get("prorated_amount"),
-            overrides_by_title=cycle.get("student_overrides"),
-            period_span=span,
+            cycle_title=cycle_title,
+        )
+        if not ok:
+            await callback.answer(t("error_generic", lang), show_alert=True)
+            return
+        await clear_partial_payment(student_id, cycle_title)
+
+        confirmed_amount = max(
+            0,
+            _cycle_due_amount(cycle, monthly_fee)
+            - (int(partial["paid_amount"]) if partial else 0),
+        )
+        await log_audit_event(
+            actor_id=user_id,
+            action=AUDIT_PAYMENT_CONFIRMED,
+            target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
+            amount=confirmed_amount,
+            details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
+            actor_name=callback.from_user.full_name or "",
+        )
+        span = await _resolve_cycle_span(group_name, cycle)
+        await _record_history(
+            user_id,
+            callback.from_user.full_name or "",
+            student_id,
+            student_name,
+            group_name,
+            confirmed_amount,
+            history_label,
+            span=span,
         )
 
+        await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment confirmed")
+        student = await sheets.a_get_student_by_id(student_id)
+        if student:
+            await _broadcast_payment_event(
+                bot=callback.bot,
+                group_name=group_name,
+                student=student,
+                cycle_title=_format_cycle_display_title(cycle, "latn"),
+                is_confirm=True,
+                actor_user_id=user_id,
+                paid_amount=cycle.get("prorated_amount"),
+                overrides_by_title=cycle.get("student_overrides"),
+                period_span=span,
+            )
+
+    token = payment_undo_token(
+        cap, user_id, {"ok": True, "applied": confirmed_amount, "settlements": [{"label": history_label}]},
+        student_id, student_name, group_name,
+    )
     cycle["is_paid"] = True
     cycles[cycle_idx] = cycle
     new_debt_raw = str(student.get("Qarzdor_Oylar", "") if student else "").strip()
@@ -2004,7 +2011,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
     )
     await callback.message.edit_text(
         f"{notice}\n\n{card_text}",
-        reply_markup=payment_confirm_kb(
+        reply_markup=with_undo(payment_confirm_kb(
             student_id,
             cycle_idx,
             is_detailed=False,
@@ -2012,7 +2019,7 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
             include_confirm=True,
             back_cb="pay_back:cycle",
             is_paid=True,
-        ),
+        ), token, lang),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -2476,15 +2483,16 @@ async def _apply_partial_amount(
         return
     cycle = cycles[cycle_idx]
     runner = execute_partial_payment_edit if edit else execute_partial_payment
-    res = await runner(
-        target.bot,
-        user_id,
-        actor_name,
-        group_name,
-        student_id,
-        str(cycle["cycle_title"]),
-        amount,
-    )
+    async with undo.capture(student_id=student_id) as cap:
+        res = await runner(
+            target.bot,
+            user_id,
+            actor_name,
+            group_name,
+            student_id,
+            str(cycle["cycle_title"]),
+            amount,
+        )
     if not res["ok"] and res.get("reason") == "old_debt_first" and not edit:
         # Older month unpaid: the amount goes to the oldest month first.
         await _apply_fifo_amount(target, state, user_id, actor_name, lang, amount)
@@ -2523,9 +2531,13 @@ async def _apply_partial_amount(
     cycles[cycle_idx] = cycle
     await state.set_state(PaymentStates.confirming)
     await state.update_data(cycles=cycles)
+    token = payment_undo_token(
+        cap, user_id, {"ok": True, "applied": amount, "settlements": [{"label": display_title}]},
+        student_id, student_name, group_name,
+    )
     await target.answer(
         text,
-        reply_markup=payment_confirm_kb(
+        reply_markup=with_undo(payment_confirm_kb(
             student_id,
             cycle_idx,
             is_detailed=False,
@@ -2534,7 +2546,7 @@ async def _apply_partial_amount(
             back_cb="pay_back:cycle",
             is_paid=bool(cycle.get("is_paid")),
             has_partial=bool(cycle.get("partial_paid")),
-        ),
+        ), token, lang),
         parse_mode="HTML",
     )
 
@@ -2734,6 +2746,25 @@ def _fifo_result_kb(lang: str) -> InlineKeyboardMarkup:
     )
 
 
+def payment_undo_token(
+    cap: Any, user_id: int, res: dict[str, Any], student_id: str, student_name: str, group_name: str
+) -> Optional[str]:
+    """↩️ for a manual payment (never for a bank receipt); None when nothing was paid."""
+    if not res.get("ok"):
+        return None
+    target = f"{student_name} | {fin_money(res.get('applied') or 0, 'latn')}"
+    months = ", ".join(str(s.get("label") or "") for s in res.get("settlements") or [])
+    return undo.register(cap, "payment", user_id, {
+        "target": f"{target} ({student_id}) | {group_name}",
+        "target_html": html.escape(target),
+        "notice": {
+            "kind": "cycle", "group_name": group_name, "student_id": student_id,
+            "student_name": student_name, "cycle_title": months, "amount": int(res.get("applied") or 0),
+            "paid_amount": int(res.get("applied") or 0), "span": {},
+        },
+    })
+
+
 async def _apply_fifo_amount(
     target: Any,
     state: FSMContext,
@@ -2751,9 +2782,10 @@ async def _apply_fifo_amount(
         await state.clear()
         await target.answer(t("error_generic", lang))
         return {"ok": False, "reason": "no_context"}
-    res = await debt_queue.settle_fifo(
-        target.bot, user_id, actor_name, group_name, student_id, amount
-    )
+    async with undo.capture(student_id=student_id) as cap:
+        res = await debt_queue.settle_fifo(
+            target.bot, user_id, actor_name, group_name, student_id, amount
+        )
     if res.get("reason") == "dates_missing":
         # 🛡 Old month without dates: nothing confirmed / sent. Admin enters
         # the dates and lands back on the confirmation (same amount).
@@ -2774,13 +2806,17 @@ async def _apply_fifo_amount(
     await _refresh_payment_cycles(state)
     await state.set_state(PaymentStates.confirming)
     text = debt_queue.render_settlement(res, lang)
+    token = payment_undo_token(
+        cap, user_id, res, student_id, str(data.get("student_name") or student_id), group_name
+    )
+    kb = with_undo(_fifo_result_kb(lang), token, lang)
     if edit:
         try:
-            await target.edit_text(text, reply_markup=_fifo_result_kb(lang), parse_mode="HTML")
+            await target.edit_text(text, reply_markup=kb, parse_mode="HTML")
             return res
         except Exception:
             logger.debug("FIFO result edit failed; sending a new message", exc_info=True)
-    await target.answer(text, reply_markup=_fifo_result_kb(lang), parse_mode="HTML")
+    await target.answer(text, reply_markup=kb, parse_mode="HTML")
     return res
 
 

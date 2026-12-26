@@ -43,6 +43,7 @@ from app.config import (
     GEMINI_API_KEY,
     GEMINI_FALLBACK_MODEL,
     GEMINI_PRIMARY_MODEL,
+    GEMINI_TEXT_MODEL,
 )
 from app.database import (
     AUDIT_GROUP_EDITED,
@@ -4155,6 +4156,18 @@ def parse_quick_command(text: str) -> Optional[str]:
     return None
 
 
+def _model_order(contents: list[Any]) -> tuple[str, str]:
+    """(first, fallback): light model for typed text, accurate one for media."""
+    has_media = any(
+        getattr(part, "inline_data", None) or getattr(part, "file_data", None)
+        for item in contents
+        for part in (getattr(item, "parts", None) or [])
+    )
+    if has_media or GEMINI_TEXT_MODEL == GEMINI_PRIMARY_MODEL:
+        return GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL
+    return GEMINI_TEXT_MODEL, GEMINI_PRIMARY_MODEL
+
+
 async def _generate(contents: list[Any], ctx: ToolContext) -> Any:
     """
     One generate_content call with primary -> fallback routing. Used for the
@@ -4204,21 +4217,17 @@ async def _generate(contents: list[Any], ctx: ToolContext) -> Any:
                 )
             raise
 
+    first, second = _model_order(contents)
     async with _get_semaphore():
         try:
-            return await _call(GEMINI_PRIMARY_MODEL)
+            return await _call(first)
         except errors.APIError as exc:
             code = int(getattr(exc, "code", 0) or 0)
-            if code not in FALLBACK_STATUS_CODES or GEMINI_FALLBACK_MODEL == GEMINI_PRIMARY_MODEL:
+            if code not in FALLBACK_STATUS_CODES or first == second:
                 raise
-            logger.warning(
-                "Primary model %s unavailable (%s), switching to fallback %s",
-                GEMINI_PRIMARY_MODEL,
-                code,
-                GEMINI_FALLBACK_MODEL,
-            )
+            logger.warning("Model %s unavailable (%s), switching to %s", first, code, second)
             try:
-                return await _call(GEMINI_FALLBACK_MODEL)
+                return await _call(second)
             except errors.APIError as fb_exc:
                 fb_code = int(getattr(fb_exc, "code", 0) or 0)
                 if code == 429 and fb_code == 429:

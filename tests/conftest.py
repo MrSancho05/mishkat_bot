@@ -234,7 +234,9 @@ def _no_leftover_blocked_users():
     import sqlite3
 
     with sqlite3.connect(os.environ["DB_PATH"]) as db:
-        try:
-            db.execute("DELETE FROM user_reachability;")
-        except sqlite3.OperationalError:
-            pass  # no test created the table yet
+        # "operations": tests reuse the same fake message ids.
+        for table in ("user_reachability", "operations"):
+            try:
+                db.execute(f"DELETE FROM {table};")
+            except sqlite3.OperationalError:
+                pass  # no test created the table yet

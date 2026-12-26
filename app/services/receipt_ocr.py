@@ -53,7 +53,9 @@ def _parse_amount(value: Any) -> Optional[int]:
     if isinstance(value, (int, float)):
         amount = int(value)
     else:
-        digits = re.sub(r"[^\d]", "", str(value).split(".")[0].split(",")[0])
+        # "850 000,00 UZS", "425,000.00", "425.000": tiyin off, separators off.
+        number = re.sub(r"[^\d.,]", "", str(value)).strip(".,")
+        digits = re.sub(r"\D", "", re.sub(r"[.,]\d{1,2}$", "", number))
         if not digits:
             return None
         amount = int(digits)

@@ -17,6 +17,8 @@ from aiogram.types import (
     Message,
 )
 
+from app.handlers.undo import with_undo
+from app.services import undo
 from app.db_conn import connect as db_connect
 from app.services import group_start, money_input
 from app.services.money_input import format_amount as _money_format_amount
@@ -3425,12 +3427,14 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
             "O'qimayapti" if student.get("Status") == "O'qiyapti" else "O'qiyapti"
         )
         reserve_note = ""
+        cap = None
         if new_status == "O'qimayapti":
             # Move to "Zahira guruhi": remove from old {Group}_{Year} sheets,
             # keep the Baza_Talabalar row, save Sobiq_Guruh / Izoh, notify
             # the student AND parent(s).
             try:
-                move_res = await sheets.a_move_student_to_reserve(sid)
+                async with undo.capture(student_id=sid) as cap:
+                    move_res = await sheets.a_move_student_to_reserve(sid)
             except Exception:
                 logger.exception("Failed moving student %s to reserve", sid)
                 await callback.answer(t("error_generic", lang), show_alert=True)
@@ -3467,9 +3471,10 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
                         await callback.answer()
                         return
                     try:
-                        restored_stu, _note = await execute_restore(
-                            sheets, sid, sobiq, None, lang
-                        )
+                        async with undo.capture(student_id=sid) as cap:
+                            restored_stu, _note = await execute_restore(
+                                sheets, sid, sobiq, None, lang
+                            )
                         restored = True
                     except Exception:
                         logger.exception("Failed restoring %s to %s", sid, sobiq)
@@ -3506,14 +3511,18 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
         )
         if reserve_note:
             card_text = f"{reserve_note}\n\n{card_text}"
+        token = undo.register(
+            cap, "reserve", user_id,
+            {"target": f"{old_fio or sid} ({sid})", "target_html": html.escape(old_fio or sid)},
+        ) if cap is not None else None
         await callback.message.edit_text(
             card_text,
-            reply_markup=await _student_actions_kb_async(
+            reply_markup=with_undo(await _student_actions_kb_async(
                 sid,
                 new_status,
                 lang,
                 has_device=_student_has_device(student),
-            ),
+            ), token, lang),
             parse_mode="HTML",
             disable_web_page_preview=True,
         )
