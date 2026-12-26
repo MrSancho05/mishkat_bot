@@ -8078,6 +8078,8 @@ class SheetsManager:
         student_id: str,
         today: Optional[date] = None,
         only_today: bool = False,
+        from_date: Optional[date] = None,
+        only_dates: Optional[set[date]] = None,
     ) -> list[date]:
         """
         SILENTLY writes ✅ into the student's own row for every lesson date of the
@@ -8087,6 +8089,7 @@ class SheetsManager:
         existing marks (✅ / ❌) are never overwritten. Never touches other
         students, the group lesson counter, or sends any message.
         ``only_today`` (🆕 Bugundan): just today's lesson, if there is one.
+        ``from_date``: nothing before it; ``only_dates``: just these dates.
         The marks are also stored in SQLite (enrollment_attendance).
         Returns the lesson dates marked.
         """
@@ -8114,6 +8117,10 @@ class SheetsManager:
             day_by_col = {dc["col_idx"]: (d, int(dc.get("session") or 0)) for dc, d in dated}
             if only_today:
                 cols = [c for c in cols if day_by_col[c][0] == today_val]
+            if from_date is not None:
+                cols = [c for c in cols if day_by_col[c][0] >= from_date]
+            if only_dates is not None:
+                cols = [c for c in cols if day_by_col[c][0] in only_dates]
             if not cols:
                 return []
             is_paid = _is_paid_status(row.get("payment_status", ""))
@@ -8152,6 +8159,82 @@ class SheetsManager:
             except Exception:
                 _sheets_logger.exception("Enrollment marks not stored for %s", student_id)
             return [d for d, _s in lessons]
+
+    def clear_start_marks_before(
+        self, group_name: str, student_id: str, start: date
+    ) -> list[date]:
+        """
+        A student's start moved LATER: the ✅ the bot itself wrote when they
+        joined (enrollment_attendance) on dates before ``start`` are removed.
+        Marks a teacher entered are never touched. Returns the cleared dates.
+        """
+        from app import database as _db
+
+        own = _db.enrollment_marks_before_sync(group_name, student_id, start)
+        if not own:
+            return []
+        target = _normalize_student_id_key(student_id)
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return []
+            ws, cycle, dated = located
+            row = next(
+                (r for r in cycle["student_rows"] if _normalize_student_id_key(r["student_id"]) == target),
+                None,
+            )
+            if row is None:
+                return []
+            lessons = [
+                (dc["col_idx"], d, int(dc.get("session") or 0))
+                for dc, d in dated
+                if (d, int(dc.get("session") or 0)) in own
+                and str(row["marks"].get(dc["col_idx"], "")).strip() == "✅"
+            ]
+            if lessons:
+                self._retry_sheets_op(
+                    ws.batch_update,
+                    [
+                        {"range": f"{_col_letter(c)}{row['row_idx'] + 1}", "values": [[""]]}
+                        for c, _d, _s in lessons
+                    ],
+                    value_input_option="USER_ENTERED",
+                )
+                self._cycle_snapshot_cache.clear()
+            _db.delete_enrollment_marks_sync(group_name, student_id, [(d, s) for _c, d, s in lessons])
+            return [d for _c, d, _s in lessons]
+
+    def get_active_cycle_start_view(self, group_name: str, student_id: str) -> dict[str, Any]:
+        """
+        What a start-date change needs from the ACTIVE cycle: {"found",
+        "sheet", "title", "dates" (one per live lesson, in order), "marks"
+        ({date: own mark}), "cells" ({date: A1}), "paid"}.
+        """
+        out: dict[str, Any] = {
+            "found": False, "sheet": "", "title": "", "dates": [], "marks": {}, "cells": {}, "paid": False,
+        }
+        target = _normalize_student_id_key(student_id)
+        with self._lock:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if not located:
+                return out
+            ws, cycle, dated = located
+            _marked, cancelled = self._get_cycle_colored_columns(ws, cycle)
+            row = next(
+                (r for r in cycle["student_rows"] if _normalize_student_id_key(r["student_id"]) == target),
+                None,
+            )
+            out.update(sheet=str(ws.title), title=cycle["title"])
+            for dc, d in dated:
+                if dc["col_idx"] in cancelled:
+                    continue
+                out["dates"].append(d)
+                if row is not None:
+                    out["marks"][d] = str(row["marks"].get(dc["col_idx"], "") or "")
+                    out["cells"][d] = f"{_col_letter(dc['col_idx'])}{row['row_idx'] + 1}"
+            if row is not None:
+                out.update(found=True, paid=_is_paid_status(row.get("payment_status", "")))
+            return out
 
     @staticmethod
     def _settle_enrollment_marks(group_name: str, cycle: dict[str, Any], cols: set[int]) -> None:

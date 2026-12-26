@@ -322,11 +322,7 @@ def test_last_active_is_tracked_and_panel_is_admin_only(monkeypatch):
     assert alerts == [("Bu bo‘lim faqat Adminlar uchun.", True)]
 
 
-def test_admin_menu_shows_users_status():
-    from app.keyboards import admin_menu_kb
-
-    labels = [b.text for row in admin_menu_kb("latn").keyboard for b in row]
-    assert "👥 Foydalanuvchilar" in labels
+def test_old_users_status_buttons_keep_working():
     # Old keyboards still on screen keep working.
     assert "👥 Foydalanuvchilar holati" in U_BUTTONS
 
@@ -340,22 +336,15 @@ def _labels(kb):
     return [[b.text for b in row] for row in kb.keyboard]
 
 
-def test_student_and_parent_keyboards_use_general_settings():
+def test_student_and_parent_share_the_three_tabs():
     from app.keyboards import parent_menu_kb, student_menu_kb
 
-    assert _labels(student_menu_kb("latn")) == [
-        ["👥 Mening guruhim", "📅 Dars jadvali"],
-        ["💳 To‘lov va qarzlar", "⚙️ Umumiy sozlamalar"],
-    ]
-    assert _labels(parent_menu_kb("latn")) == [
-        ["📅 Farzandim jadvali", "💳 To‘lov va qarzlar"],
-        ["⚙️ Umumiy sozlamalar"],
-    ]
+    tabs = [["💳 To'lov & Chek", "📊 Davomat & Dars"], ["👤 Profil"]]
+    assert _labels(student_menu_kb("latn")) == _labels(parent_menu_kb("latn")) == tabs
     for kb in (student_menu_kb("cyrl"), parent_menu_kb("cyrl"), student_menu_kb("latn", True)):
         flat = [x for row in _labels(kb) for x in row]
         assert "🌐 Til" not in flat and "🌐 Тил" not in flat
         assert t("menu_profile", "latn") not in flat and t("menu_profile", "cyrl") not in flat
-    assert "⚙️ Умумий созламалар" in [x for row in _labels(student_menu_kb("cyrl")) for x in row]
     assert _labels(student_menu_kb("latn", True)) == _labels(student_menu_kb("latn"))
 
 

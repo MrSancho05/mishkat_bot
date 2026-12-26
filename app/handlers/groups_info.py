@@ -325,10 +325,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "❌ Noto‘g‘ri summa kiritildi. Faqat musbat raqam kiriting "
             "(masalan: <code>450</code> yoki <code>500000</code>):"
         ),
-        "edit_price_saved": (
-            "✅ <b>{group}</b> guruhining oylik to‘lov summasi "
-            "<b>{amount} so'm</b> etib belgilandi!"
-        ),
         "btn_confirm_and_update": "✅ Tasdiqlash",
         "edit_schedule_confirm_preview": (
             "📅 <b>Jadval o‘zgarishini tasdiqlaysizmi?</b>\n\n"
@@ -367,14 +363,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<i>Tasdiqlasangiz, faqat qolgan dars sanalari Google Sheets'da yangilanadi "
             "(o‘tilgan darslar va davomat saqlanadi) va barcha ishtirokchilarga xabar yuboriladi.</i>"
         ),
-        "edit_time_saved_notice": (
-            "✅ <b>{group}</b> guruhining dars vaqti yangilandi. Joriy sikl sanalari "
-            "o‘zgarishsiz qoldi. (Xabar yuborildi: <b>{sent_count} ta</b>)"
-        ),
-        "edit_schedule_saved_broadcast": (
-            "✅ <b>{group}</b> guruhi jadvali yangilandi va barcha ishtirokchilarga "
-            "xabar yuborildi! (Yuborildi: <b>{sent_count} ta</b>)"
-        ),
         "full_edit_invalid_chat_id": (
             "❌ Noto‘g‘ri Telegram Chat ID. Raqam kiriting (masalan: <code>-1001234567890</code>):"
         ),
@@ -386,9 +374,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "⏰ Dars vaqti: <b>{old_time}</b> ➡️ <b>{new_time}</b>\n"
             "💰 Oylik to‘lov: <b>{old_price}</b> ➡️ <b>{new_price}</b>\n"
             "💬 TG Chat ID: <code>{old_chat}</code> ➡️ <code>{new_chat}</code>"
-        ),
-        "full_edit_saved_notice": (
-            "✅ <b>{group}</b> guruhi ma'lumotlari to‘liq yangilandi! (Xabar yuborildi: <b>{sent_count} ta</b>)"
         ),
         "broadcast_short": (
             "📢 <b>Guruh ma'lumotlari yangilandi!</b>\n\n"
@@ -610,10 +595,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "❌ Нотўғри сумма киритилди. Фақат мусбат рақам киритинг "
             "(масалан: <code>450</code> ёки <code>500000</code>):"
         ),
-        "edit_price_saved": (
-            "✅ <b>{group}</b> гуруҳининг ойлик тўлов суммаси "
-            "<b>{amount} сўм</b> этиб белгиланди!"
-        ),
         "btn_confirm_and_update": "✅ Тасдиқлаш",
         "edit_schedule_confirm_preview": (
             "📅 <b>Жадвал ўзгаришини тасдиқлайсизми?</b>\n\n"
@@ -652,14 +633,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "<i>Тасдиқласангиз, фақат қолган дарс саналари Google Sheets'да янгиланади "
             "(ўтилган дарслар ва давомат сақланади) ва барча иштирокчиларга хабар юборилади.</i>"
         ),
-        "edit_time_saved_notice": (
-            "✅ <b>{group}</b> гуруҳининг дарс вақти янгиланди. Жорий сикл саналари "
-            "ўзгаришсиз қолди. (Хабар юборилди: <b>{sent_count} та</b>)"
-        ),
-        "edit_schedule_saved_broadcast": (
-            "✅ <b>{group}</b> гуруҳи жадвали янгиланди ва барча иштирокчиларга "
-            "хабар юборилди! (Юборилди: <b>{sent_count} та</b>)"
-        ),
         "full_edit_invalid_chat_id": (
             "❌ Нотўғри Telegram Chat ID. Рақам киритинг (масалан: <code>-1001234567890</code>):"
         ),
@@ -671,9 +644,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
             "⏰ Дарс вақти: <b>{old_time}</b> ➡️ <b>{new_time}</b>\n"
             "💰 Ойлик тўлов: <b>{old_price}</b> ➡️ <b>{new_price}</b>\n"
             "💬 TG Chat ID: <code>{old_chat}</code> ➡️ <code>{new_chat}</code>"
-        ),
-        "full_edit_saved_notice": (
-            "✅ <b>{group}</b> гуруҳи маълумотлари тўлиқ янгиланди! (Хабар юборилди: <b>{sent_count} та</b>)"
         ),
         "broadcast_short": (
             "📢 <b>Гуруҳ маълумотлари янгиланди!</b>\n\n"
@@ -4470,6 +4440,137 @@ async def cb_add_group_confirm(callback: CallbackQuery, state: FSMContext) -> No
 # ----------------------------------------------------------------------
 
 
+def merge_group_changes(
+    pending: list[Any], new_items: list[tuple[str, str, str]]
+) -> list[list[str]]:
+    """One entry per field: its first old value -> its latest new value; a field
+    that is back at its original value disappears."""
+    merged = {str(f): [str(f), str(o), str(n)] for f, o, n in pending}
+    for field, old, new in new_items:
+        if field in merged:
+            merged[field][2] = str(new)
+        else:
+            merged[field] = [str(field), str(old), str(new)]
+    return [item for item in merged.values() if item[1].strip() != item[2].strip()]
+
+
+async def _queue_group_changes(
+    target: Message,
+    state: FSMContext,
+    user_id: int,
+    group_name: str,
+    lang: str,
+    change_items: list[tuple[str, str, str]],
+    dates_list: Optional[list[str]] = None,
+    edit: bool = True,
+    details: str = "",
+    old_name: str = "",
+) -> None:
+    """
+    The change is already saved; it is NOT announced yet. It joins this admin's
+    batch for the group and the admin picks: edit more / send once / finish
+    silently. The batch lives in SQLite, so leaving the screen or a restart
+    never loses it.
+    """
+    source = old_name or group_name
+    pending = await database.take_group_pending_changes(user_id, source)
+    items = merge_group_changes(pending["items"], change_items)
+    await state.update_data(edit_group_name=group_name)
+    await state.set_state(GroupEditStates.choosing_action)
+    if not items:
+        await _show_group_edit_panel(
+            target, state, group_name, lang, edit=edit,
+            notice=t("group_edit_saved", lang, group=html.escape(group_name)),
+            user_id=user_id,
+        )
+        return
+    dates = dates_list if dates_list is not None else pending["dates"]
+    await database.set_group_pending_changes(user_id, group_name, {"items": items, "dates": dates})
+    text = t(
+        "grp_pending_prompt", lang, count=len(items),
+        changes=_format_changes_list([tuple(i) for i in items], lang),
+    )
+    if details:
+        text = f"{details}\n\n{text}"
+    await (target.edit_text if edit else target.answer)(
+        text,
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=t("btn_grp_pending_more", lang), callback_data=f"grp_pend:more:{group_name}"
+                )],
+                *_pending_rows(group_name, len(items), lang),
+            ]
+        ),
+        parse_mode="HTML",
+    )
+
+
+def _pending_rows(group_name: str, count: int, lang: str) -> list[list[InlineKeyboardButton]]:
+    return [
+        [InlineKeyboardButton(
+            text=t("btn_grp_pending_send", lang, count=count), callback_data=f"grp_pend:send:{group_name}"
+        )],
+        [InlineKeyboardButton(
+            text=t("btn_grp_pending_quiet", lang), callback_data=f"grp_pend:quiet:{group_name}"
+        )],
+    ]
+
+
+@router.callback_query(F.data.startswith("grp_pend:"))
+async def cb_group_pending(callback: CallbackQuery, state: FSMContext) -> None:
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_lt("no_permission", lang), show_alert=True)
+        return
+    _, action, group_name = (callback.data or "").split(":", 2)
+    await callback.answer()
+    if not callback.message:
+        return
+    if action == "more":
+        await _show_group_edit_panel(callback.message, state, group_name, lang, user_id=user_id)
+        return
+    batch = await database.take_group_pending_changes(user_id, group_name)
+    if action == "quiet":
+        await state.clear()
+        await callback.message.edit_text(
+            t("grp_pending_quiet_done", lang, group=html.escape(group_name)),
+            reply_markup=_reopen_group_kb(group_name, lang), parse_mode="HTML",
+        )
+        return
+    if not batch["items"]:
+        return
+    try:
+        sent = await _broadcast_group_update(
+            callback.bot,
+            get_sheets_manager(),
+            group_name,
+            change_items=[tuple(i) for i in batch["items"]],
+            dates_list=batch["dates"],
+            triggered_by_user_id=user_id,
+        )
+    except Exception:
+        # Nothing reached anyone: keep the batch so the button works again.
+        await database.set_group_pending_changes(user_id, group_name, batch)
+        raise
+    await state.clear()
+    await callback.message.edit_text(
+        t("grp_pending_sent", lang, group=html.escape(group_name), count=len(batch["items"]), sent=sent),
+        reply_markup=_reopen_group_kb(group_name, lang), parse_mode="HTML",
+    )
+
+
+def _reopen_group_kb(group_name: str, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(
+                text=t("btn_back", lang), callback_data=f"grp_edit:open:{group_name}"
+            )
+        ]]
+    )
+
+
 async def _show_group_edit_panel(
     message: Message,
     state: FSMContext,
@@ -4477,6 +4578,7 @@ async def _show_group_edit_panel(
     lang: str,
     edit: bool = True,
     notice: str = "",
+    user_id: Optional[int] = None,
 ) -> None:
     sheets = get_sheets_manager()
     group = await sheets.a_get_group(group_name)
@@ -4532,6 +4634,13 @@ async def _show_group_edit_panel(
 
     text = f"{notice}\n\n{body}" if notice else body
     kb = _group_edit_fields_kb(canonical, lang)
+    # In a private chat the chat id is the admin's own id.
+    admin_id = user_id or int(getattr(getattr(message, "chat", None), "id", 0) or 0)
+    waiting = len((await database.get_group_pending_changes(admin_id, canonical))["items"])
+    if waiting:
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[*_pending_rows(canonical, waiting, lang), *kb.inline_keyboard]
+        )
     await (message.edit_text if edit else message.answer)(
         text, reply_markup=kb, parse_mode="HTML"
     )
@@ -4880,20 +4989,9 @@ async def msg_edit_group_new_name(message: Message, state: FSMContext) -> None:
 
     await asyncio.to_thread(_sync_rename_group_everywhere, sheets, old_name, new_name)
     await _rename_group_in_sqlite(old_name, new_name)
-    await _broadcast_group_update(
-        message.bot,
-        sheets,
-        new_name,
-        change_items=[("Guruh_Nomi", old_name, new_name)],
-        triggered_by_user_id=user_id,
-    )
-    await _show_group_edit_panel(
-        message,
-        state,
-        new_name,
-        lang,
-        edit=False,
-        notice=t("group_edit_saved", lang, group=html.escape(new_name)),
+    await _queue_group_changes(
+        message, state, user_id, new_name, lang,
+        [("Guruh_Nomi", old_name, new_name)], edit=False, old_name=old_name,
     )
 
 
@@ -5000,22 +5098,10 @@ async def cb_edit_group_teacher(callback: CallbackQuery, state: FSMContext) -> N
 
     t_info = await _resolve_group_teacher_info(sheets, new_teacher_id, "latn")
     new_teacher_name = t_info["name"] or new_teacher_id
-    await _broadcast_group_update(
-        callback.bot,
-        sheets,
-        group_name,
-        change_items=[("Ustoz", old_teacher_name, new_teacher_name)],
-        triggered_by_user_id=user_id,
-    )
-
     if callback.message:
-        await _show_group_edit_panel(
-            callback.message,
-            state,
-            group_name,
-            lang,
-            edit=True,
-            notice=t("group_edit_saved", lang, group=html.escape(group_name)),
+        await _queue_group_changes(
+            callback.message, state, user_id, group_name, lang,
+            [("Ustoz", old_teacher_name, new_teacher_name)],
         )
     await callback.answer()
 
@@ -5249,24 +5335,10 @@ async def cb_edit_group_schedule_confirm(
         change_items = [item for item in change_items if item[0] == "Dars_Vaqti"] or [
             ("Dars_Vaqti", old_time, new_time)
         ]
-    sent_count = await _broadcast_group_update(
-        callback.bot,
-        sheets,
-        group_name,
-        change_items=change_items,
-        dates_list=remaining_schedule_dates(final_dates, preserved_n) if rebuilt else None,
-        triggered_by_user_id=user_id,
-    )
-
-    notice = _lt(
-        "edit_schedule_saved_broadcast" if rebuilt else "edit_time_saved_notice",
-        lang,
-        group=html.escape(group_name),
-        sent_count=sent_count,
-    )
     if callback.message:
-        await _show_group_edit_panel(
-            callback.message, state, group_name, lang, edit=True, notice=notice
+        await _queue_group_changes(
+            callback.message, state, user_id, group_name, lang, change_items,
+            dates_list=remaining_schedule_dates(final_dates, preserved_n) if rebuilt else None,
         )
     await callback.answer()
 
@@ -5280,21 +5352,9 @@ async def _apply_edit_group_price(
     old_fee = str(old_group.get("Oylik_Tolov_Summa", "") if old_group else "").strip()
 
     await asyncio.to_thread(_sync_update_group_fee, sheets, group_name, amount)
-    await _broadcast_group_update(
-        target.bot,
-        sheets,
-        group_name,
-        change_items=[("Oylik_Tolov_Summa", old_fee, str(amount))],
-        triggered_by_user_id=user_id,
-    )
-    notice = _lt(
-        "edit_price_saved",
-        lang,
-        group=html.escape(group_name),
-        amount=_format_uzs(amount),
-    )
-    await _show_group_edit_panel(
-        target, state, group_name, lang, edit=False, notice=notice
+    await _queue_group_changes(
+        target, state, user_id, group_name, lang,
+        [("Oylik_Tolov_Summa", old_fee, str(amount))], edit=False,
     )
 
 
@@ -6235,7 +6295,6 @@ async def cb_full_group_confirm_all(
             # notice timer is running (never restarted if already set/sent).
             schedule_group_initial_notice(callback.bot, new_group_name)
 
-    sent_count = 0
     if full_new:
         change_items = [
             (str(k), str(orig.get(k, "")), str(v))
@@ -6249,25 +6308,13 @@ async def cb_full_group_confirm_all(
             if cycle_dates:
                 dates_list = [d["date_str"] for d in cycle_dates]
 
-        sent_count = await _broadcast_group_update(
-            callback.bot,
-            sheets,
-            new_group_name,
-            change_items=change_items,
-            dates_list=dates_list,
-            triggered_by_user_id=user_id,
-        )
-
-    notice = _lt(
-        "full_edit_saved_notice",
-        lang,
-        group=html.escape(new_group_name),
-        sent_count=sent_count,
-    )
-    if callback.message:
-        await _show_group_edit_panel(
-            callback.message, state, new_group_name, lang, edit=True, notice=notice
-        )
+        if callback.message:
+            await _queue_group_changes(
+                callback.message, state, user_id, new_group_name, lang, change_items,
+                dates_list=dates_list, old_name=old_group_name,
+            )
+    elif callback.message:
+        await _show_group_edit_panel(callback.message, state, new_group_name, lang, user_id=user_id)
     await callback.answer()
 
 
@@ -6380,13 +6427,10 @@ async def msg_edit_group_chat_id(message: Message, state: FSMContext) -> None:
         # A group chat was linked/changed: make sure the 1-hour initial notice
         # timer is running (never restarted if already set/sent).
         schedule_group_initial_notice(message.bot, canonical)
-        await _broadcast_group_update(
-            message.bot,
-            sheets,
-            canonical,
-            change_items=[("Guruh_TG_Chat_ID", old_chat, raw)],
-            triggered_by_user_id=user_id,
+        await _queue_group_changes(
+            message, state, user_id, canonical, lang, [("Guruh_TG_Chat_ID", old_chat, raw)], edit=False
         )
+        return
     await _show_group_edit_panel(
         message,
         state,
@@ -6517,21 +6561,6 @@ async def cb_edit_start_calendar_day(
         actor_name=callback.from_user.full_name or "",
     )
     date_strs = list(result.get("date_strs") or [d.strftime("%d.%m") for d in lesson_dates])
-    await _broadcast_group_update(
-        callback.bot,
-        sheets,
-        canonical,
-        change_items=[
-            (
-                "Boshlanish_Sanasi",
-                old_start.strftime("%d.%m.%Y") if old_start else "",
-                start_str,
-            )
-        ],
-        dates_list=date_strs,
-        triggered_by_user_id=user_id,
-    )
-
     slot_sessions = [sess for _d, sess in (result.get("slots") or [])]
     is_double = get_group_daily_lessons(group) >= 2
     schedule_lines = "\n".join(
@@ -6554,8 +6583,10 @@ async def cb_edit_start_calendar_day(
         schedule=schedule_lines,
     )
     if callback.message:
-        await _show_group_edit_panel(
-            callback.message, state, canonical, lang, edit=True, notice=notice
+        await _queue_group_changes(
+            callback.message, state, user_id, canonical, lang,
+            [("Boshlanish_Sanasi", old_start.strftime("%d.%m.%Y") if old_start else "", start_str)],
+            dates_list=date_strs, details=notice,
         )
     if effective != picked:
         await callback.answer(

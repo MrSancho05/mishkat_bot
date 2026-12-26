@@ -15,9 +15,7 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    KeyboardButton,
     Message,
-    ReplyKeyboardMarkup,
     TelegramObject,
 )
 
@@ -160,37 +158,6 @@ class CallbackTokenResolverMiddleware(BaseMiddleware):
                     return None
                 event = event.model_copy(update={"data": original})
         return await handler(event, data)
-
-
-# ----------------------------------------------------------------------
-# "🔄 Rolni almashtirish" — bottom row of admins' / multi-role users' menus
-# ----------------------------------------------------------------------
-
-
-class MainAdminRoleSwitchMenuMiddleware(BaseRequestMiddleware):
-    """
-    Outgoing (bot.session) middleware: every role home keyboard (Admin / Ustoz
-    / Talaba / Ota-ona / Kuzatuvchi) sent to a real admin or a multi-role user
-    gets a final '🔄 Rolni almashtirish' row (app.services.role_switch).
-    """
-
-    async def __call__(
-        self,
-        make_request: NextRequestMiddlewareType,
-        bot: Any,
-        method: Any,
-    ) -> Any:
-        markup = getattr(method, "reply_markup", None)
-        if isinstance(markup, ReplyKeyboardMarkup):
-            try:
-                from app.services.role_switch import with_role_switch_row
-
-                decorated = await with_role_switch_row(getattr(method, "chat_id", None), markup)
-                if decorated is not markup:
-                    method = method.model_copy(update={"reply_markup": decorated})
-            except Exception:
-                _mw_logger.exception("Could not add the role switch button")
-        return await make_request(bot, method)
 
 
 # ----------------------------------------------------------------------
@@ -359,6 +326,10 @@ SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "ann:send",
     "debt_remind_all",
     "debt_view:",
+    "hub:",
+    "qs:",
+    "stu_start:",
+    "grp_pend:send:",
     "groups_info:view:",
     "groups_info:mode:",
     "grp_add:confirm",
@@ -710,11 +681,13 @@ class OutboundMessageSafetyRequestMiddleware(BaseRequestMiddleware):
 # 👁 Kuzatuvchi (observer): read-only guard + centralized message mirroring
 # ----------------------------------------------------------------------
 
-_OBSERVER_ALLOWED_TEXTS: set[str] = button_texts("menu_observer_status", "btn_change_lang")
+_OBSERVER_ALLOWED_TEXTS: set[str] = button_texts(
+    "tab_observer_today", "tab_observer_reports", "menu_observer_status", "btn_change_lang"
+)
 # "rcpt:" = 📎 a receipt the observer submits (the card owner still decides);
 # "pay_ok:" / "pay_no:" accept the card owner only (checked in their handlers).
 _OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = (
-    "set_lang:", "global_cancel_fsm", "rcpt:", "pay_ok:", "pay_no:",
+    "set_lang:", "global_cancel_fsm", "rcpt:", "pay_ok:", "pay_no:", "hub:obs",
 )
 
 
@@ -733,7 +706,7 @@ async def _is_observer_receipt_step(message: Message, state: Optional[FSMContext
 class ObserverReadOnlyMiddleware(BaseMiddleware):
     """
     Observers are strictly read-only: in private chats they may only use
-    /start, «📊 Kuzatuv holati» and «🌐 Til» (+ the language picker). Every other
+    /start and their two tabs «📊 Bugun» / «📈 Hisobotlar» (+ language picker). Every other
     message (text, voice → no AI) or button gets a short read-only notice.
     The one exception is submitting a payment receipt (photo / PDF).
     """

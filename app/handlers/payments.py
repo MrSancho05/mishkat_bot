@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import html
 import logging
 import os
@@ -77,6 +78,7 @@ from app.keyboards import (
     InlineKeyboardBuilder,
     build_expandable_notif_kb,
     groups_inline_kb,
+    pair_buttons,
     payment_confirm_kb,
     student_payment_detail_kb,
     students_list_kb,
@@ -125,6 +127,9 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_remind_debtors": "📢 Eslatma yuborish",
         "btn_debtors_compact": "🔼 Qisqacha",
+        "btn_debtors_all": "📋 Hammasi (guruhma-guruh)",
+        "btn_debtors_back": "⬅️ Barcha guruhlar",
+        "debtors_group_header": "📚 <b>{group}</b> · Jami qarz: <b>{total} so'm</b>",
         "debtors_card_header": (
             "💳 <b>QARZDOR TALABALAR RO‘YXATI</b>\n\n"
             "👥 Jami qarzdorlar: <b>{count} nafar</b>\n"
@@ -134,7 +139,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "debtors_card_header_cont": "💳 <b>QARZDOR TALABALAR</b> (davomi, {page}-sahifa)\n━━━━━━━━━━━━━━━━━━━━",
         "debtor_card": (
             "<b>{index}.</b> 👤 <b>{name}</b>\n"
-            "📚 Guruh: {group}\n"
             "🗓 Oy: {period}\n"
             "{debt_lines}\n"
             "📞 Tel: {phone}"
@@ -237,6 +241,9 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         ),
         "btn_remind_debtors": "📢 Эслатма юбориш",
         "btn_debtors_compact": "🔼 Қисқача",
+        "btn_debtors_all": "📋 Ҳаммаси (гуруҳма-гуруҳ)",
+        "btn_debtors_back": "⬅️ Барча гуруҳлар",
+        "debtors_group_header": "📚 <b>{group}</b> · Жами қарз: <b>{total} сўм</b>",
         "debtors_card_header": (
             "💳 <b>ҚАРЗДОР ТАЛАБАЛАР РЎЙХАТИ</b>\n\n"
             "👥 Жами қарздорлар: <b>{count} нафар</b>\n"
@@ -246,7 +253,6 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "debtors_card_header_cont": "💳 <b>ҚАРЗДОР ТАЛАБАЛАР</b> (давоми, {page}-саҳифа)\n━━━━━━━━━━━━━━━━━━━━",
         "debtor_card": (
             "<b>{index}.</b> 👤 <b>{name}</b>\n"
-            "📚 Гуруҳ: {group}\n"
             "🗓 Ой: {period}\n"
             "{debt_lines}\n"
             "📞 Тел: {phone}"
@@ -3694,7 +3700,6 @@ def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
         name=format_clickable_person(
             entry.get("name") or "—", entry.get("chat_id"), None
         ),
-        group=html.escape(str(entry.get("group") or "—")),
         period=html.escape(str(entry.get("period") or "—")),
         debt_lines=_entry_debt_lines(entry, lang),
         phone=format_clickable_phone(entry.get("phone"), lang),
@@ -3722,50 +3727,113 @@ def format_debtor_card(index: int, entry: dict[str, Any], lang: str) -> str:
     return card
 
 
-def build_debtor_card_pages(
-    entries: list[dict[str, Any]], lang: str, limit: int = DEBTORS_PAGE_LIMIT
+def debtor_group_key(name: Any) -> str:
+    """Short stable id of a group for debt_view: / debt_remind_all: callbacks."""
+    return hashlib.sha1(str(name or "").strip().lower().encode("utf-8")).hexdigest()[:8]
+
+
+def group_debtor_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Debtors bucketed by group, groups in alphabetical order (no group = last),
+    list order kept inside a group: [{key, name, count, total, entries}].
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        name = str(entry.get("group") or "").strip()
+        bucket = buckets.setdefault(
+            name.lower(), {"key": debtor_group_key(name), "name": name, "count": 0, "total": 0, "entries": []}
+        )
+        bucket["entries"].append(entry)
+        bucket["count"] += 1
+        bucket["total"] += int(entry.get("amount") or 0)
+    return sorted(buckets.values(), key=lambda b: (not b["name"], b["name"].casefold()))
+
+
+def _pages_by_group(
+    header: str, header_cont: Any, groups: list[tuple[str, list[str]]], limit: int
 ) -> list[str]:
     """
-    💳 QARZDOR TALABALAR RO‘YXATI: totals header, then one card per student,
-    cards separated by a blank line, numbering continued across pages, and
-    every page kept under `limit` characters (never hits Telegram's 4096 cap).
-    Returns [] when there are no debtors.
+    Packs (group header, cards) blocks into pages under ``limit`` characters. A
+    group moves whole to the next page when it fits there; a longer one is split
+    between cards and its header is repeated.
     """
-    if not entries:
-        return []
-    total = sum(int(e.get("amount") or 0) for e in entries)
-    first_header = _lt(
-        "debtors_card_header", lang, count=len(entries), total=_format_uzs(total)
-    )
     pages: list[str] = []
-    current = first_header
-    cards_on_page = 0
-    for idx, entry in enumerate(entries, 1):
-        addition = "\n\n" + format_debtor_card(idx, entry, lang)
-        if cards_on_page and len(current) + len(addition) > limit:
-            pages.append(current)
-            current = _lt("debtors_card_header_cont", lang, page=len(pages) + 1)
-            cards_on_page = 0
-        current += addition
-        cards_on_page += 1
+    current, empty = header, True
+
+    def _next_page() -> None:
+        nonlocal current, empty
+        pages.append(current)
+        current, empty = header_cont(len(pages) + 1), True
+
+    for group_header, cards in groups:
+        whole = "".join(f"\n\n{part}" for part in (group_header, *cards))
+        if not empty and len(current) + len(whole) > limit:
+            _next_page()
+        opened = False
+        for card in cards:
+            card = _safe_truncate_html_lines(card, limit=limit - 600)
+            piece = f"\n\n{card}" if opened else f"\n\n{group_header}\n\n{card}"
+            if not empty and len(current) + len(piece) > limit:
+                _next_page()
+                piece = f"\n\n{group_header}\n\n{card}"
+            current += piece
+            opened, empty = True, False
     pages.append(current)
     return pages
 
 
-def _paginate_lines(header: str, lines: list[str], footer: str) -> list[str]:
-    pages: list[str] = []
-    current = header
-    for line in lines:
-        addition = f"\n\n{line}"
-        if len(current) + len(addition) > 3600 and current != header:
-            pages.append(current)
-            current = f"{header}\n\n{line}"
-        else:
-            current += addition
-    if len(current) + len(footer) > 4000:
-        pages.append(current)
-        current = header
-    pages.append(current + footer)
+def _group_header(group: dict[str, Any], lang: str) -> str:
+    return _lt(
+        "debtors_group_header", lang,
+        group=html.escape(group["name"] or "—"), total=_format_uzs(group["total"]),
+    )
+
+
+def build_debtor_card_pages(
+    entries: list[dict[str, Any]], lang: str, limit: int = DEBTORS_PAGE_LIMIT
+) -> list[str]:
+    """
+    💳 QARZDOR TALABALAR RO‘YXATI: totals header, then group after group (header
+    with its subtotal + ALL its debtors), numbering continued across pages, every
+    page under `limit` characters. Returns [] when there are no debtors.
+    """
+    if not entries:
+        return []
+    blocks: list[tuple[str, list[str]]] = []
+    number = 0
+    for group in group_debtor_entries(entries):
+        cards = []
+        for entry in group["entries"]:
+            number += 1
+            cards.append(format_debtor_card(number, entry, lang))
+        blocks.append((_group_header(group, lang), cards))
+    return _pages_by_group(
+        _lt(
+            "debtors_card_header", lang, count=len(entries),
+            total=_format_uzs(sum(int(e.get("amount") or 0) for e in entries)),
+        ),
+        lambda page: _lt("debtors_card_header_cont", lang, page=page),
+        blocks,
+        limit,
+    )
+
+
+def _build_detailed_pages(entries: list[dict[str, Any]], lang: str) -> list[str]:
+    header = t("debtors_list_header", lang).rstrip()
+    footer = "\n" + _lt(
+        "debtors_grand_total", lang, count=len(entries),
+        total=_format_uzs(sum(int(e.get("amount") or 0) for e in entries)),
+    )
+    pages = _pages_by_group(
+        header,
+        lambda _page: header,
+        [
+            (_group_header(g, lang), [e["detailed"] for e in g["entries"]])
+            for g in group_debtor_entries(entries)
+        ],
+        DEBTORS_PAGE_LIMIT - len(footer),
+    )
+    pages[-1] += footer
     return pages
 
 
@@ -3784,11 +3852,7 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
 
     sheets = get_sheets_manager()
     default_fee = _get_default_monthly_fee()
-    header = t("debtors_list_header", lang)
-    compact_lines: list[str] = []
-    detailed_lines: list[str] = []
     card_entries: list[dict[str, Any]] = []
-    grand_total = 0
 
     legacy_map_local = {
         str(d.get("Talaba_ID", "")).strip(): list(d.get("_legacy_rows") or [])
@@ -3833,7 +3897,6 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
                 int(x.get("months") or 1) for x in child.get("legacy") or []
             )
         current_sum = max(0, total_debt - legacy_sum)
-        grand_total += total_debt
 
         stats = await _resolve_debtor_stats(sheets, d, group_name)
         cycle_title = str(stats.get("cycle_title") or "").strip()
@@ -3889,6 +3952,7 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         extra_lines = format_admin_extra_lines(child, lang) if child else ""
         card_entries.append(
             {
+                "sid": str(d.get("Talaba_ID", "") or "").strip(),
                 "name": str(d.get("F.I.O.", "") or "").strip() or str(d.get("Talaba_ID", "")),
                 "group": str(group_name or "").strip(),
                 "period": period_txt,
@@ -3916,11 +3980,10 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
                 else d.get("OtaOna_Chat_ID"),
             }
         )
-        compact_lines.append(card_entries[-1]["name"])
         name_link = format_clickable_person(
             d.get("F.I.O.", ""), _parse_chat_id(d.get("Talaba_Chat_ID"))
         )
-        detailed_lines.append(
+        card_entries[-1]["detailed"] = (
             f"• <b>{name_link}</b> ({group}) — <i>{debts}</i>\n"
             f"  {debt_lines}\n"
             f"  {lesson_stats_line}\n"
@@ -3932,58 +3995,91 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
             )
         )
 
-    if not compact_lines:
+    if not card_entries:
         return {"empty": True}
-
-    footer = "\n" + _lt(
-        "debtors_grand_total",
-        lang,
-        count=len(compact_lines),
-        total=_format_uzs(grand_total),
-    )
     return {
         "compact": build_debtor_card_pages(card_entries, lang),
-        "detailed": _paginate_lines(header, detailed_lines, footer),
+        "detailed": _build_detailed_pages(card_entries, lang),
+        "groups": group_debtor_entries(card_entries),
     }
 
 
-def _debtors_view_kb(mode: str, page: int, pages: int, lang: str) -> InlineKeyboardMarkup:
-    compact_lbl = _lt("btn_debtors_compact", lang)
-    detailed_lbl = _lt("btn_debtors_detailed", lang)
-    rows: list[list[InlineKeyboardButton]] = [
+async def count_debtors(user_id: int) -> int:
+    """Live number of students whose TOTAL debt > 0 (the «Qarzdorlar (N)» badge)."""
+    authorized, debtors, group_fees = await _fetch_authorized_debtors_and_fees(user_id)
+    if not authorized or not debtors:
+        return 0
+    children = await compute_children_debts(
+        get_sheets_manager(), debtors, group_fees, _get_default_monthly_fee(),
+        legacy_map={
+            str(d.get("Talaba_ID", "")).strip(): list(d.get("_legacy_rows") or []) for d in debtors
+        },
+    )
+    return sum(1 for child in children if int(child.get("total_sum") or 0) > 0)
+
+
+def _view_pages(views: dict[str, Any], mode: str, group_key: str, lang: str) -> list[str]:
+    """Pages of «Hammasi» or of one group; [] when that group has no debtors now."""
+    if not group_key:
+        return views[mode]
+    entries = next((g["entries"] for g in views["groups"] if g["key"] == group_key), [])
+    if not entries:
+        return []
+    return build_debtor_card_pages(entries, lang) if mode == "compact" else _build_detailed_pages(entries, lang)
+
+
+def _debtors_view_kb(
+    mode: str,
+    page: int,
+    pages: int,
+    lang: str,
+    groups: Optional[list[dict[str, Any]]] = None,
+    group_key: str = "",
+    is_admin: bool = False,
+) -> InlineKeyboardMarkup:
+    """
+    «Hammasi»: 📋 + one filter button per group with debtors on top. One group:
+    its debtors (tap = student card with every action) + ⬅️ Barcha guruhlar.
+    """
+    suffix = f":{group_key}" if group_key else ""
+
+    def _button(text: str, data: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=data)
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if group_key:
+        chosen = next((g for g in groups or [] if g["key"] == group_key), None)
+        if is_admin and chosen:
+            rows += pair_buttons(
+                [_button(f"👤 {e['name']}", f"qs:stu:{e['sid']}") for e in chosen["entries"][:40]]
+            )
+    else:
+        rows.append([_button(f"✅ {_lt('btn_debtors_all', lang)}", "debt_view:compact:0")])
+        rows += pair_buttons(
+            [
+                _button(f"📚 {g['name'] or '—'} ({g['count']})", f"debt_view:{mode}:0:{g['key']}")
+                for g in (groups or [])[:60]
+            ]
+        )
+    rows.append(
         [
-            InlineKeyboardButton(
-                text=f"✅ {compact_lbl}" if mode == "compact" else compact_lbl,
-                callback_data="debt_view:compact:0",
-            ),
-            InlineKeyboardButton(
-                text=f"✅ {detailed_lbl}" if mode == "detailed" else detailed_lbl,
-                callback_data="debt_view:detailed:0",
-            ),
+            _button(("✅ " if mode == m else "") + _lt(f"btn_debtors_{m}", lang), f"debt_view:{m}:0{suffix}")
+            for m in ("compact", "detailed")
         ]
-    ]
+    )
     if pages > 1:
         nav: list[InlineKeyboardButton] = []
         if page > 0:
-            nav.append(
-                InlineKeyboardButton(text="◀️", callback_data=f"debt_view:{mode}:{page - 1}")
-            )
-        nav.append(
-            InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="debt_view:noop")
-        )
+            nav.append(_button("◀️", f"debt_view:{mode}:{page - 1}{suffix}"))
+        nav.append(_button(f"{page + 1}/{pages}", "debt_view:noop"))
         if page < pages - 1:
-            nav.append(
-                InlineKeyboardButton(text="▶️", callback_data=f"debt_view:{mode}:{page + 1}")
-            )
+            nav.append(_button("▶️", f"debt_view:{mode}:{page + 1}{suffix}"))
         rows.append(nav)
-    rows.append(
-        [
-            InlineKeyboardButton(
-                text=_lt("btn_remind_debtors", lang),
-                callback_data="debt_remind_all",
-            )
-        ]
-    )
+    rows.append([_button(_lt("btn_remind_debtors", lang), f"debt_remind_all{suffix}")])
+    if group_key:
+        rows.append([_button(_lt("btn_debtors_back", lang), "debt_view:compact:0")])
+    elif is_admin:
+        rows.append([_button(t("btn_back", lang), "hub:pay")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -4022,7 +4118,9 @@ async def cmd_debtors_list(message: Message) -> None:
     pages = views["compact"]
     await message.answer(
         pages[0],
-        reply_markup=_debtors_view_kb("compact", 0, len(pages), lang),
+        reply_markup=_debtors_view_kb(
+            "compact", 0, len(pages), lang, views["groups"], is_admin=await _is_admin(user_id)
+        ),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -4035,7 +4133,7 @@ async def cb_debtors_view_toggle(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     parts = (callback.data or "").split(":")
-    if len(parts) != 3 or parts[1] not in {"compact", "detailed"}:
+    if len(parts) not in {3, 4} or parts[1] not in {"compact", "detailed"}:
         await callback.answer()
         return
     user_id = callback.from_user.id
@@ -4053,12 +4151,18 @@ async def cb_debtors_view_toggle(callback: CallbackQuery) -> None:
         await callback.message.edit_text(t("debtors_empty", lang))
         await callback.answer()
         return
-    pages = views[mode]
+    group_key = parts[3] if len(parts) == 4 else ""
+    pages = _view_pages(views, mode, group_key, lang)
+    if not pages:
+        # Everyone in that group has paid meanwhile: back to all groups.
+        group_key, pages = "", views[mode]
     page = min(page, len(pages) - 1)
     try:
         await callback.message.edit_text(
             pages[page],
-            reply_markup=_debtors_view_kb(mode, page, len(pages), lang),
+            reply_markup=_debtors_view_kb(
+                mode, page, len(pages), lang, views["groups"], group_key, await _is_admin(user_id)
+            ),
             parse_mode="HTML",
             disable_web_page_preview=True,
         )
@@ -4169,7 +4273,7 @@ def _format_parent_debt_reminder_text(
     )
 
 
-@router.callback_query(F.data == "debt_remind_all")
+@router.callback_query(F.data.startswith("debt_remind_all"))
 @delivery.reports_to_actor
 async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
     if not callback.from_user or not callback.message:
@@ -4184,6 +4288,10 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
     if not authorized:
         await callback.answer(t("link_group_no_permission", lang), show_alert=True)
         return
+    # "debt_remind_all:<group>" of a single-group list reminds that group only.
+    group_key = str(callback.data or "").partition(":")[2]
+    if group_key:
+        debtors = [d for d in debtors if debtor_group_key(d.get("Guruh")) == group_key]
     if not debtors:
         await callback.answer(t("debtors_empty", lang), show_alert=True)
         return

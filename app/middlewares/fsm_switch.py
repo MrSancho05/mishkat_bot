@@ -34,6 +34,19 @@ logger = logging.getLogger(__name__)
 # Every ReplyKeyboard menu button of Admin, Ustoz, Talaba, Ota-ona,
 # Kuzatuvchi and Guest (sub-menus included).
 _MAIN_MENU_KEYS = (
+    # Bottom tab bars
+    "tab_admin_today",
+    "tab_admin_pay",
+    "tab_admin_study",
+    "tab_admin_manage",
+    "tab_family_pay",
+    "tab_family_study",
+    "tab_profile",
+    "tab_teacher_attendance",
+    "tab_teacher_tasks",
+    "tab_teacher_groups",
+    "tab_observer_today",
+    "tab_observer_reports",
     # Admin home + sub-menus
     "menu_admin_attendance",
     "menu_admin_students",
@@ -140,6 +153,8 @@ FLOW_CALLBACK_PREFIXES: dict[str, tuple[str, ...]] = {
 # Top-level navigation / cross-feature buttons: never part of a form.
 NAVIGATION_CALLBACK_PREFIXES: tuple[str, ...] = (
     "main_menu",
+    "hub:",
+    "qs:",
     "main_role:",
     "groups_info:",
     "set_lang:",

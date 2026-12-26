@@ -1,6 +1,6 @@
 """
-Compact admin home, deduplicated ➕ Boshqa, and "🔄 Rolni almashtirish" on
-every role menu of admins / multi-role users only.
+"🔄 Rolni almashtirish" lives inside the hubs: never an extra row of the tab bar,
+offered to admins and multi-role users only.
 """
 
 import asyncio
@@ -8,12 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram.methods import SendMessage
 
 from app import config, database
-from app.keyboards import admin_menu_kb, admin_more_menu_kb, general_settings_kb, get_main_menu_kb
-from app.locales import button_texts, t
-from app.middlewares import MainAdminRoleSwitchMenuMiddleware
+from app.handlers import hubs
+from app.keyboards import general_settings_kb, get_main_menu_kb
+from app.locales import button_texts
 from app.services import keyboard_refresh, role_switch
 
 ADMIN = 9_440_001
@@ -47,52 +46,18 @@ def _rows(markup):
     return [[b.text for b in row] for row in markup.keyboard]
 
 
-def _sent(chat_id, markup):
-    seen = []
-
-    async def make_request(_bot, method):
-        seen.append(method)
-        return True
-
-    run(MainAdminRoleSwitchMenuMiddleware()(make_request, None, SendMessage(chat_id=chat_id, text="x", reply_markup=markup)))
-    return _rows(seen[0].reply_markup)
+SWITCH = "🔄 Rolni almashtirish"
 
 
-SWITCH = ["🔄 Rolni almashtirish"]
+def _hub(uid, screen):
+    _text, kb = run(hubs.render(uid, screen, "latn"))
+    return {b.text: b.callback_data for row in kb.inline_keyboard for b in row}
 
 
-def test_admin_home_is_a_compact_two_column_grid():
-    assert _rows(admin_menu_kb("latn")) == [
-        ["📋 Yo‘qlama", "💳 To‘lovlar & Qarz"],
-        ["👥 Talabalar & Zaxira", "📚 Guruhlar"],
-        ["👨‍🏫 Ustozlar", "📊 Hisobotlar"],
-        ["👥 Foydalanuvchilar", "➕ Boshqa"],
-    ]
-    assert _sent(ADMIN, admin_menu_kb("latn"))[-1] == SWITCH
-    for lang in ("latn", "cyrl"):
-        flat = [x for row in _rows(admin_menu_kb(lang)) for x in row]
-        assert t("btn_change_lang", lang) not in flat
-
-
-def test_boshqa_is_deduplicated_and_uses_general_settings():
-    for lang in ("latn", "cyrl"):
-        rows = _rows(admin_more_menu_kb(lang))
-        keys = [
-            ["menu_announcement", "menu_homework"],
-            ["menu_admin_manage_admins", "btn_admin_observers"],
-            ["menu_admin_courses", "btn_archive_group"],
-            ["menu_year_rollover", "menu_general_settings"],
-            ["menu_receipt_announce", "menu_blocked_users"],
-            ["btn_home"],
-        ]
-        assert rows == [[t(k, lang) for k in row] for row in keys]
-        flat = [x for row in rows for x in row]
-        assert not set(flat) & button_texts("menu_admin_users_status", "menu_profile", "btn_change_lang")
+def test_general_settings_card_is_unchanged():
     assert [b.text for r in general_settings_kb("latn").inline_keyboard for b in r] == [
         "👤 Ma'lumotlarim / o'zgartirish", "🌐 Til",
     ]
-    # Sub-menus never get the switch row.
-    assert SWITCH not in _sent(ADMIN, admin_more_menu_kb("latn"))
 
 
 def test_old_labels_still_match():
@@ -106,24 +71,30 @@ def test_old_labels_still_match():
 
 
 @pytest.mark.parametrize("admin", [ADMIN, SECOND_ADMIN])
-@pytest.mark.parametrize("role", ROLES)
-def test_admin_previewing_any_role_can_switch_back(admin, role):
-    for lang in ("latn", "cyrl"):
-        rows = _sent(admin, get_main_menu_kb(role, lang))
-        assert rows[-1][0] in button_texts("btn_role_switch") and len(rows[-1]) == 1
-        assert rows[:-1] == _rows(get_main_menu_kb(role, lang))
+def test_admin_previewing_any_role_can_switch_back(admin):
+    for screen in ("settings", "teach", "profile"):
+        if screen != "teach":  # reads Google Sheets: covered in test_app_navigation
+            assert _hub(admin, screen)[SWITCH] == "hub:go:role"
+    _text, kb = run(hubs.render_observer(admin, "obs", "latn"))
+    assert SWITCH in [b.text for row in kb.inline_keyboard for b in row]
 
 
-@pytest.mark.parametrize("uid,role", [(STUDENT, "student"), (PARENT, "parent"), (STUDENT, "teacher"), (PARENT, "observer")])
-def test_single_role_users_keyboards_are_unchanged(uid, role):
-    assert _sent(uid, get_main_menu_kb(role, "latn")) == _rows(get_main_menu_kb(role, "latn"))
+@pytest.mark.parametrize("uid", [STUDENT, PARENT])
+def test_single_role_users_have_no_switch(uid):
+    assert SWITCH not in _hub(uid, "profile")
+
+
+def test_the_switch_is_never_on_the_reply_keyboard():
+    for role in ROLES:
+        for lang in ("latn", "cyrl"):
+            flat = {x for row in _rows(get_main_menu_kb(role, lang, has_dual_role=True)) for x in row}
+            assert not flat & button_texts("btn_role_switch", "btn_change_lang", "menu_more")
 
 
 def test_multi_role_user_switches_only_between_own_roles():
     from app.handlers import start as S
 
-    rows = _sent(DUAL, get_main_menu_kb("student", "latn", has_dual_role=True))
-    assert rows[-1] == SWITCH and rows[:-1] == _rows(get_main_menu_kb("student", "latn"))
+    assert _hub(DUAL, "profile")[SWITCH] == "hub:go:role"
     assert run(role_switch.switchable_roles(DUAL)) == ("student", "parent")
 
     cb = SimpleNamespace(data="main_role:admin", from_user=SimpleNamespace(id=DUAL, full_name="D"),
@@ -138,10 +109,7 @@ def test_multi_role_user_switches_only_between_own_roles():
     assert cb.answer.await_args.kwargs.get("show_alert") is True
 
 
-def test_refresh_signature_includes_the_switch_row():
+def test_refreshed_keyboard_is_the_plain_tab_bar():
     run(database.upsert_user(SECOND_ADMIN, role="admin", full_name="A2"))
-    role, markup, sig = run(keyboard_refresh.expected_keyboard(SECOND_ADMIN))
-    assert _rows(markup)[-1] == SWITCH
-    assert sig != keyboard_refresh.compute_keyboard_signature(role, admin_menu_kb("latn"))
-    _role, plain, _sig = run(keyboard_refresh.expected_keyboard(STUDENT))
-    assert SWITCH not in _rows(plain)
+    _role, markup, _sig = run(keyboard_refresh.expected_keyboard(SECOND_ADMIN))
+    assert _rows(markup) == _rows(get_main_menu_kb("admin", "latn"))

@@ -1,7 +1,10 @@
 """
 👨‍🏫 Ustoz scope: a teacher may use EXACTLY 4 sections and nothing else.
 
-    📋 Yo‘qlama qilish · 📝 Dars mavzusi · 📚 Uyga vazifa · 💳 To‘lovni tasdiqlash
+    📋 Yo‘qlama · 📝 Dars mavzusi · 📚 Uyga vazifa · 💳 To‘lovni tasdiqlash
+
+They sit on 3 tabs: 📋 Yo'qlama, 📚 Vazifa (mavzu + vazifa) and 👥 Guruhlarim
+(own groups, read-only, + to‘lovni tasdiqlash).
 
 Everything that used to live in the teacher «➕ Boshqa» sub-menu (Oylik /
 Darslarim, Jadvalim, Mening guruhlarim, Talaba qo‘shish, Ma'lumotlarim, Til,
@@ -27,9 +30,13 @@ from app.locales import button_texts
 
 logger = logging.getLogger(__name__)
 
-# The only 4 main-menu sections of the Ustoz role (+ navigation that is always fine).
+# The main-menu sections of the Ustoz role (+ navigation that is always fine).
 TEACHER_ALLOWED_TEXTS: set[str] = button_texts(
     *TEACHER_MENU_KEYS,
+    "menu_teacher_attendance",
+    "menu_teacher_topic",
+    "menu_homework",
+    "menu_teacher_payments",
     "menu_lesson_topic",
     "btn_home",
     "btn_back",
@@ -56,6 +63,10 @@ TEACHER_BLOCKED_MENU_KEYS: tuple[str, ...] = (
     "menu_admin_cancel_lesson",
     "menu_admin_debtors",
     "menu_admin_money",
+    "tab_admin_today",
+    "tab_admin_pay",
+    "tab_admin_study",
+    "tab_admin_manage",
     "menu_admin_reports",
     "menu_admin_courses",
     "menu_admin_manage_teachers",
@@ -90,6 +101,8 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "stu_act:",
     "stu_field",
     "stu_edit",
+    "stu_start:",
+    "qs:",
     "stu_del",
     "stu_new_grp",
     "transfer_keep",

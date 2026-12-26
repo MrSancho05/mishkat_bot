@@ -94,32 +94,40 @@ class _State:
     async def get_data(self):
         return dict(self.data)
 
+    async def update_data(self, **kw):
+        self.data.update(kw)
+
+    async def set_state(self, _state):
+        self.cleared = False
+
     async def clear(self):
         self.cleared = True
 
 
-def test_button_confirm_time_only_sends_time_notice_without_dates(monkeypatch):
+def test_button_confirm_time_only_queues_the_notice_without_dates(monkeypatch):
     import app.handlers.groups_info as G
 
     sm, ws = _kids2(2, monkeypatch, datetime(2026, 12, 7, 9, 0, tzinfo=TZ))
     before = [list(r) for r in ws.rows]
     broadcasts: list[dict] = []
-    panels: list[str] = []
+    shown: list[str] = []
 
     async def fake_broadcast(bot, sheets, group_name, change_items, dates_list=None,
                              triggered_by_user_id=None):
         broadcasts.append({"items": change_items, "dates": dates_list})
         return 5
 
-    async def fake_panel(message, state, group_name, lang, edit=True, notice=""):
-        panels.append(notice)
+    async def edit_text(text, **_kw):
+        shown.append(text)
+
+    run(G.database.init_db())
+    run(G.database.take_group_pending_changes(1, "Кидс 2"))
 
     monkeypatch.setattr(G, "get_sheets_manager", lambda: sm)
     monkeypatch.setattr(G, "_is_admin", AsyncMock(return_value=True))
     monkeypatch.setattr(G, "get_user_lang", AsyncMock(return_value="latn"))
     monkeypatch.setattr(G.database, "set_group_lesson_time", AsyncMock())
     monkeypatch.setattr(G, "_broadcast_group_update", fake_broadcast)
-    monkeypatch.setattr(G, "_show_group_edit_panel", fake_panel)
 
     state = _State({
         "edit_group_name": "Кидс 2",
@@ -128,16 +136,17 @@ def test_button_confirm_time_only_sends_time_notice_without_dates(monkeypatch):
         "pending_sched_days_str": "Chor, Shan",
         "pending_sched_time": "Chor 15:00, Shan 15:00",
     })
-    cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=SimpleNamespace(), bot=None,
+    cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=SimpleNamespace(edit_text=edit_text), bot=None,
                          answer=AsyncMock())
     run(G.cb_edit_group_schedule_confirm(cb, state))
 
     assert ws.rows == before
-    assert broadcasts == [{
-        "items": [("Dars_Vaqti", "Chor 13:30, Shan 13:30", "Chor 15:00, Shan 15:00")],
+    assert broadcasts == []  # one message later, on «📢 Guruhga yuborish»
+    assert run(G.database.take_group_pending_changes(1, "Кидс 2")) == {
+        "items": [["Dars_Vaqti", "Chor 13:30, Shan 13:30", "Chor 15:00, Shan 15:00"]],
         "dates": None,
-    }]
-    assert "dars vaqti yangilandi" in panels[0] and "o‘zgarishsiz" in panels[0]
+    }
+    assert "Hozircha 1 ta" in shown[-1].replace("<b>", "").replace("</b>", "")
     G.database.set_group_lesson_time.assert_awaited_once_with("Кидс 2", "Chor 15:00, Shan 15:00")
 
 

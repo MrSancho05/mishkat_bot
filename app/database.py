@@ -976,6 +976,7 @@ AUDIT_PAYMENT_PARTIAL = "🟡 Qisman to'lov"
 AUDIT_STUDENT_DELETED = "🗑 Talaba o'chirildi"
 AUDIT_STUDENT_TO_RESERVE = "⏸ Zaxiraga o'tkazildi"
 AUDIT_STUDENT_RESTORED = "▶️ Darsga tiklandi"
+AUDIT_STUDENT_START = "📅 Boshlanish sanasi o'zgartirildi"
 AUDIT_GROUP_DELETED = "🗑 Guruh o'chirildi"
 AUDIT_GROUP_EDITED = "✏️ Guruh tahrirlandi"
 AUDIT_GROUP_FROZEN = "❄️ Guruh muzlatildi"
@@ -1464,6 +1465,17 @@ async def delete_cycle_overrides(
         await db.execute(
             "DELETE FROM student_cycle_overrides WHERE " + " AND ".join(clauses) + ";",
             params,
+        )
+        await db.commit()
+
+
+async def delete_cycle_override(student_id: str, group_name: str, cycle_title: str) -> None:
+    """This cycle is billed at the full monthly fee again."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM student_cycle_overrides "
+            "WHERE student_id = ? AND group_name = ? AND cycle_title = ?;",
+            (str(student_id).strip(), _override_group_key(group_name), str(cycle_title or "").strip()),
         )
         await db.commit()
 
@@ -6039,6 +6051,21 @@ async def has_cycle_fee_charge(group_name: str, cycle_title: str, student_id: st
             return (await cursor.fetchone()) is not None
 
 
+async def update_cycle_fee_charge(
+    group_name: str, cycle_title: str, student_id: str, amount: int
+) -> bool:
+    """New amount of an EXISTING charge (never adds one)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        cursor = await db.execute(
+            "UPDATE cycle_fee_charges SET amount = ? "
+            "WHERE group_key = ? AND cycle_title = ? AND student_id = ?;",
+            (int(amount), _lesson_key(group_name), str(cycle_title or "").strip(), str(student_id).strip()),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
 async def list_cycle_fee_charges(group_name: str, cycle_title: str) -> list[dict[str, Any]]:
     key = _lesson_key(group_name)
     async with aiosqlite.connect(DB_PATH) as db:
@@ -6506,6 +6533,27 @@ async def get_payment_receipt(receipt_id: int) -> Optional[dict[str, Any]]:
             return _receipt_row(await cur.fetchone())
 
 
+async def list_pending_receipts(limit: int = 30) -> list[dict[str, Any]]:
+    """Receipts still waiting for the card owner (oldest first)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_receipt_tables(db)
+        async with db.execute(
+            "SELECT * FROM payment_receipts WHERE status = 'pending' ORDER BY id LIMIT ?;", (int(limit),)
+        ) as cur:
+            return [row for r in await cur.fetchall() if (row := _receipt_row(r))]
+
+
+async def list_new_leads(limit: int = 30) -> list[dict[str, Any]]:
+    """Course applications nobody has contacted yet (oldest first)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM leads WHERE status = 'new' ORDER BY id LIMIT ?;", (int(limit),)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
 async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int, is_media: bool) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
@@ -6829,6 +6877,38 @@ def settle_enrollment_marks_sync(group_name: str, day_month: str, session: int =
         )
 
 
+def enrollment_marks_before_sync(
+    group_name: str, student_id: str, start: date
+) -> set[tuple[date, int]]:
+    """{(date, session)} of the bot's own joining ✅ marks before ``start``."""
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+        db.execute(_ENROLLMENT_MARKS_SQL)
+        rows = db.execute(
+            "SELECT lesson_date, session FROM enrollment_attendance "
+            "WHERE group_name = ? AND student_id = ? AND lesson_date < ?;",
+            (_lesson_key(group_name), str(student_id).strip(), start.isoformat()),
+        ).fetchall()
+    return {(date.fromisoformat(str(d)), int(s or 0)) for d, s in rows}
+
+
+def delete_enrollment_marks_sync(
+    group_name: str, student_id: str, lessons: list[tuple[date, int]]
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+        db.execute(_ENROLLMENT_MARKS_SQL)
+        db.executemany(
+            "DELETE FROM enrollment_attendance "
+            "WHERE group_name = ? AND student_id = ? AND lesson_date = ? AND session = ?;",
+            [(_lesson_key(group_name), str(student_id).strip(), d.isoformat(), int(s)) for d, s in lessons],
+        )
+
+
 async def get_enrollment_marks(group_name: str, student_id: str) -> list[str]:
     """ISO dates marked ✅ for the student when they joined the group."""
     async with aiosqlite.connect(DB_PATH) as db:
@@ -6924,3 +7004,55 @@ async def list_unreachable_users() -> list[dict[str, Any]]:
         {int(r["chat_id"]): str(r.get("bot_blocked_reason") or "") for r in rows},
         {int(r["chat_id"]): str(r.get("bot_blocked_at") or "") for r in rows},
     )
+
+
+# ----------------------------------------------------------------------
+# 📢 Group edits saved but not announced yet (one batch per admin + group)
+# ----------------------------------------------------------------------
+
+_PENDING_CHANGES_SQL = """
+CREATE TABLE IF NOT EXISTS group_pending_changes (
+    admin_id INTEGER NOT NULL,
+    group_key TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (admin_id, group_key)
+);
+"""
+
+
+async def get_group_pending_changes(admin_id: int, group_name: str) -> dict[str, Any]:
+    """{"items": [[field, old, new], ...], "dates": [...] | None}"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_PENDING_CHANGES_SQL)
+        async with db.execute(
+            "SELECT payload FROM group_pending_changes WHERE admin_id = ? AND group_key = ?;",
+            (int(admin_id), _lesson_key(group_name)),
+        ) as cur:
+            row = await cur.fetchone()
+    return json.loads(row[0]) if row else {"items": [], "dates": None}
+
+
+async def set_group_pending_changes(admin_id: int, group_name: str, payload: dict[str, Any]) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_PENDING_CHANGES_SQL)
+        await db.execute(
+            "INSERT OR REPLACE INTO group_pending_changes VALUES (?, ?, ?, ?);",
+            (int(admin_id), _lesson_key(group_name), json.dumps(payload, ensure_ascii=False),
+             now_tashkent().isoformat()),
+        )
+        await db.commit()
+
+
+async def take_group_pending_changes(admin_id: int, group_name: str) -> dict[str, Any]:
+    """Reads AND clears the batch; a second tap at the same moment gets nothing."""
+    payload = await get_group_pending_changes(admin_id, group_name)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "DELETE FROM group_pending_changes WHERE admin_id = ? AND group_key = ?;",
+            (int(admin_id), _lesson_key(group_name)),
+        )
+        await db.commit()
+        if not cur.rowcount:
+            return {"items": [], "dates": None}
+    return payload

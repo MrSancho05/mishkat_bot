@@ -25,7 +25,7 @@ from app import ai_assistant as ai
 from app import database
 from app.handlers import observers as observer_handlers
 from app.handlers import start as start_handlers
-from app.keyboards import admin_more_menu_kb, get_main_menu_kb
+from app.keyboards import get_main_menu_kb
 from app.locales import t
 from app.middlewares import ObserverMirrorRequestMiddleware, ObserverReadOnlyMiddleware
 from app.services import observers as obs
@@ -317,9 +317,7 @@ def test_observer_menu_and_role_label():
     assert t("role_observer", "latn") == "👁 Kuzatuvchi"
     assert t("role_observer", "cyrl") == "👁 Кузатувчи"
     labels = [b.text for row in get_main_menu_kb("observer", "latn").keyboard for b in row]
-    assert labels == ["📊 Kuzatuv holati", "🌐 Til"]
-    more = [b.text for row in admin_more_menu_kb("latn").keyboard for b in row]
-    assert "👁 Kuzatuvchilar" in more
+    assert labels == ["📊 Bugun", "📈 Hisobotlar"]
 
 
 def test_observer_is_read_only_and_has_no_ai(world):

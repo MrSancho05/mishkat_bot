@@ -1,11 +1,9 @@
 """
 Simplified role menus (Admin / Ustoz) and their small report screens.
 
-Admin: the main reply keyboard shows the essential buttons, and "➕ Boshqa" /
-"💳 To‘lovlar & Qarzdorlar" open reply sub-menus whose buttons are the original
-menu buttons (handled by their own routers exactly as before).
-Ustoz: exactly 4 buttons (Yo‘qlama, Dars mavzusi, Uyga vazifa, To‘lovni
-tasdiqlash) — there is no teacher "➕ Boshqa". "🏠 Asosiy menyu" returns home.
+The bottom tab bar and its inline hubs live in handlers/hubs.py; an old
+"➕ Boshqa" / "💳 To‘lovlar & Qarz" button still in someone's chat opens the
+matching hub. "🏠 Asosiy menyu" and /menu re-send the tab bar.
 """
 
 import asyncio
@@ -22,7 +20,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.config import DB_PATH
-from app.database import count_unreachable_users
 from app.database import (
     AUDIT_PAYMENT_CONFIRMED,
     AUDIT_PAYMENT_PARTIAL,
@@ -32,8 +29,6 @@ from app.database import (
 )
 from app.debt_view import format_uzs
 from app.keyboards import (
-    admin_money_menu_kb,
-    admin_more_menu_kb,
     get_main_menu_kb,
     teacher_menu_kb,
     year_rollover_kb,
@@ -294,20 +289,16 @@ async def cmd_more_menu(message: Message, state: FSMContext) -> None:
     await state.clear()
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    role = await _active_role(user_id)
     if await _is_admin(user_id):
-        markup = admin_more_menu_kb(lang, blocked=await count_unreachable_users())
-    elif role == "teacher":
-        # Ustoz: no ➕ Boshqa at all — only the 4 core buttons exist.
+        from app.handlers.hubs import open_screen
+
+        await open_screen(message, user_id, "manage", lang)
+    elif await _active_role(user_id) == "teacher":
         await message.answer(
             t("teacher_scope_blocked", lang),
             reply_markup=teacher_menu_kb(lang),
             parse_mode="HTML",
         )
-        return
-    else:
-        return
-    await message.answer(t("more_menu_title", lang), reply_markup=markup, parse_mode="HTML")
 
 
 @router.message(F.text.in_(HOME_TEXTS))
@@ -337,7 +328,9 @@ async def cmd_money_menu(message: Message, state: FSMContext) -> None:
         return
     await state.clear()
     lang = await get_user_lang(message.from_user.id)
-    await message.answer(t("money_menu_title", lang), reply_markup=admin_money_menu_kb(lang), parse_mode="HTML")
+    from app.handlers.hubs import open_screen
+
+    await open_screen(message, message.from_user.id, "pay", lang)
 
 
 def rollover_target_year(day: date) -> int:
@@ -407,12 +400,7 @@ async def cb_year_rollover(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@router.message(F.text.in_(REPORT_TEXTS))
-async def cmd_today_report(message: Message) -> None:
-    if not message.from_user or not await _is_admin(message.from_user.id):
-        return
-    lang = await get_user_lang(message.from_user.id)
-    wait = await message.answer(t("report_loading", lang))
+async def today_report_text(lang: str) -> str:
     day = today_tashkent()
     sheets = get_sheets_manager()
     try:
@@ -420,11 +408,19 @@ async def cmd_today_report(message: Message) -> None:
         students = await asyncio.to_thread(sheets.get_all_students)
         marked = await asyncio.to_thread(_marked_today_sync, groups, day)
         cash = summarize_cash(await _load_cash_rows(day), day)
-        text = build_today_report(lang, day, groups, marked, students, cash)
+        return build_today_report(lang, day, groups, marked, students, cash)
     except Exception:
         logger.exception("Today report failed")
-        text = t("error_friendly", lang)
-    await wait.edit_text(text, parse_mode="HTML")
+        return t("error_friendly", lang)
+
+
+@router.message(F.text.in_(REPORT_TEXTS))
+async def cmd_today_report(message: Message) -> None:
+    if not message.from_user or not await _is_admin(message.from_user.id):
+        return
+    lang = await get_user_lang(message.from_user.id)
+    wait = await message.answer(t("report_loading", lang))
+    await wait.edit_text(await today_report_text(lang), parse_mode="HTML")
 
 
 @router.message(F.text.in_(SALARY_TEXTS))

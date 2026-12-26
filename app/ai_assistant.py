@@ -595,6 +595,9 @@ class ToolContext:
         # draft card: {"confirm": bool, "all": bool}; the handler runs it with
         # the same atomic claim as the card buttons.
         self.pending_decision: Optional[dict[str, bool]] = None
+        # Admin just named a student / group / keyword: the handler opens the
+        # same action card as the typed quick search.
+        self.lookup: str = ""
         # Every tool dispatched this turn (name + key args) -> structured memory.
         self.turn_log: list[tuple[str, dict[str, Any]]] = []
         self._groups: Optional[list[dict[str, Any]]] = None
@@ -3226,6 +3229,15 @@ async def tool_open_menu_section(ctx: ToolContext, section: str = "") -> dict[st
     return {"opened": value, "note": "The bot shows this section to the user right now."}
 
 
+async def tool_open_action_card(ctx: ToolContext, query: str = "") -> dict[str, Any]:
+    """The quick-search card (attendance / payment / edit / remind buttons)."""
+    value = str(query or "").strip()
+    if not value:
+        return {"error": "query_required"}
+    ctx.lookup = value
+    return {"opened": value, "note": "The bot shows the card itself. Reply with nothing or one short line."}
+
+
 # ----------------------------------------------------------------------
 # Button-parity tools (voice): add student, cancel / extra lesson, group
 # settings, legacy paid, remind all, approvals, role toggle, rollover,
@@ -3737,6 +3749,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _schema({"section": {"type": "string", "enum": ["my_group", "schedule", "payments", "profile", "switch_role", "my_lessons", "my_groups"]}}, ["section"]),
         tool_open_menu_section,
     ),
+    "open_action_card": (_ADMIN, "The message ONLY names a student, a phone number, a group or one keyword (qarz, yo'qlama, chek, bugun, 'yo'qlama Kids') with no other request: opens its action card with buttons. query = those words.", _schema({"query": _S}, ["query"]), tool_open_action_card),
     "decide_pending_drafts": (_ALL, "Confirm or cancel the user's OPEN draft card(s) by voice: 'Ha' / 'Tasdiq' / 'Tasdiqla' -> decision='confirm'; 'Bekor' / 'Yo‘q, bekor' -> 'cancel'; 'Hammasini tasdiqla' / 'Hammasini bekor qil' -> scope='all'. Only when a draft card is waiting.", _schema({"decision": {"type": "string", "enum": ["confirm", "cancel"]}, "scope": {"type": "string", "enum": ["latest", "all"]}}, ["decision"]), tool_decide_pending_drafts),
     "switch_language": (_NON_TEACHER, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
     "call_person": (_ADMIN, "User wants to CALL someone ('telefon qil', 'qo'ng'iroq qil'): sends native call card(s). who: student | father | mother | parents | all (admins may also name a teacher).", _schema({"person": _S, "who": {"type": "string", "enum": ["student", "father", "mother", "parents", "all"]}}, ["person"]), tool_call_person),
@@ -4210,7 +4223,9 @@ class AiReply:
         menu_lang: Optional[str] = None,
         menu_sections: Optional[list[str]] = None,
         pending_decision: Optional[dict[str, bool]] = None,
+        lookup: str = "",
     ) -> None:
+        self.lookup = lookup
         self.pending_decision = pending_decision
         self.menu_lang = menu_lang
         self.menu_sections = menu_sections or []
@@ -4333,6 +4348,7 @@ async def ask(
         and not ctx.info_cards
         and not ctx.pending_decision
         and not ctx.menu_lang
+        and not ctx.lookup
     ):
         final_text = tr("empty_answer", lang)
     # Zero Russian, one script: the saved script wins (deterministic).
@@ -4355,6 +4371,7 @@ async def ask(
         ctx.menu_lang,
         ctx.menu_sections,
         ctx.pending_decision,
+        ctx.lookup,
     )
 
 

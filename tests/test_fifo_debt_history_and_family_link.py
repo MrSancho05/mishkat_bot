@@ -572,7 +572,7 @@ def test_admin_card_has_history_and_family_buttons():
     assert "fam:manage:S9" in [b.callback_data for row in linked.inline_keyboard for b in row]
     labels = [b.text for row in linked.inline_keyboard for b in row]
     assert "📜 To‘lov tarixi" in labels and "✏️ Qarindoshlik rolini o‘zgartirish / Uzish" in labels
-    assert len(TEACHER_MENU_KEYS) == 4  # non-regression: Ustoz keeps exactly 4 buttons
+    assert len(TEACHER_MENU_KEYS) == 3  # non-regression: Ustoz keeps exactly 3 tabs
 
 
 def test_ai_history_tool_for_admin_student_and_parent(env, monkeypatch):

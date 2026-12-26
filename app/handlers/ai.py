@@ -434,6 +434,11 @@ async def deliver_reply(
         await apply_draft_decision(
             message, reply.lang, confirm=bool(decision.get("confirm")), all_cards=bool(decision.get("all"))
         )
+    if getattr(reply, "lookup", ""):
+        from app.handlers.hubs import send_lookup
+
+        if not await send_lookup(message, state, user_id, reply.lookup):
+            await message.answer(ai.tr("empty_answer", reply.lang))
     for section in reply.menu_sections:
         try:
             await open_menu_section(message, state, role, section)

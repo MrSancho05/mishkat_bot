@@ -11,6 +11,8 @@ from app.services.delivery import DeliveryTrackingRequestMiddleware
 from app.database import init_db
 from app.errors import on_unhandled_error
 from app.handlers.ai import media_router as ai_media_router
+from app.handlers.hubs import router as hubs_router, search_router
+from app.handlers.student_start import router as student_start_router
 from app.handlers.blocked_users import router as blocked_users_router
 from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
@@ -34,7 +36,6 @@ from app.middlewares import (
     CallbackAnswerGuardRequestMiddleware,
     OutboundMessageSafetyRequestMiddleware,
     CallbackAutoAnswerMiddleware,
-    MainAdminRoleSwitchMenuMiddleware,
     CallbackDataShortenerRequestMiddleware,
     CallbackTokenResolverMiddleware,
     InFlightLockMiddleware,
@@ -47,7 +48,8 @@ from app.middlewares import (
     TeacherScopeMiddleware,
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
-from app.services import group_freeze
+from app.services import group_freeze, one_time_fixes
+from app.services.hub_nav import HubBackRequestMiddleware
 from app.services.deploy_notice import notify_admins_on_deploy
 from app.services.keyboard_refresh import (
     KeyboardRefreshMiddleware,
@@ -132,12 +134,12 @@ async def main() -> None:
     bot.session.middleware(ObserverMirrorRequestMiddleware())
     # 🚫 Final outcome of every send: blocked / unknown chats are remembered.
     bot.session.middleware(DeliveryTrackingRequestMiddleware())
-    # 🔄 Records every delivered main keyboard (sees it before the main-admin
-    # role-switch row is added) and gives stale users the fresh keyboard.
+    # 🔄 Records every delivered main keyboard and gives stale users the fresh one.
     bot.session.middleware(KeyboardRefreshRequestMiddleware())
     bot.session.middleware(CallbackDataShortenerRequestMiddleware())
     bot.session.middleware(CallbackAnswerGuardRequestMiddleware())
-    bot.session.middleware(MainAdminRoleSwitchMenuMiddleware())
+    # ⬅️ An edited hub card never loses its way back.
+    bot.session.middleware(HubBackRequestMiddleware())
     # Notes when a slow-button handler edited its own "⏳ Yuklanmoqda..." message.
     bot.session.middleware(LoadingTouchTrackerRequestMiddleware())
     # Innermost: logging, flood retries, HTML fallback, long-text split.
@@ -155,7 +157,7 @@ async def main() -> None:
     dp.message.outer_middleware(reachability)
     dp.callback_query.outer_middleware(reachability)
     dp.message.outer_middleware(activity_touch)
-    # 👁 Kuzatuvchi accounts are strictly read-only (status + language only).
+    # 👁 Kuzatuvchi accounts are strictly read-only (their two tabs + language only).
     dp.message.outer_middleware(observer_guard)
     # 👨‍🏫 Ustoz: only the 4 core sections (admins are never restricted).
     teacher_scope = TeacherScopeMiddleware()
@@ -192,6 +194,9 @@ async def main() -> None:
     dp.include_router(receipt_announce_router)
     dp.include_router(blocked_users_router)
     dp.include_router(ai_media_router)
+    # 📱 Bottom tabs and their inline hubs (before the older menu buttons:
+    # some new tab labels equal old ones).
+    dp.include_router(hubs_router)
     dp.include_router(start_router)
     # 👁 Kuzatuvchi: observer status + admin «👁 Kuzatuvchilar» panel.
     dp.include_router(observers_router)
@@ -205,11 +210,14 @@ async def main() -> None:
     dp.include_router(parent_join_router)
     dp.include_router(guest_router)
     dp.include_router(schedule_router)
+    dp.include_router(student_start_router)
     dp.include_router(students_router)
     dp.include_router(attendance_router)
     dp.include_router(payments_router)
     dp.include_router(announcements_router)
     dp.include_router(groups_info_router)
+    # 🔎 Idle admin text that IS a student / phone / group / keyword.
+    dp.include_router(search_router)
     # MUST stay last: the AI assistant only gets private text that no command,
     # menu button, callback or active FSM state handled above.
     dp.include_router(ai_router)
@@ -241,7 +249,7 @@ async def main() -> None:
     deploy_notice = asyncio.create_task(notify_admins_on_deploy(bot))
     # 🗓 Row 1 cycle banners follow the first lesson date (e.g. a stale
     # 'NOYABR 2026 (Sikl #1)' above 13.12 … becomes 'DEKABR 2026 (Sikl #1)').
-    cycle_title_heal = asyncio.create_task(_heal_cycle_titles())
+    cycle_title_heal = asyncio.create_task(_heal_and_fix(bot))
 
     try:
         await dp.start_polling(
@@ -256,6 +264,12 @@ async def main() -> None:
             if not task.done():
                 task.cancel()
         await bot.session.close()
+
+
+async def _heal_and_fix(bot: Bot) -> None:
+    # In this order: a one-time fix must see the final cycle titles.
+    await _heal_cycle_titles()
+    await one_time_fixes.run(bot, get_sheets_manager())
 
 
 async def _heal_cycle_titles() -> None:

@@ -12,7 +12,8 @@ from app import ai_assistant, config, database, scheduler  # noqa: F401
 from app.handlers import start  # noqa: F401
 from app.handlers import blocked_users as B
 from app.handlers import receipt_announce as A
-from app.keyboards import BLOCKED_BUTTON_RE, admin_more_menu_kb
+from app.keyboards import BLOCKED_BUTTON_RE
+from app.locales import t
 from app.middlewares import ReachabilityMiddleware
 from app.middlewares.fsm_switch import is_menu_button
 from app.services import delivery, observers  # noqa: F401
@@ -208,11 +209,10 @@ def test_list_for_admin_only_with_empty_state(people):
         assert "huquqi yo‘q" in texts(bot, uid)[0] and "Karim" not in texts(bot, uid)[0]
 
 
-def test_button_shows_the_live_count_and_stays_a_menu_button():
+def test_old_buttons_with_a_live_count_stay_menu_buttons():
     for lang in ("latn", "cyrl"):
         for count in (0, 3):
-            label = [b.text for row in admin_more_menu_kb(lang, blocked=count).keyboard for b in row
-                     if b.text.startswith("🚫")][0]
+            label = t("menu_blocked_users", lang) + (f" ({count})" if count else "")
             assert re.match(BLOCKED_BUTTON_RE, label) and is_menu_button(label)
             assert label.endswith("(3)") is bool(count)
 

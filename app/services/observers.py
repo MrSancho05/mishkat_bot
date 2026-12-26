@@ -286,7 +286,7 @@ async def status_text(telegram_id: int, lang: str) -> str:
 
 
 def _transient_texts() -> frozenset[str]:
-    """AI "thinking" bubble stages: replaced by the real answer via an edit."""
+    """AI "thinking" stages and the hubs' "⏳": replaced by the real answer via an edit."""
     global _TRANSIENT_TEXTS
     if _TRANSIENT_TEXTS is None:
         values: set[str] = set()
@@ -298,6 +298,12 @@ def _transient_texts() -> frozenset[str]:
                     values.add(ai_assistant.tr(key, lang))
         except Exception:
             logger.debug("thinking texts unavailable", exc_info=True)
+        try:
+            from app.handlers.hubs import TEXTS as hub_texts
+
+            values.update(table["loading"] for table in hub_texts.values())
+        except Exception:
+            logger.debug("hub texts unavailable", exc_info=True)
         _TRANSIENT_TEXTS = frozenset(v for v in values if v)
     return _TRANSIENT_TEXTS
 

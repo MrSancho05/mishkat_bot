@@ -1259,19 +1259,12 @@ async def _welcome_menu_text(
     sheets_mgr: Optional[SheetsManager] = None,
 ) -> str:
     """
-    Login greeting. Parents get their SPECIFIC role confirmation
-    ("🧔 Siz Otasi sifatida tizimga kirdingiz!" / "🧕 Siz Onasi sifatida ...")
-    instead of the generic "ota-ona".
+    Login greeting ("👨‍👩‍👧 Siz Ota-ona sifatida tizimga kirdingiz!" for both parents).
     """
     if role == "observer":
         return t("observer_welcome", lang, name=html.escape(name))
     if role == "parent":
-        p_type = await _resolve_parent_type(user_id, sheets_mgr or get_sheets_manager())
-        return t(
-            "welcome_menu_mother" if p_type == "mother" else "welcome_menu_father",
-            lang,
-            name=html.escape(name),
-        )
+        return t("welcome_menu_parent", lang, name=html.escape(name))
     return t(
         "welcome_menu",
         lang,

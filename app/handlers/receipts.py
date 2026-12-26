@@ -1119,6 +1119,10 @@ async def _decide(callback: CallbackQuery, action: Any, done_key: str) -> None:
     res = await action(callback.bot, receipt_id, callback.from_user.id, callback.from_user.full_name or "")
     if res.get("ok"):
         await callback.answer(R.tx(done_key))
+        # Pressed on the 🧾 Cheklar copy, not in the topic: its buttons are done too.
+        receipt = await database.get_payment_receipt(receipt_id) or {}
+        if callback.message and callback.message.message_id != int(receipt.get("log_message_id") or 0):
+            await _drop_buttons(callback.message)
         return
     reason = str(res.get("reason") or "")
     if reason == "partial":

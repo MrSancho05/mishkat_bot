@@ -227,7 +227,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "observer_readonly": (
             "👁 Siz <b>Kuzatuvchi</b> rejimidasiz: bu rol faqat o‘qish uchun.\n"
             "Ustoz, talaba va ota-onalarga yuborilgan xabarlar nusxasi sizga avtomatik keladi.\n"
-            "Mavjud bo‘limlar: «📊 Kuzatuv holati» va «🌐 Til»."
+            "Mavjud bo‘limlar: «📊 Bugun» va «📈 Hisobotlar»."
         ),
         "observer_welcome": (
             "Assalomu alaykum, <b>{name}</b>!\n"
@@ -289,14 +289,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "Siz tizimga <b>{role}</b> sifatida kirdingiz.\n"
             "Kerakli bo‘limni tanlang:"
         ),
-        "welcome_menu_father": (
+        "welcome_menu_parent": (
             "Assalomu alaykum, <b>{name}</b>!\n"
-            "🧔 Siz Otasi sifatida tizimga kirdingiz!\n"
-            "Kerakli bo‘limni tanlang:"
-        ),
-        "welcome_menu_mother": (
-            "Assalomu alaykum, <b>{name}</b>!\n"
-            "🧕 Siz Onasi sifatida tizimga kirdingiz!\n"
+            "👨‍👩‍👧 Siz Ota-ona sifatida tizimga kirdingiz!\n"
             "Kerakli bo‘limni tanlang:"
         ),
         "profile_role_pick": (
@@ -823,6 +818,18 @@ TEXTS: dict[str, dict[str, str]] = {
             "💰 Oylik to‘lov: <b>{price}</b>\n\n"
             "Qaysi ma'lumotni o‘zgartirmoqchisiz?"
         ),
+        "grp_pending_prompt": (
+            "✅ Saqlandi! Hozircha <b>{count} ta</b> o‘zgarish yig‘ildi.\n{changes}\n\n"
+            "Yana boshqa ma’lumotni yangilaysizmi?"
+        ),
+        "btn_grp_pending_more": "✏️ Yana tahrirlash",
+        "btn_grp_pending_send": "📢 Guruhga yuborish ({count})",
+        "btn_grp_pending_quiet": "🔕 Xabarsiz yakunlash",
+        "grp_pending_sent": (
+            "📢 <b>{group}</b>: {count} ta o‘zgarish bitta xabarda yuborildi.\n"
+            "📨 Yetkazildi: <b>{sent} ta</b>"
+        ),
+        "grp_pending_quiet_done": "🔕 <b>{group}</b>: o‘zgarishlar saqlandi, xabar yuborilmadi.",
         "group_edit_saved": "✅ <b>{group}</b> guruhi ma'lumotlari yangilandi!",
         "btn_group_price": "💰 To‘lov summasi",
         "btn_group_full_update": "🔄 To‘liq yangilash",
@@ -974,6 +981,19 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Rolni almashtirish",
+        # Bottom tab bar (reply keyboard) of every role
+        "tab_admin_today": "📋 Bugun",
+        "tab_admin_pay": "💳 To'lovlar",
+        "tab_admin_study": "📚 O'quv",
+        "tab_admin_manage": "⚙️ Boshqaruv",
+        "tab_family_pay": "💳 To'lov & Chek",
+        "tab_family_study": "📊 Davomat & Dars",
+        "tab_profile": "👤 Profil",
+        "tab_teacher_attendance": "📋 Yo'qlama",
+        "tab_teacher_tasks": "📚 Vazifa",
+        "tab_teacher_groups": "👥 Guruhlarim",
+        "tab_observer_today": "📊 Bugun",
+        "tab_observer_reports": "📈 Hisobotlar",
         "menu_more": "➕ Boshqa",
         "menu_admin_users_status": "👥 Foydalanuvchilar",
         "menu_general_settings": "⚙️ Umumiy sozlamalar",
@@ -985,12 +1005,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_admin_money": "💳 To‘lovlar & Qarz",
         "btn_attach_receipt": "📎 Chek biriktirish",
         "menu_admin_reports": "📊 Hisobotlar",
-        "more_menu_title": "➕ <b>Qo‘shimcha bo‘limlar</b>\nKerakli bo‘limni tanlang. Qaytish: «🏠 Asosiy menyu».",
-        "money_menu_title": "💳 <b>To‘lovlar & Qarzdorlar</b>\nTo‘lovni tasdiqlash, chek biriktirish yoki qarzdorlar ro‘yxati.\n\n📎 Chekni (rasm yoki PDF) to‘g‘ridan-to‘g‘ri botga yuborsangiz ham bo‘ladi.",
         "home_menu_title": "🏠 Asosiy menyu",
         "teacher_scope_blocked": (
             "🔒 Bu bo‘lim Ustoz menyusida mavjud emas.\n"
-            "Ustoz uchun faqat 4 ta bo‘lim ochiq: 📋 Yo‘qlama qilish, 📝 Dars mavzusi, "
+            "Ustoz uchun ochiq bo‘limlar: 📋 Yo‘qlama, 📝 Dars mavzusi, "
             "📚 Uyga vazifa, 💳 To‘lovni tasdiqlash.\n"
             "Boshqa masalalar bo‘yicha administratorga murojaat qiling."
         ),
@@ -1452,6 +1470,28 @@ TEXTS: dict[str, dict[str, str]] = {
             "👤 Talaba: <b>{student_name}</b>\n\n"
             "Talaba qaysi holatda qo‘shiladi?"
         ),
+        "btn_start_change": "📅 Boshlanish sanasini o‘zgartirish",
+        "btn_start_from_cycle": "🔄 Sikl boshidan hisoblash",
+        "start_pick": (
+            "📅 <b>{name}</b> · {group}\n\n"
+            "Hozir: <b>{start}</b> dan · {amount}\n\n"
+            "Qaysi darsdan boshlab hisoblaymiz? Tugmani bosing yoki sanani yozing (masalan 20.12.2026)."
+        ),
+        "start_done": (
+            "✅ <b>{name}</b> · {group}\n\n"
+            "📅 Boshlanish: {old_date} → <b>{new_date}</b>\n"
+            "💰 Shu sikl uchun: {old_amount} → <b>{new_amount}</b>\n"
+            "💳 Jami qarzi: {old_debt} → <b>{new_debt}</b>"
+        ),
+        "start_cleared": "🧹 Davomat olib tashlandi: {dates}",
+        "start_err_no_cycle": "⚠️ Talaba guruhning joriy siklida topilmadi. Hech narsa o‘zgarmadi.",
+        "start_err_after_end": "⚠️ Bu sana joriy sikldan keyin. Hech narsa o‘zgarmadi.",
+        "start_err_paid": (
+            "⚠️ Bu sikl uchun to‘lov tasdiqlangan, shuning uchun summa o‘zgarmadi. "
+            "Avval to‘lovni qaytaring (↩️), keyin sanani o‘zgartiring."
+        ),
+        "start_err_overpaid": "⚠️ Talaba bu sikl uchun yangi summadan ko‘p to‘lagan. Hech narsa o‘zgarmadi.",
+        "start_err_date": "⚠️ Sanani shunday yozing: 20.12.2026",
         "start_marked_dates": "📅 Davomat ✅ belgilandi: <b>{dates}</b>",
         "start_mark_failed": "⚠️ Talaba guruhga o‘tkazildi, lekin davomatni avtomatik belgilab bo‘lmadi. Uni qo‘lda belgilang.",
         "start_marked_none": "📅 O‘tgan darslar belgilanmadi, davomat bugundan hisoblanadi.",
@@ -1952,7 +1992,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "observer_readonly": (
             "👁 Сиз <b>Кузатувчи</b> режимидасиз: бу рол фақат ўқиш учун.\n"
             "Устоз, талаба ва ота-оналарга юборилган хабарлар нусхаси сизга автоматик келади.\n"
-            "Мавжуд бўлимлар: «📊 Кузатув ҳолати» ва «🌐 Тил»."
+            "Мавжуд бўлимлар: «📊 Бугун» ва «📈 Ҳисоботлар»."
         ),
         "observer_welcome": (
             "Ассалому алайкум, <b>{name}</b>!\n"
@@ -2014,14 +2054,9 @@ TEXTS: dict[str, dict[str, str]] = {
             "Сиз тизимга <b>{role}</b> сифатида кирдингиз.\n"
             "Керакли бўлимни танланг:"
         ),
-        "welcome_menu_father": (
+        "welcome_menu_parent": (
             "Ассалому алайкум, <b>{name}</b>!\n"
-            "🧔 Сиз Отаси сифатида тизимга кирдингиз!\n"
-            "Керакли бўлимни танланг:"
-        ),
-        "welcome_menu_mother": (
-            "Ассалому алайкум, <b>{name}</b>!\n"
-            "🧕 Сиз Онаси сифатида тизимга кирдингиз!\n"
+            "👨‍👩‍👧 Сиз Ота-она сифатида тизимга кирдингиз!\n"
             "Керакли бўлимни танланг:"
         ),
         "profile_role_pick": (
@@ -2548,6 +2583,18 @@ TEXTS: dict[str, dict[str, str]] = {
             "💰 Ойлик тўлов: <b>{price}</b>\n\n"
             "Қайси маълумотни ўзгартирмоқчисиз?"
         ),
+        "grp_pending_prompt": (
+            "✅ Сақланди! Ҳозирча <b>{count} та</b> ўзгариш йиғилди.\n{changes}\n\n"
+            "Яна бошқа маълумотни янгилайсизми?"
+        ),
+        "btn_grp_pending_more": "✏️ Яна таҳрирлаш",
+        "btn_grp_pending_send": "📢 Гуруҳга юбориш ({count})",
+        "btn_grp_pending_quiet": "🔕 Хабарсиз якунлаш",
+        "grp_pending_sent": (
+            "📢 <b>{group}</b>: {count} та ўзгариш битта хабарда юборилди.\n"
+            "📨 Етказилди: <b>{sent} та</b>"
+        ),
+        "grp_pending_quiet_done": "🔕 <b>{group}</b>: ўзгаришлар сақланди, хабар юборилмади.",
         "group_edit_saved": "✅ <b>{group}</b> гуруҳи маълумотлари янгиланди!",
         "btn_group_price": "💰 Тўлов суммаси",
         "btn_group_full_update": "🔄 Тўлиқ янгилаш",
@@ -2699,6 +2746,19 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         # Main admin role switcher
         "btn_role_switch": "🔄 Ролни алмаштириш",
+        # Bottom tab bar (reply keyboard) of every role
+        "tab_admin_today": "📋 Бугун",
+        "tab_admin_pay": "💳 Тўловлар",
+        "tab_admin_study": "📚 Ўқув",
+        "tab_admin_manage": "⚙️ Бошқарув",
+        "tab_family_pay": "💳 Тўлов & Чек",
+        "tab_family_study": "📊 Давомат & Дарс",
+        "tab_profile": "👤 Профил",
+        "tab_teacher_attendance": "📋 Йўқлама",
+        "tab_teacher_tasks": "📚 Вазифа",
+        "tab_teacher_groups": "👥 Гуруҳларим",
+        "tab_observer_today": "📊 Бугун",
+        "tab_observer_reports": "📈 Ҳисоботлар",
         "menu_more": "➕ Бошқа",
         "menu_admin_users_status": "👥 Фойдаланувчилар",
         "menu_general_settings": "⚙️ Умумий созламалар",
@@ -2710,12 +2770,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "menu_admin_money": "💳 Тўловлар & Қарз",
         "btn_attach_receipt": "📎 Чек бириктириш",
         "menu_admin_reports": "📊 Ҳисоботлар",
-        "more_menu_title": "➕ <b>Қўшимча бўлимлар</b>\nКеракли бўлимни танланг. Қайтиш: «🏠 Асосий меню».",
-        "money_menu_title": "💳 <b>Тўловлар & Қарздорлар</b>\nТўловни тасдиқлаш, чек бириктириш ёки қарздорлар рўйхати.\n\n📎 Чекни (расм ёки PDF) тўғридан-тўғри ботга юборсангиз ҳам бўлади.",
         "home_menu_title": "🏠 Асосий меню",
         "teacher_scope_blocked": (
             "🔒 Бу бўлим Устоз менюсида мавжуд эмас.\n"
-            "Устоз учун фақат 4 та бўлим очиқ: 📋 Йўқлама қилиш, 📝 Дарс мавзуси, "
+            "Устоз учун очиқ бўлимлар: 📋 Йўқлама, 📝 Дарс мавзуси, "
             "📚 Уйга вазифа, 💳 Тўловни тасдиқлаш.\n"
             "Бошқа масалалар бўйича администраторга мурожаат қилинг."
         ),
@@ -3175,6 +3233,28 @@ TEXTS: dict[str, dict[str, str]] = {
             "👤 Талаба: <b>{student_name}</b>\n\n"
             "Талаба қайси ҳолатда қўшилади?"
         ),
+        "btn_start_change": "📅 Бошланиш санасини ўзгартириш",
+        "btn_start_from_cycle": "🔄 Сикл бошидан ҳисоблаш",
+        "start_pick": (
+            "📅 <b>{name}</b> · {group}\n\n"
+            "Ҳозир: <b>{start}</b> дан · {amount}\n\n"
+            "Қайси дарсдан бошлаб ҳисоблаймиз? Тугмани босинг ёки санани ёзинг (масалан 20.12.2026)."
+        ),
+        "start_done": (
+            "✅ <b>{name}</b> · {group}\n\n"
+            "📅 Бошланиш: {old_date} → <b>{new_date}</b>\n"
+            "💰 Шу сикл учун: {old_amount} → <b>{new_amount}</b>\n"
+            "💳 Жами қарзи: {old_debt} → <b>{new_debt}</b>"
+        ),
+        "start_cleared": "🧹 Давомат олиб ташланди: {dates}",
+        "start_err_no_cycle": "⚠️ Талаба гуруҳнинг жорий сиклида топилмади. Ҳеч нарса ўзгармади.",
+        "start_err_after_end": "⚠️ Бу сана жорий сиклдан кейин. Ҳеч нарса ўзгармади.",
+        "start_err_paid": (
+            "⚠️ Бу сикл учун тўлов тасдиқланган, шунинг учун сумма ўзгармади. "
+            "Аввал тўловни қайтаринг (↩️), кейин санани ўзгартиринг."
+        ),
+        "start_err_overpaid": "⚠️ Талаба бу сикл учун янги суммадан кўп тўлаган. Ҳеч нарса ўзгармади.",
+        "start_err_date": "⚠️ Санани шундай ёзинг: 20.12.2026",
         "start_marked_dates": "📅 Давомат ✅ белгиланди: <b>{dates}</b>",
         "start_mark_failed": "⚠️ Талаба гуруҳга ўтказилди, лекин давоматни автоматик белгилаб бўлмади. Уни қўлда белгиланг.",
         "start_marked_none": "📅 Ўтган дарслар белгиланмади, давомат бугундан ҳисобланади.",

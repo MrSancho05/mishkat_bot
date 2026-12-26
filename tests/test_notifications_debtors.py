@@ -437,14 +437,14 @@ def test_debtor_cards_layout(lang):
         assert "Киритилмаган" in page
     assert "━━━━━━━━━━━━━━━━━━━━" in page
     cards = page.split("━━━━━━━━━━━━━━━━━━━━")[1].strip().split("\n\n")
-    assert len(cards) == 2  # one blank line between students
-    first = cards[0].split("\n")
+    assert len(cards) == 3  # group header, then one blank line between students
+    assert cards[0].startswith("📚 <b>Kids &amp; 2</b> · ") and "600,000 " in cards[0]
+    first = cards[1].split("\n")
     assert first[0] == "<b>1.</b> 👤 <b>Talaba 1 &lt;x&gt;</b>"
-    assert first[1].endswith("Kids &amp; 2")
-    assert "12.11 - 10.12 (Sikl #3)" in first[2]
-    assert "<b>300,000 " in first[3]
-    assert "+998901112233" in first[4]
-    assert len(first) == 5  # name, group, month, debt, phone: each on its own line
+    assert "12.11 - 10.12 (Sikl #3)" in first[1]
+    assert "<b>300,000 " in first[2]
+    assert "+998901112233" in first[3]
+    assert len(first) == 4  # name, month, debt, phone: each on its own line
 
 
 def test_debtor_cards_paginate_under_telegram_limit():

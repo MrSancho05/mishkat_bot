@@ -1,8 +1,8 @@
 """
-👨‍🏫 Ustoz role = EXACTLY 4 buttons: 📋 Yo‘qlama qilish · 📝 Dars mavzusi ·
-📚 Uyga vazifa · 💳 To‘lovni tasdiqlash. No «➕ Boshqa», no sub-menus, no
-removed features via typed labels / old inline buttons / Voice AI tools.
-Admin (incl. its ➕ Boshqa), Talaba, Ota-ona and Kuzatuvchi stay unchanged.
+👨‍🏫 Ustoz role = EXACTLY 3 tabs (📋 Yo'qlama · 📚 Vazifa · 👥 Guruhlarim) over
+the same 4 sections: yo‘qlama, dars mavzusi, uyga vazifa, to‘lovni tasdiqlash.
+No removed features via typed labels / old inline buttons / Voice AI tools.
+Admin, Talaba, Ota-ona and Kuzatuvchi are never restricted.
 """
 
 import asyncio
@@ -10,7 +10,6 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from aiogram.methods import SendMessage
 from aiogram.types import (
     CallbackQuery,
     Chat,
@@ -30,8 +29,6 @@ from app.handlers.payments import PAYMENT_CONFIRM_MENU_TEXTS
 from app.handlers.schedule import TOPIC_MENU_TEXTS
 from app.keyboards import (
     TEACHER_MENU_KEYS,
-    admin_menu_kb,
-    admin_more_menu_kb,
     get_main_menu_kb,
     observer_menu_kb,
     parent_menu_kb,
@@ -39,7 +36,7 @@ from app.keyboards import (
     teacher_menu_kb,
 )
 from app.locales import button_texts, t
-from app.middlewares import MainAdminRoleSwitchMenuMiddleware, TeacherScopeMiddleware
+from app.middlewares import TeacherScopeMiddleware
 from app.teacher_scope import (
     TEACHER_BLOCKED_TEXTS,
     is_restricted_teacher,
@@ -52,6 +49,11 @@ ADMIN = 1  # conftest: ADMIN_IDS=1 (main admin)
 TEACHER, STUDENT, PARENT, GUEST = 9201, 9202, 9203, 9204
 DYN_ADMIN_TEACHER = 9205
 OBSERVER = 9300
+
+TABS = {
+    "latn": ["📋 Yo'qlama", "📚 Vazifa", "👥 Guruhlarim"],
+    "cyrl": ["📋 Йўқлама", "📚 Вазифа", "👥 Гуруҳларим"],
+}
 
 FOUR_LATN = ["📋 Yo‘qlama qilish", "📝 Dars mavzusi", "📚 Uyga vazifa", "💳 To‘lovni tasdiqlash"]
 FOUR_CYRL = ["📋 Йўқлама қилиш", "📝 Дарс мавзуси", "📚 Уйга вазифа", "💳 Тўловни тасдиқлаш"]
@@ -164,19 +166,18 @@ def _run_guard(event, state=None):
 
 
 # ----------------------------------------------------------------------
-# 1. Keyboard: exactly 4 buttons, latn + cyrl, no Boshqa
+# 1. Keyboard: exactly 3 tabs, latn + cyrl, no Boshqa
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("lang,expected", [("latn", FOUR_LATN), ("cyrl", FOUR_CYRL)])
-def test_teacher_keyboard_has_exactly_four_buttons(lang, expected):
+@pytest.mark.parametrize("lang,expected", list(TABS.items()))
+def test_teacher_keyboard_has_exactly_three_tabs(lang, expected):
     for kb in (teacher_menu_kb(lang), get_main_menu_kb("teacher", lang)):
         labels = _labels(kb)
         assert labels == expected
-        assert len(labels) == 4
         assert t("menu_more", lang) not in labels
         for removed in (
-            "menu_teacher_groups", "menu_teacher_salary", "menu_teacher_add_student",
+            "menu_teacher_salary", "menu_teacher_add_student",
             "menu_teacher_schedule", "menu_teacher_debtors", "menu_profile", "btn_change_lang",
             "btn_home", "menu_announcement",
         ):
@@ -193,9 +194,9 @@ def test_boshqa_and_teacher_more_menu_are_gone():
 
 
 def test_pure_script_labels():
-    for label in FOUR_LATN:
+    for label in FOUR_LATN + TABS["latn"]:
         assert not any("Ѐ" <= ch <= "ӿ" for ch in label)
-    for label in FOUR_CYRL:
+    for label in FOUR_CYRL + TABS["cyrl"]:
         assert not any("a" <= ch.lower() <= "z" for ch in label)
     blocked = t("teacher_scope_blocked", "cyrl")
     assert not any("a" <= ch.lower() <= "z" for ch in blocked)
@@ -223,7 +224,7 @@ def test_four_buttons_route_to_their_flows():
 
 def test_guard_lets_the_four_flows_through_for_teacher(world):
     bot = FakeBot()
-    for label in FOUR_LATN + FOUR_CYRL + [t("btn_home", "latn"), t("btn_cancel", "latn"), "/start", "Kids 2 hamma keldi"]:
+    for label in FOUR_LATN + FOUR_CYRL + TABS["latn"] + TABS["cyrl"] + [t("btn_home", "latn"), t("btn_cancel", "latn"), "/start", "Kids 2 hamma keldi"]:
         assert _run_guard(_msg(bot, TEACHER, label), FakeState()) == [label]
     for data in (
         "att_grp:0", "att_toggle:3", "att_date:12.12", "att_cancel_today:x", "att_extra:x",
@@ -265,10 +266,13 @@ def test_removed_buttons_are_blocked_for_teacher(world):
             assert _run_guard(_msg(bot, TEACHER, label), state) == [], label
             assert "Ustoz menyusida mavjud emas" in bot.texts()[-1]
             markup = bot.sent[-1].reply_markup
-            assert _labels(markup) == FOUR_LATN
-    # Legacy labels of old keyboards are blocked too.
-    bot = FakeBot()
-    assert _run_guard(_msg(bot, TEACHER, "👥 Guruhlarim"), FakeState()) == []
+            assert _labels(markup) == TABS["latn"]
+    # Admin tabs are not a way in either.
+    for lang in ("latn", "cyrl"):
+        for key in ("tab_admin_today", "tab_admin_pay", "tab_admin_study", "tab_admin_manage"):
+            if t(key, lang) in button_texts("menu_teacher_payments"):
+                continue  # "💳 Тўловлар" was once the teachers' own payment button
+            assert _run_guard(_msg(FakeBot(), TEACHER, t(key, lang)), FakeState()) == []
 
 
 @pytest.mark.parametrize(
@@ -301,7 +305,7 @@ def test_teacher_boshqa_handler_never_opens_a_submenu(world):
     bot = FakeBot()
     asyncio.run(menus.cmd_more_menu(_msg(bot, TEACHER, "➕ Boshqa"), FakeState()))
     assert "Ustoz menyusida mavjud emas" in bot.texts()[-1]
-    assert _labels(bot.sent[-1].reply_markup) == FOUR_LATN
+    assert _labels(bot.sent[-1].reply_markup) == TABS["latn"]
 
 
 def test_teacher_cannot_switch_language_by_quick_command(world):
@@ -375,16 +379,11 @@ def test_main_admin_in_teacher_mode_keeps_role_switch():
 # ----------------------------------------------------------------------
 
 
-def test_admin_menu_and_boshqa_unchanged(world):
-    admin_labels = _labels(admin_menu_kb("latn"))
-    assert t("menu_more", "latn") in admin_labels and t("btn_change_lang", "latn") not in admin_labels
-    more = _labels(admin_more_menu_kb("latn"))
-    for key in ("menu_announcement", "menu_homework", "menu_admin_manage_admins", "btn_archive_group",
-                "menu_admin_courses", "menu_general_settings", "btn_admin_observers", "menu_year_rollover", "btn_home"):
-        assert t(key, "latn") in more
+def test_old_boshqa_button_opens_the_admin_hub(world):
     bot = FakeBot()
     asyncio.run(menus.cmd_more_menu(_msg(bot, ADMIN, "➕ Boshqa"), FakeState()))
-    assert _labels(bot.sent[-1].reply_markup) == more
+    datas = [b.callback_data for row in bot.sent[-1].reply_markup.inline_keyboard for b in row]
+    assert datas == ["hub:ann", "hub:go:report", "hub:go:users", "hub:settings"]
     # The guard never touches admins (main admin, also in Ustoz mode, and dynamic admins).
     assert asyncio.run(is_restricted_teacher(ADMIN)) is False
     assert asyncio.run(is_restricted_teacher(DYN_ADMIN_TEACHER)) is False
@@ -408,30 +407,11 @@ def test_main_admin_switched_to_teacher_is_not_restricted(world):
     assert _run_guard(_msg(bot, ADMIN, t("menu_profile", "latn")), FakeState()) == [t("menu_profile", "latn")]
 
 
-def test_main_admin_gets_role_switch_row_on_teacher_menu():
-    mw = MainAdminRoleSwitchMenuMiddleware()
-    seen: list = []
-
-    async def make_request(_bot, method):
-        seen.append(method)
-        return True
-
-    for chat_id in (ADMIN, TEACHER):
-        asyncio.run(mw(make_request, None, SendMessage(chat_id=chat_id, text="x", reply_markup=teacher_menu_kb("latn"))))
-    admin_kb, teacher_kb = seen
-    assert _labels(admin_kb.reply_markup)[:4] == FOUR_LATN
-    assert t("btn_role_switch", "latn") in _labels(admin_kb.reply_markup)
-    assert _labels(teacher_kb.reply_markup) == FOUR_LATN
-
-
 def test_student_parent_observer_guest_unaffected(world):
     assert _labels(get_main_menu_kb("student", "latn")) == _labels(student_menu_kb("latn"))
-    # ⚙️ Umumiy sozlamalar replaces the separate Ma'lumotlarim / 🌐 Til buttons
-    # (old keyboards still on screen keep working through their handlers).
     for kb in (student_menu_kb("latn"), parent_menu_kb("latn")):
-        assert t("menu_general_settings", "latn") in _labels(kb)
-        assert t("btn_change_lang", "latn") not in _labels(kb)
-    assert _labels(observer_menu_kb("latn")) == [t("menu_observer_status", "latn"), t("btn_change_lang", "latn")]
+        assert _labels(kb) == ["💳 To'lov & Chek", "📊 Davomat & Dars", "👤 Profil"]
+    assert _labels(observer_menu_kb("latn")) == ["📊 Bugun", "📈 Hisobotlar"]
     bot = FakeBot()
     for uid in (STUDENT, PARENT, GUEST, OBSERVER):
         assert asyncio.run(is_restricted_teacher(uid)) is False

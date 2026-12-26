@@ -3,7 +3,6 @@
 from app.keyboards import (
     MAIN_ROLE_CHOICES,
     admin_menu_kb,
-    admin_more_menu_kb,
     get_main_menu_kb,
     main_admin_role_switch_kb,
     teacher_menu_kb,
@@ -30,28 +29,12 @@ def test_set_group_teacher_skips_noop_and_fills_missing(kids_group):
     assert sm._fake_state["group"]["Ustoz_Chat_ID"] == "777"
 
 
-def test_teacher_menu_exactly_four_buttons():
-    labels = _labels(teacher_menu_kb("latn"))
-    assert labels == [
-        t("menu_teacher_attendance", "latn"),
-        t("menu_teacher_topic", "latn"),
-        t("menu_homework", "latn"),
-        t("menu_teacher_payments", "latn"),
-    ]
-    assert t("menu_teacher_payments", "latn") == "💳 To‘lovni tasdiqlash"
-    assert t("menu_announcement", "latn") not in labels
-    assert t("menu_more", "latn") not in labels
-    for key in ("menu_teacher_groups", "menu_teacher_salary", "btn_change_lang", "btn_home"):
-        assert t(key, "latn") not in labels
+def test_teacher_menu_exactly_three_tabs():
+    assert _labels(teacher_menu_kb("latn")) == ["📋 Yo'qlama", "📚 Vazifa", "👥 Guruhlarim"]
 
 
 def test_admin_menu_sections():
-    labels = _labels(admin_menu_kb("latn"))
-    for text in ("📋 Yo‘qlama", "👥 Talabalar & Zaxira", "📚 Guruhlar", "💳 To‘lovlar & Qarz",
-                 "👨‍🏫 Ustozlar", "📊 Hisobotlar", "➕ Boshqa"):
-        assert text in labels
-    more = _labels(admin_more_menu_kb("latn"))
-    assert t("menu_admin_manage_admins", "latn") in more and "🏠 Asosiy menyu" in more
+    assert _labels(admin_menu_kb("latn")) == ["📋 Bugun", "💳 To'lovlar", "📚 O'quv", "⚙️ Boshqaruv"]
 
 
 def test_only_four_roles_exist():

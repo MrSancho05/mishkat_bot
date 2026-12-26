@@ -124,6 +124,7 @@ class StudentManageStates(StatesGroup):
     viewing_student = State()
     editing_field = State()
     entering_new_value = State()
+    entering_start_date = State()
     selecting_new_group = State()
     confirm_keep_in_old_group = State()
     choosing_start = State()

@@ -19,7 +19,6 @@ from aiogram.types import CallbackQuery, Chat, Document, Message, PhotoSize, Use
 from app import config, database
 from app.handlers import payments as P
 from app.handlers import receipts as H
-from app.keyboards import admin_money_menu_kb
 from app.services import payment_receipts as R
 from tests.test_fifo_debt_history_and_family_link import FakeState
 from tests.test_payment_date_spans_and_revert_notify import (  # noqa: F401  (fixture)
@@ -112,9 +111,7 @@ def env(renv, monkeypatch):  # noqa: F811
 # ---------------------------------------------------------------- 1. buttons
 
 
-def test_button_in_money_menu_and_payment_flow(env):
-    for lang, label in (("latn", "📎 Chek biriktirish"), ("cyrl", "📎 Чек бириктириш")):
-        assert label in [b.text for r in admin_money_menu_kb(lang).keyboard for b in r]
+def test_button_in_payment_flow(env):
     bot, state = ApiBot(), FakeState()
     run(P.cmd_payment_start(media(bot, ADMIN, text="x"), state))
     assert "rcpt:menu" in datas(last_kb(bot))

@@ -736,17 +736,14 @@ def _labels(kb):
 
 @pytest.mark.parametrize("lang", ["latn", "cyrl"])
 def test_role_menus(lang):
-    from app.keyboards import admin_more_menu_kb, get_main_menu_kb
+    from app.keyboards import get_main_menu_kb
     from app.locales import t
 
     teacher = _labels(get_main_menu_kb("teacher", lang))
-    admin = _labels(get_main_menu_kb("admin", lang))
-    assert t("menu_teacher_attendance", lang) in teacher
-    assert t("menu_admin_attendance", lang) in admin
-    assert t("menu_teacher_payments", lang) in teacher
-    assert t("menu_announcement", lang) not in teacher
-    assert t("menu_year_rollover", lang) in _labels(admin_more_menu_kb(lang))
-    assert t("menu_year_rollover", lang) not in teacher
+    assert t("tab_teacher_attendance", lang) in teacher
+    assert len(teacher) == 3 and len(_labels(get_main_menu_kb("admin", lang))) == 4
+    for key in ("menu_announcement", "menu_year_rollover"):
+        assert t(key, lang) not in teacher
 
 
 def test_rollover_button_is_a_main_menu_escape():

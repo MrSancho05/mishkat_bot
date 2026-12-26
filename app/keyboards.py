@@ -337,51 +337,28 @@ def build_dual_role_approval_kb(
 # ----------------------------------------------------------------------
 
 
+def _tab_bar(keys: tuple[str, ...], lang: str) -> ReplyKeyboardMarkup:
+    """The fixed bottom tab bar: 2 per row, never replaced by sub-menus."""
+    buttons = [KeyboardButton(text=t(key, lang)) for key in keys]
+    return ReplyKeyboardMarkup(
+        keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+ADMIN_TAB_KEYS = ("tab_admin_today", "tab_admin_pay", "tab_admin_study", "tab_admin_manage")
+FAMILY_TAB_KEYS = ("tab_family_pay", "tab_family_study", "tab_profile")
+OBSERVER_TAB_KEYS = ("tab_observer_today", "tab_observer_reports")
+
+
 def admin_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """
-    Admin home: the daily actions on a 2-column grid. The "🔄 Rolni
-    almashtirish" row is appended on send (app.services.role_switch).
-    """
-    builder = ReplyKeyboardBuilder()
-    for left, right in (
-        ("menu_admin_attendance", "menu_admin_money"),
-        ("menu_admin_students", "menu_admin_groups"),
-        ("menu_admin_manage_teachers", "menu_admin_reports"),
-        ("menu_admin_users_status", "menu_more"),
-    ):
-        builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
-    return builder.as_markup(resize_keyboard=True)
+    """Admin: exactly 4 tabs (2×2); everything else lives in their inline hubs."""
+    return _tab_bar(ADMIN_TAB_KEYS, lang)
 
 
 # The label carries a live count: "🚫 Bloklaganlar (3)".
 BLOCKED_BUTTON_RE = r"^🚫 (Bloklaganlar|Блоклаганлар)( \(\d+\))?$"
-
-
-def admin_more_menu_kb(lang: str = "latn", blocked: int = 0) -> ReplyKeyboardMarkup:
-    """➕ Boshqa (admin): everything that is not on the home screen."""
-    builder = ReplyKeyboardBuilder()
-    for left, right in (
-        ("menu_announcement", "menu_homework"),
-        ("menu_admin_manage_admins", "btn_admin_observers"),
-        ("menu_admin_courses", "btn_archive_group"),
-        ("menu_year_rollover", "menu_general_settings"),
-    ):
-        builder.row(KeyboardButton(text=t(left, lang)), KeyboardButton(text=t(right, lang)))
-    label = t("menu_blocked_users", lang) + (f" ({blocked})" if blocked else "")
-    builder.row(KeyboardButton(text=t("menu_receipt_announce", lang)), KeyboardButton(text=label))
-    builder.row(KeyboardButton(text=t("btn_home", lang)))
-    return builder.as_markup(resize_keyboard=True)
-
-
-def admin_money_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_admin_payments", lang)),
-        KeyboardButton(text=t("menu_admin_debtors", lang)),
-    )
-    builder.row(KeyboardButton(text=t("btn_attach_receipt", lang)))
-    builder.row(KeyboardButton(text=t("btn_home", lang)))
-    return builder.as_markup(resize_keyboard=True)
 
 
 def with_receipt_button(
@@ -395,68 +372,31 @@ def with_receipt_button(
 
 
 TEACHER_MENU_KEYS: tuple[str, ...] = (
-    "menu_teacher_attendance",
-    "menu_teacher_topic",
-    "menu_homework",
-    "menu_teacher_payments",
+    "tab_teacher_attendance",
+    "tab_teacher_tasks",
+    "tab_teacher_groups",
 )
 
 
 def teacher_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
     """
-    Ustoz home: EXACTLY 4 buttons and nothing else (no ➕ Boshqa, no sub-menus):
-    📋 Yo‘qlama qilish · 📝 Dars mavzusi / 📚 Uyga vazifa · 💳 To‘lovni tasdiqlash.
+    Ustoz: exactly 3 tabs. 📚 Vazifa = uyga vazifa + dars mavzusi,
+    👥 Guruhlarim = own groups + to‘lovni tasdiqlash.
     """
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_teacher_attendance", lang)),
-        KeyboardButton(text=t("menu_teacher_topic", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_homework", lang)),
-        KeyboardButton(text=t("menu_teacher_payments", lang)),
-    )
-    return builder.as_markup(resize_keyboard=True)
+    return _tab_bar(TEACHER_MENU_KEYS, lang)
 
 
 get_teacher_main_kb = teacher_menu_kb
 
 
-def student_menu_kb(
-    lang: str = "latn", has_dual_role: bool = False
-) -> ReplyKeyboardMarkup:
-    """
-    Talaba: [👥 Mening guruhim | 📅 Dars jadvali]
-            [💳 To'lov va qarzlar | ⚙️ Umumiy sozlamalar]
-    (⚙️ Umumiy sozlamalar = 👤 Ma'lumotlarim / o'zgartirish + 🌐 Til).
-    Dual-role users get "🔄 Rolni almashtirish" on send (services.role_switch).
-    """
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_student_group", lang)),
-        KeyboardButton(text=t("menu_student_schedule", lang)),
-    )
-    builder.row(
-        KeyboardButton(text=t("menu_student_payments", lang)),
-        KeyboardButton(text=t("menu_general_settings", lang)),
-    )
-    return builder.as_markup(resize_keyboard=True)
+def student_menu_kb(lang: str = "latn", has_dual_role: bool = False) -> ReplyKeyboardMarkup:
+    """Talaba: exactly 3 tabs (role switch and language are inside 👤 Profil)."""
+    return _tab_bar(FAMILY_TAB_KEYS, lang)
 
 
-def parent_menu_kb(
-    lang: str = "latn", has_dual_role: bool = False
-) -> ReplyKeyboardMarkup:
-    """
-    Ota-ona: [📅 Farzandim jadvali | 💳 To'lov va qarzlar]
-             [⚙️ Umumiy sozlamalar]
-    """
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_parent_schedule", lang)),
-        KeyboardButton(text=t("menu_parent_payments", lang)),
-    )
-    builder.row(KeyboardButton(text=t("menu_general_settings", lang)))
-    return builder.as_markup(resize_keyboard=True)
+def parent_menu_kb(lang: str = "latn", has_dual_role: bool = False) -> ReplyKeyboardMarkup:
+    """Ota-ona: the same 3 tabs as Talaba."""
+    return _tab_bar(FAMILY_TAB_KEYS, lang)
 
 
 def general_settings_kb(lang: str = "latn") -> InlineKeyboardMarkup:
@@ -482,13 +422,8 @@ def guest_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
 
 
 def observer_menu_kb(lang: str = "latn") -> ReplyKeyboardMarkup:
-    """👁 Kuzatuvchi: minimal read-only menu (📊 Kuzatuv holati / 🌐 Til)."""
-    builder = ReplyKeyboardBuilder()
-    builder.row(
-        KeyboardButton(text=t("menu_observer_status", lang)),
-        KeyboardButton(text=t("btn_change_lang", lang)),
-    )
-    return builder.as_markup(resize_keyboard=True)
+    """👁 Kuzatuvchi: exactly 2 read-only tabs."""
+    return _tab_bar(OBSERVER_TAB_KEYS, lang)
 
 
 def observers_panel_kb(observers: list[dict], lang: str = "latn") -> InlineKeyboardMarkup:
@@ -1809,6 +1744,9 @@ def student_edit_fields_kb(
             callback_data=f"stu_field:{student_id}:Onasi_Tel",
         ),
     )
+    # 📅 Added as "mid-cycle" by mistake? One tap = from the cycle start.
+    builder.row(_btn(t("btn_start_from_cycle", lang), f"stu_start:cycle:{student_id}"))
+    builder.row(_btn(t("btn_start_change", lang), f"stu_start:pick:{student_id}"))
     _nav_row(
         builder,
         lang=lang,

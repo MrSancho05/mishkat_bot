@@ -1,9 +1,8 @@
 """
 👁 Kuzatuvchi (observer) screens.
 
-Observer side:  «📊 Kuzatuv holati» (status). «🌐 Til» reuses the common
-language handler of start.py.
-Admin side:     «➕ Boshqa» → «👁 Kuzatuvchilar» panel: one-time invite link,
+Observer side:  the status screen (from the «📊 Bugun» tab, handlers/hubs.py).
+Admin side:     ⚙️ Boshqaruv › Odamlar › Kuzatuvchilar panel: one-time invite link,
 assign an existing bot user by Telegram ID, remove an observer.
 """
 
@@ -20,7 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app import database
 from app.database import get_user_lang, is_observer
-from app.keyboards import admin_more_menu_kb, observer_menu_kb
+from app.keyboards import admin_menu_kb, observer_menu_kb
 from app.locales import button_texts, t
 from app.services import observers as observer_service
 from app.states import ObserverManageStates
@@ -146,7 +145,7 @@ async def msg_observer_assign_id(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
     if raw in _CANCEL_TEXTS:
         await state.clear()
-        await message.answer(t("fsm_cancelled", lang), reply_markup=admin_more_menu_kb(lang, blocked=await database.count_unreachable_users()))
+        await message.answer(t("fsm_cancelled", lang), reply_markup=admin_menu_kb(lang))
         return
     if not await _is_admin(user_id):
         await state.clear()

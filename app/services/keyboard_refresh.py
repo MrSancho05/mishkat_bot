@@ -40,7 +40,6 @@ from aiogram.types import ReplyKeyboardMarkup, TelegramObject
 
 from app import database
 from app.locales import t
-from app.services.role_switch import with_role_switch_row
 
 logger = logging.getLogger(__name__)
 
@@ -104,8 +103,6 @@ async def expected_keyboard(user_id: int) -> Optional[tuple[str, ReplyKeyboardMa
         except Exception:
             dual = False
     markup = get_main_menu_kb(role, lang, has_dual_role=dual)
-    # Includes the "🔄 Rolni almashtirish" row, so gaining / losing it is a change.
-    markup = await with_role_switch_row(user_id, markup)
     return role, markup, compute_keyboard_signature(role, markup)
 
 
@@ -255,8 +252,7 @@ def _chat_int(raw: Any) -> Optional[int]:
 
 class KeyboardRefreshRequestMiddleware(BaseRequestMiddleware):
     """
-    Outgoing (bot.session) middleware, registered BEFORE the main-admin role
-    switch decoration so it sees the plain main keyboard:
+    Outgoing (bot.session) middleware:
     * a plain SendMessage to a stale user (see KeyboardRefreshMiddleware)
       carries the fresh keyboard;
     * every successfully delivered main keyboard is recorded in SQLite.
@@ -288,7 +284,6 @@ class KeyboardRefreshRequestMiddleware(BaseRequestMiddleware):
                     expected = await expected_keyboard(chat_id)
                     if expected is not None:
                         role, _m, sig = expected
-                        markup = await with_role_switch_row(chat_id, markup)
                         if compute_keyboard_signature(role, markup) == sig:
                             await mark_sent(chat_id, role, sig)
         except Exception:

@@ -85,14 +85,22 @@ qolganlar → **Mehmon**. Rollarga taklif havolalar (deep-link) orqali ham birik
 
 ### 👑 Admin
 
-Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` · `💳 To‘lovlar & Qarzdorlar` ·
-`👨‍🏫 Ustozlar` · `📊 Hisobotlar` · `➕ Boshqa` · `🌐 Til`.
+Pastda doimiy **4 ta tugma**: `📋 Bugun` · `💳 To'lovlar` · `📚 O'quv` · `⚙️ Boshqaruv`. Har biri bitta kartani
+ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › 📢 E'lonlar`, `⬅️ Orqaga`):
 
-`➕ Boshqa`: `📢 E'lon berish` · `📚 Uyga vazifa` · `👑 Adminlar` · `🗄 Zaxira guruhi` ·
-`📚 Kurslarni boshqarish` · `⚙️ Ma'lumotlarim` · `👁 Kuzatuvchilar` · `🔁 Yil almashuvi` · `🏠 Asosiy menyu`.
+| Tugma | Ichida |
+|---|---|
+| 📋 Bugun | bugungi guruhlar → 1 bosishda yo‘qlama, `🧾 Cheklar (N)`, `🆕 So'rovlar (N)`, `💸 Qarzdorlar (N)` |
+| 💳 To'lovlar | kutilayotgan cheklar, qarzdorlar (guruhma-guruh), to‘lov kiritish, to‘lovlar tarixi |
+| 📚 O'quv | yo‘qlama, talabalar (`Faol` / `⏳ Zaxira`), guruhlar & kurslar, ustozlar, uyga vazifa |
+| ⚙️ Boshqaruv | e'lonlar (erkin / chek haqida), odamlar & ruxsatlar (foydalanuvchilar, adminlar, kuzatuvchilar, bloklaganlar), hisobotlar, sozlamalar (til, ma'lumotlarim, rolni almashtirish, yil almashuvi) |
 
-`💳 To‘lovlar & Qarzdorlar`: `💳 To‘lovlar` (tasdiqlash) · `⚠️ Qarzdorlar` · `🏠 Asosiy menyu`.
-
+- **🔎 Menyusiz qidiruv:** hech qanday forma ochiq bo‘lmaganda talaba ismi, telefon raqamining bir qismi, guruh nomi
+  yoki `qarz`, `yo'qlama`, `yo'qlama Kids` kabi so‘z yozilsa (yoki ovozda aytilsa), darhol amallar kartasi chiqadi.
+- **Boshlanish sanasi:** Talabani tahrirlash → `📅 Boshlanish sanasini o‘zgartirish` yoki `🔄 Sikl boshidan hisoblash`;
+  joriy sikl summasi qayta hisoblanadi (`eski summa → yangi summa`).
+- **Guruh o‘zgarishlari:** darhol saqlanadi, lekin guruhga yuborilmaydi; `📢 Guruhga yuborish (N)` hammasini bitta
+  xabarda yuboradi, `🔕 Xabarsiz yakunlash` hech narsa yubormaydi.
 - **Yo‘qlama:** istalgan guruh va sana uchun; juft (kuniga 2 ta) darslar; "🚫 Bugungi dars bo‘lmaydi"
   (dars bekor qilinadi, sikl oxiriga o‘rnini bosuvchi dars qo‘shiladi); "➕ Qo‘shimcha dars".
 - **Talabalar & Zaxira:** qo‘shish (`oy boshidan` yoki `bugundan` hisoblash), tahrirlash, boshqa
@@ -105,7 +113,7 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
 - **To‘lovlar va qarzlar:** to‘liq va qisman to‘lov, qisman to‘lovni tahrirlash, bekor qilish,
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
-- **📎 Chek biriktirish:** "💳 To‘lovlar & Qarz" ichida va to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
+- **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:
   - faqat 1 kishi — chek darhol karta egasiga ketadi;
@@ -117,9 +125,9 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
 - **Eslatmalar:** shaxsiy to‘lov va qarz eslatmalarida chek haqida qisqa izoh va "📎 Chek yuborish" tugmasi bor;
   tugma faylni qanday biriktirishni tushuntiradi.
-- **📢 Chek haqida e'lon** (Admin → ➕ Boshqa): faol talaba va ota-onalarga bir martadan e'lon. Avval namuna va
+- **📎 Chek haqida e'lon** (⚙️ Boshqaruv → E'lonlar): faol talaba va ota-onalarga bir martadan e'lon. Avval namuna va
   qabul qiluvchilar soni ko‘rsatiladi; "✅ Ha, yuborish" bosilmaguncha hech narsa yuborilmaydi.
-- **🚫 Bloklaganlar** (Admin → ➕ Boshqa): botni bloklagan yoki topilmagan foydalanuvchilar (ism, rol, farzand,
+- **🚫 Bloklaganlar** (⚙️ Boshqaruv → Odamlar & Ruxsatlar): botni bloklagan yoki topilmagan foydalanuvchilar (ism, rol, farzand,
   telefon, @username, ID, sabab, sana). E’lon va eslatmalardan keyin yetmaganlar ham shu tafsilotlar bilan chiqadi.
   Foydalanuvchi botga yana yozsa, ro‘yxatdan o‘zi chiqadi.
 - **`/test_check_log`:** «Cheklar» bo‘limiga sinov xabari yuboradi va natijani ko‘rsatadi (faqat admin).
@@ -131,32 +139,25 @@ Asosiy menyu: `📋 Yo‘qlama` · `👥 Talabalar & Zaxira` · `📚 Guruhlar` 
 - **Yil almashuvi:** `{Guruh}_{Yil}` varaqlarini yangi yil uchun yaratish (1-yanvar avtomatik + qo‘lda tugma).
 - **`/test_escalation`:** 3 bosqichli yo‘qlama eskalatsiyasining jonli diagnostikasi (faqat admin).
 - **Kuzatuvchilar:** taklif havolasi, ID bo‘yicha tayinlash, o‘chirish.
-- **Rolni almashtirish:** faqat **asosiy admin** (`ADMIN_ID`) uchun `🔄 Rolni almashtirish` —
-  Admin / Ustoz / Talaba / Ota-ona menyusini sinab ko‘rish. Ikkinchi darajali adminlar bu tugmani ko‘rmaydi.
+- **Rolni almashtirish:** adminlar va bir nechta rolli foydalanuvchilar uchun Sozlamalar / Profil / Guruhlarim ichida.
 
 ### 👨‍🏫 Ustoz
 
-Menyuda **aniq 4 ta tugma** bor (`➕ Boshqa` yo‘q):
-
-| Lotin | Kirill |
-|---|---|
-| 📋 Yo‘qlama qilish | 📋 Йўқлама қилиш |
-| 📝 Dars mavzusi | 📝 Дарс мавзуси |
-| 📚 Uyga vazifa | 📚 Уйга вазифа |
-| 💳 To‘lovni tasdiqlash | 💳 Тўловни тасдиқлаш |
+Pastda **aniq 3 ta tugma**: `📋 Yo'qlama` · `📚 Vazifa` (uyga vazifa, dars mavzusi) ·
+`👥 Guruhlarim` (o‘z guruhlari va to‘lovni tasdiqlash).
 
 - Ustoz faqat **o‘ziga biriktirilgan guruhlar** bilan ishlaydi.
 - Yo‘qlama oqimi ichida "🚫 Bugungi dars bo‘lmaydi" va "➕ Qo‘shimcha dars" tugmalari mavjud.
 - `TeacherScopeMiddleware` (`app/teacher_scope.py`) olib tashlangan bo‘limlarni (Oylik, Jadval,
-  Mening guruhlarim, talaba qo‘shish/tahrirlash, Ma'lumotlarim, Til, qarz eslatmalari va h.k.) qo‘lda
+  talaba qo‘shish/tahrirlash, Ma'lumotlarim, Til, qarz eslatmalari va h.k.) qo‘lda
   yozilgan matn, eski klaviatura yoki eski inline tugmalar orqali ochishni ham bloklaydi.
   Adminlar (Ustoz rejimiga o‘tgan asosiy admin ham) hech qachon cheklanmaydi.
-- AI yordamchi ham Ustoz uchun faqat shu 4 bo‘limdagi asboblar bilan ishlaydi (`TEACHER_TOOLS`).
+- AI yordamchi ham Ustoz uchun faqat shu bo‘limlardagi asboblar bilan ishlaydi (`TEACHER_TOOLS`).
 
 ### 🎓 Talaba
 
-Menyu: `👥 Mening guruhim` · `📅 Dars jadvali` · `💳 To‘lov va qarzlar` · `⚙️ Ma'lumotlarim` · `🌐 Til`
-(+ ikki rolli foydalanuvchida `👨‍👩‍👧 Ota-ona rejimi`).
+Pastda 3 ta tugma: `💳 To'lov & Chek` · `📊 Davomat & Dars` (jadval va guruh ham shu yerda) ·
+`👤 Profil` (ma'lumotlar, til, ikki rolli foydalanuvchida `🔄 Rolni almashtirish`).
 
 - Guruh, ustoz va guruhdoshlar; dars kunlari va vaqti; to‘langan oylar va qarzlar.
 - Har bir darsdan keyin "🟢 qatnashdingiz / 🔴 qatnashmadingiz", mavzu va uyga vazifa xabarlari.
@@ -164,8 +165,7 @@ Menyu: `👥 Mening guruhim` · `📅 Dars jadvali` · `💳 To‘lov va qarzlar
 
 ### 👨‍👩‍👧 Ota-ona
 
-Menyu: `📅 Farzandim jadvali` · `💳 To‘lov va qarzlar` · `⚙️ Ma'lumotlarim` · `🌐 Til`
-(+ ikki rolli foydalanuvchida `🎓 Talaba rejimi`).
+Talaba bilan bir xil 3 ta tugma: `💳 To'lov & Chek` · `📊 Davomat & Dars` · `👤 Profil`.
 
 - Har bir farzand bo‘yicha jadval, to‘lovlar, qarzlar va to‘lanmagan dars sanalari.
 - Davomat, dars mavzusi, uyga vazifa, sikl to‘lovi va haftalik qarz eslatmalari avtomatik keladi.
@@ -173,7 +173,7 @@ Menyu: `📅 Farzandim jadvali` · `💳 To‘lov va qarzlar` · `⚙️ Ma'lumo
 
 ### 👁 Kuzatuvchi
 
-- Faqat o‘qish uchun audit roli. Menyu: `📊 Kuzatuv holati` · `🌐 Til`.
+- Faqat o‘qish uchun audit roli. Pastda 2 ta tugma: `📊 Bugun` (holat va til ham shu yerda) · `📈 Hisobotlar`.
 - Bot **Ustoz, Talaba va Ota-ona**ga yuborgan har bir shaxsiy xabarning nusxasini avtomatik oladi
   (`ObserverMirrorRequestMiddleware` → `app/services/observers.py`).
 - **Admin** shaxsiy xabarlari va **Telegram guruh chatlari** nusxalanmaydi. Kuzatuvchida yozish
@@ -346,7 +346,9 @@ mishkat_bot/
 │   │   ├── students.py      # Talabalar, Zaxira, ota-onalar, eski qarzlar
 │   │   ├── groups_info.py   # Guruhlar, ustozlar/adminlar boshqaruvi, muzlatish
 │   │   ├── announcements.py # E'lon va uyga vazifa menyusi
-│   │   ├── menus.py         # Asosiy / Boshqa / Moliyaviy menyular, hisobotlar, yil almashuvi
+│   │   ├── hubs.py          # Pastki tugmalar, ichki kartalar, 📋 Bugun, menyusiz qidiruv
+│   │   ├── student_start.py # Talabaning boshlanish sanasi
+│   │   ├── menus.py         # Hisobotlar, yil almashuvi, eski menyu tugmalari
 │   │   ├── money.py         # "Oxiriga 000 qo‘shilsinmi?" javoblari
 │   │   ├── guest.py         # Mehmon: kurslar, ariza, manzil
 │   │   ├── parent_join.py   # Ota-onaning guruhga qo‘shilish arizalari
@@ -363,16 +365,16 @@ mishkat_bot/
     ├── conftest.py                                   # FakeWS / FakeSS, make_manager, vaqtinchalik DB
     ├── test_full_escalation_system.py                # 3 bosqichli eskalatsiya
     ├── test_cycle_first_lesson_debt_and_auto_att_msg.py
-    ├── test_teacher_four_buttons_only.py             # Ustozning 4 tugmasi
+    ├── test_teacher_four_buttons_only.py             # Ustozning 3 tugmasi
     ├── test_observer_role.py                         # Kuzatuvchi roli
     ├── test_payments_debts.py, test_v9_money.py      # To‘lov va summalar
     ├── test_mishkat_voice_ai_*.py, test_ai_matching.py
     └── ...                                           # jadval, yil almashuvi, imzo, bildirishnomalar
 ```
 
-**Router tartibi (`main.py`):** `ai_media` (ovoz birinchi) → `start` → `observers` → `money` →
+**Router tartibi (`main.py`):** `ai_media` (ovoz birinchi) → `hubs` → `start` → `observers` → `money` →
 `menus` → `parent_join` → `guest` → `schedule` → `students` → `attendance` → `payments` →
-`announcements` → `groups_info` → `ai` (oxirgi: faqat hech kim ishlamagan matn AI'ga boradi).
+`announcements` → `groups_info` → `quick_search` → `ai` (oxirgi: faqat hech kim ishlamagan matn AI'ga boradi).
 
 ---
 

@@ -370,7 +370,6 @@ def test_real_home_handler_answers_menu_command(monkeypatch):
     run(menus.cmd_home_menu(Msg(), State()))
     assert State.cleared and calls[0][0] == t("home_menu_title", "latn")
     labels = [b.text for row in calls[0][1].keyboard for b in row]
-    assert labels == [t(k, "latn") for k in ("menu_teacher_attendance", "menu_teacher_topic",
-                                              "menu_homework", "menu_teacher_payments")]
+    assert labels == [t(k, "latn") for k in ("tab_teacher_attendance", "tab_teacher_tasks", "tab_teacher_groups")]
     handlers = [h for h in menus.router.message.handlers if h.callback is menus.cmd_home_menu]
     assert len(handlers) == 2  # 🏠 button + /menu command
