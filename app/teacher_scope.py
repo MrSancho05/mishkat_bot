@@ -116,6 +116,7 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "profile_role",
     "req_role_change:",
     "debt_view:",
+    "debt_pdf:",
     "debt_remind_all",
     "debt_rep_toggle:",
     "stu_pay_toggle:",

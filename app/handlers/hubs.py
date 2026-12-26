@@ -31,6 +31,7 @@ from app import database
 from app.database import get_user_lang
 from app.keyboards import join_approval_kb, pair_buttons
 from app.locales import button_texts, t
+from app.services import debtors_report
 from app.services import group_freeze, hub_nav, quick_search, role_switch
 from app.services.hub_nav import HubCallback, HubMessage
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
@@ -1025,6 +1026,30 @@ async def _remind(callback: CallbackQuery, student: dict[str, Any], lang: str) -
     await callback.message.answer(outcome, parse_mode="HTML", disable_web_page_preview=True)
 
 
+async def _in_admin_mode(user_id: int) -> bool:
+    """An Admin who is not trying out another role's menu right now."""
+    if not await _is_admin(user_id):
+        return False
+    user = await database.get_user(user_id) or {}
+    return str(user.get("active_role") or user.get("role") or "admin") in {"admin", ""}
+
+
+async def try_debtors_command(message: Any, user_id: int, text: str) -> bool:
+    """«qarzdorlarni ko'rsat» / «… PDF qilib ber»: the list or the PDF at once."""
+    if not debtors_report.mentions_debtors(text):
+        return False
+    if not await _in_admin_mode(user_id):
+        return False
+    try:
+        groups = await asyncio.to_thread(get_sheets_manager().get_all_groups)
+        names = [str(g.get("Guruh_Nomi") or "").strip() for g in groups]
+    except Exception:
+        logger.exception("Debtors command: groups unavailable")
+        return False
+    intent = debtors_report.parse_intent(text, names)
+    return intent is not None and await debtors_report.deliver(message, user_id, intent)
+
+
 async def try_quick_search(message: Any, state: FSMContext, user_id: int, text: str) -> bool:
     """
     True when ``text`` was a lookup and its card was sent. Admins with no form in
@@ -1032,10 +1057,7 @@ async def try_quick_search(message: Any, state: FSMContext, user_id: int, text: 
     """
     from app import ai_assistant
 
-    if await state.get_state() is not None or not await _is_admin(user_id):
-        return False
-    user = await database.get_user(user_id) or {}
-    if str(user.get("active_role") or user.get("role") or "admin") not in {"admin", ""}:
+    if await state.get_state() is not None or not await _in_admin_mode(user_id):
         return False
     history = ai_assistant._history(user_id)
     if history and history[-1][1].rstrip().endswith("?"):
@@ -1123,6 +1145,8 @@ async def _send_result(message: Any, state: FSMContext, user_id: int, found: dic
 
 @search_router.message(StateFilter(None), F.chat.type == ChatType.PRIVATE, F.text, ~F.text.startswith("/"))
 async def msg_quick_search(message: Message, state: FSMContext) -> None:
+    if message.from_user and await try_debtors_command(message, message.from_user.id, message.text or ""):
+        return
     if not message.from_user or not await try_quick_search(
         message, state, message.from_user.id, message.text or ""
     ):

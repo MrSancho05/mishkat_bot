@@ -97,6 +97,9 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 
 - **🔎 Menyusiz qidiruv:** hech qanday forma ochiq bo‘lmaganda talaba ismi, telefon raqamining bir qismi, guruh nomi
   yoki `qarz`, `yo'qlama`, `yo'qlama Kids` kabi so‘z yozilsa (yoki ovozda aytilsa), darhol amallar kartasi chiqadi.
+- **📄 Qarzdorlar PDF:** qarzdorlar ro‘yxati ostidagi `📄 PDF yuklab olish` (bitta guruhda `📄 Shu guruh PDF`).
+  Matn yoki ovoz bilan ham: `qarzdorlar ro'yxati`, `qarzdorlarni PDF qilib ber`,
+  `Kids mishkat qarzdorlarini PDF qilib ber`, `список должников`. Faqat Adminlar.
 - **Boshlanish sanasi:** Talabani tahrirlash → `📅 Boshlanish sanasini o‘zgartirish` yoki `🔄 Sikl boshidan hisoblash`;
   joriy sikl summasi qayta hisoblanadi (`eski summa → yangi summa`).
 - **Guruh o‘zgarishlari:** darhol saqlanadi, lekin guruhga yuborilmaydi; `📢 Guruhga yuborish (N)` hammasini bitta

@@ -326,6 +326,7 @@ SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "ann:send",
     "debt_remind_all",
     "debt_view:",
+    "debt_pdf:",
     "hub:",
     "qs:",
     "stu_start:",

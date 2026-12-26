@@ -231,7 +231,7 @@ def test_single_group_filter_and_buttons():
     views = {"compact": P.build_debtor_card_pages(INTERLEAVED, "latn"), "detailed": [], "groups": groups}
     kb = P._debtors_view_kb("compact", 0, 3, "latn", groups, "", True)
     top = [b.text for row in kb.inline_keyboard for b in row]
-    assert "Hammasi (guruhma-guruh)" in top[0] and "📚 Kids mishkat (33)" in top
+    assert top[0] == "📄 PDF yuklab olish" and "Hammasi (guruhma-guruh)" in top[1] and "📚 Kids mishkat (33)" in top
     key = P.debtor_group_key("Kids mishkat")
     text = "\n".join(P._view_pages(views, "compact", key, "latn"))
     assert "Arab tili" not in text and "Zakovat" not in text and text.count("👤") == 33

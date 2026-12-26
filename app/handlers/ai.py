@@ -439,6 +439,11 @@ async def deliver_reply(
 
         if not await send_lookup(message, state, user_id, reply.lookup):
             await message.answer(ai.tr("empty_answer", reply.lang))
+    wanted = getattr(reply, "debtors_report", None)
+    if wanted:
+        from app.services import debtors_report
+
+        await debtors_report.deliver(message, user_id, wanted)
     for section in reply.menu_sections:
         try:
             await open_menu_section(message, state, role, section)

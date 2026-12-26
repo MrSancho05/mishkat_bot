@@ -598,6 +598,7 @@ class ToolContext:
         # Admin just named a student / group / keyword: the handler opens the
         # same action card as the typed quick search.
         self.lookup: str = ""
+        self.debtors_report: Optional[dict[str, Any]] = None
         # Every tool dispatched this turn (name + key args) -> structured memory.
         self.turn_log: list[tuple[str, dict[str, Any]]] = []
         self._groups: Optional[list[dict[str, Any]]] = None
@@ -3238,6 +3239,18 @@ async def tool_open_action_card(ctx: ToolContext, query: str = "") -> dict[str, 
     return {"opened": value, "note": "The bot shows the card itself. Reply with nothing or one short line."}
 
 
+async def tool_send_debtors_report(ctx: ToolContext, pdf: bool = False, group: str = "") -> dict[str, Any]:
+    """The debtors list on screen, or its PDF document."""
+    name = ""
+    if str(group or "").strip():
+        found, problem = await _match_group(ctx, group)
+        if found is None:
+            return problem
+        name = str(found.get("Guruh_Nomi") or "").strip()
+    ctx.debtors_report = {"pdf": bool(pdf), "group": name}
+    return {"opened": "debtors_pdf" if pdf else "debtors_list", "note": "The bot sends it itself. Reply with nothing."}
+
+
 # ----------------------------------------------------------------------
 # Button-parity tools (voice): add student, cancel / extra lesson, group
 # settings, legacy paid, remind all, approvals, role toggle, rollover,
@@ -3749,6 +3762,7 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
         _schema({"section": {"type": "string", "enum": ["my_group", "schedule", "payments", "profile", "switch_role", "my_lessons", "my_groups"]}}, ["section"]),
         tool_open_menu_section,
     ),
+    "send_debtors_report": (_ADMIN, "SEND the debtors list or its PDF: 'qarzdorlar ro'yxati', 'kimlar qarzdor', 'qarzdorlarni ko'rsat', 'список должников' (pdf=false); 'qarzdorlarni PDF qilib ber', 'qarzdorlar PDF hujjatini shakllantirib ber', 'должники в PDF' (pdf=true). group = the group name only when one group is asked for.", _schema({"pdf": {"type": "boolean"}, "group": _S}, ["pdf"]), tool_send_debtors_report),
     "open_action_card": (_ADMIN, "The message ONLY names a student, a phone number, a group or one keyword (qarz, yo'qlama, chek, bugun, 'yo'qlama Kids') with no other request: opens its action card with buttons. query = those words.", _schema({"query": _S}, ["query"]), tool_open_action_card),
     "decide_pending_drafts": (_ALL, "Confirm or cancel the user's OPEN draft card(s) by voice: 'Ha' / 'Tasdiq' / 'Tasdiqla' -> decision='confirm'; 'Bekor' / 'Yo‘q, bekor' -> 'cancel'; 'Hammasini tasdiqla' / 'Hammasini bekor qil' -> scope='all'. Only when a draft card is waiting.", _schema({"decision": {"type": "string", "enum": ["confirm", "cancel"]}, "scope": {"type": "string", "enum": ["latest", "all"]}}, ["decision"]), tool_decide_pending_drafts),
     "switch_language": (_NON_TEACHER, "Switch the user's own bot language: 'latn' (Lotin) or 'cyrl' (Кирилл).", _schema({"script": {"type": "string", "enum": ["latn", "cyrl"]}}, ["script"]), tool_switch_language),
@@ -4224,8 +4238,10 @@ class AiReply:
         menu_sections: Optional[list[str]] = None,
         pending_decision: Optional[dict[str, bool]] = None,
         lookup: str = "",
+        debtors_report: Optional[dict[str, Any]] = None,
     ) -> None:
         self.lookup = lookup
+        self.debtors_report = debtors_report
         self.pending_decision = pending_decision
         self.menu_lang = menu_lang
         self.menu_sections = menu_sections or []
@@ -4349,6 +4365,7 @@ async def ask(
         and not ctx.pending_decision
         and not ctx.menu_lang
         and not ctx.lookup
+        and not ctx.debtors_report
     ):
         final_text = tr("empty_answer", lang)
     # Zero Russian, one script: the saved script wins (deterministic).
@@ -4372,6 +4389,7 @@ async def ask(
         ctx.menu_sections,
         ctx.pending_decision,
         ctx.lookup,
+        debtors_report=ctx.debtors_report,
     )
 
 

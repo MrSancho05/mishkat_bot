@@ -21,6 +21,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.services import debtors_report
 from app.services import delivery
 from app.services import money_input
 from app.services import debt_queue, family_links, payment_history, payment_notice, remaining_payments
@@ -129,6 +130,8 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "btn_debtors_compact": "🔼 Qisqacha",
         "btn_debtors_all": "📋 Hammasi (guruhma-guruh)",
         "btn_debtors_back": "⬅️ Barcha guruhlar",
+        "btn_debtors_pdf": "📄 PDF yuklab olish",
+        "btn_debtors_pdf_group": "📄 Shu guruh PDF",
         "debtors_group_header": "📚 <b>{group}</b> · Jami qarz: <b>{total} so'm</b>",
         "debtors_card_header": (
             "💳 <b>QARZDOR TALABALAR RO‘YXATI</b>\n\n"
@@ -243,6 +246,8 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "btn_debtors_compact": "🔼 Қисқача",
         "btn_debtors_all": "📋 Ҳаммаси (гуруҳма-гуруҳ)",
         "btn_debtors_back": "⬅️ Барча гуруҳлар",
+        "btn_debtors_pdf": "📄 PDF юклаб олиш",
+        "btn_debtors_pdf_group": "📄 Шу гуруҳ PDF",
         "debtors_group_header": "📚 <b>{group}</b> · Жами қарз: <b>{total} сўм</b>",
         "debtors_card_header": (
             "💳 <b>ҚАРЗДОР ТАЛАБАЛАР РЎЙХАТИ</b>\n\n"
@@ -3952,6 +3957,10 @@ async def _build_debtor_views(user_id: int, lang: str) -> Optional[dict[str, Any
         extra_lines = format_admin_extra_lines(child, lang) if child else ""
         card_entries.append(
             {
+                "months_text": debtors_report.months_text(child, list(d.get("_legacy_rows") or []), lang),
+                "phone_text": debtors_report.phone_text(
+                    d.get("Talaba_Tel"), d.get("Otasi_Tel"), d.get("Onasi_Tel"), d.get("OtaOna_Tel")
+                ),
                 "sid": str(d.get("Talaba_ID", "") or "").strip(),
                 "name": str(d.get("F.I.O.", "") or "").strip() or str(d.get("Talaba_ID", "")),
                 "group": str(group_name or "").strip(),
@@ -4054,6 +4063,8 @@ def _debtors_view_kb(
                 [_button(f"👤 {e['name']}", f"qs:stu:{e['sid']}") for e in chosen["entries"][:40]]
             )
     else:
+        if is_admin:  # first row = right under the list
+            rows.append([_button(_lt("btn_debtors_pdf", lang), "debt_pdf:all")])
         rows.append([_button(f"✅ {_lt('btn_debtors_all', lang)}", "debt_view:compact:0")])
         rows += pair_buttons(
             [
@@ -4077,7 +4088,10 @@ def _debtors_view_kb(
         rows.append(nav)
     rows.append([_button(_lt("btn_remind_debtors", lang), f"debt_remind_all{suffix}")])
     if group_key:
-        rows.append([_button(_lt("btn_debtors_back", lang), "debt_view:compact:0")])
+        back = [_button(_lt("btn_debtors_back", lang), "debt_view:compact:0")]
+        if is_admin:
+            back.insert(0, _button(_lt("btn_debtors_pdf_group", lang), f"debt_pdf:{group_key}"))
+        rows.append(back)
     elif is_admin:
         rows.append([_button(t("btn_back", lang), "hub:pay")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -4124,6 +4138,21 @@ async def cmd_debtors_list(message: Message) -> None:
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
+
+
+@router.callback_query(F.data.startswith("debt_pdf:"))
+async def cb_debtors_pdf(callback: CallbackQuery) -> None:
+    """📄 PDF yuklab olish / 📄 Shu guruh PDF."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    if not await _is_admin(user_id):
+        await callback.answer(debtors_report.tx("forbidden", await get_user_lang(user_id)), show_alert=True)
+        return
+    await callback.answer()
+    key = (callback.data or "").split(":", 1)[1]
+    await debtors_report.send_pdf(callback.message, user_id, "" if key == "all" else key)
 
 
 @router.callback_query(F.data.startswith("debt_view:"))
