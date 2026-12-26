@@ -16,6 +16,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.db_conn import connect as db_connect
 from app.utils import format_lesson_time_display, today_tashkent
 from app.config import ADMIN_IDS, DB_PATH, TZ
 from app.scheduler import normalize_chat_id_text, resolve_group_chat_id, send_group_chat_message
@@ -242,7 +243,7 @@ async def _is_admin(user_id: int) -> bool:
     if db_user and db_user.get("role") == "admin":
         return True
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT 1 FROM dynamic_admins WHERE telegram_id = ?;",
                 (user_id,),

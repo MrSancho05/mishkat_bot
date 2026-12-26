@@ -17,6 +17,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.db_conn import connect as db_connect
 from app.services import group_start, money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
@@ -813,7 +814,7 @@ async def _is_admin(user_id: int) -> bool:
     if db_user and db_user.get("role") == "admin":
         return True
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT 1 FROM dynamic_admins WHERE telegram_id = ?;",
                 (user_id,),
@@ -950,7 +951,7 @@ async def _cleanup_deleted_student_sqlite(
             if val and val not in parent_cids:
                 parent_cids.append(val)
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if stu_cid_str.isdigit():
             remaining = await sheets.a_get_students_by_chat_id(stu_cid_str)
             if remaining:
@@ -2856,7 +2857,7 @@ async def execute_student_field_update(
         stu_cid_str = str(student_before.get("Talaba_Chat_ID") or "").strip()
         if stu_cid_str.isdigit():
             try:
-                async with aiosqlite.connect(DB_PATH) as db:
+                async with db_connect(DB_PATH) as db:
                     await db.execute(
                         "UPDATE users SET full_name = ? WHERE telegram_id = ?;",
                         (new_val, int(stu_cid_str)),

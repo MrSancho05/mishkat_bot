@@ -35,6 +35,11 @@ administrator esa to‘lov va qarzlarni Google Sheets jadvalida real vaqtda ko�
 
 ### Asosiy afzalliklar
 
+- **SQLite birinchi.** Barcha o‘qishlar jadvalning mahalliy nusxasidan (`sheet_tabs`, `sheet_rows`), Google
+  kutilmaydi. Har bir yozuv SQLite'ga va `sync_queue` navbatiga bitta tranzaksiyada tushadi, fon jarayoni uni
+  Google Sheets'ga yetkazadi (qayta urinish, takror yozmaslik). Jadvalda qo‘lda qilingan o‘zgarish 1 daqiqa
+  atrofida botga keladi. Holat va tugmalar: `/sync` (Admin).
+
 - **SQLite ↔ Google Sheets bog‘lanishi.** Google Sheets markazning ochiq "ma'lumotlar bazasi":
   `Baza_Talabalar`, `Guruhlar`, `Ustozlar`, `Qiziquvchilar_Lidlar`, `Audit_Log` va har bir guruhning
   yillik/sikl varaqlari (`{Guruh}_{Yil}`). SQLite esa bot ichki holatini saqlaydi (foydalanuvchilar,
@@ -497,6 +502,7 @@ CENTER_LONGITUDE=69.0000
 | `PAYMENT_LOG_AUTO_SEND` | — | Standart: `true` |
 | `LESSON_DURATION_MINUTES` | — | Standart: 90 |
 | `BACKUP_CHAT_ID`, `BACKUP_THREAD_ID` | — | Arxiv hisobot manzili (bo‘lmasa birinchi admin) |
+| `SHEETS_MIRROR` | — | Standart: `1`. `0` — favqulodda holat: to‘g‘ridan-to‘g‘ri Google Sheets bilan ishlash |
 | `CENTER_*` | — | Mehmonlar uchun markaz ma'lumotlari (bo‘shlari ko‘rsatilmaydi) |
 
 > `.env`, `*.json` (shu jumladan `credentials.json`) va `*.db` fayllari `.gitignore`da — ularni hech qachon commit qilmang.
@@ -570,7 +576,12 @@ sudo journalctl -u mishkat_bot -f
 cd /home/opc/mishkat_bot && git pull && venv/bin/pip install -r requirements.txt && sudo systemctl restart mishkat_bot
 ```
 
-### 5.9. Zaxira nusxa (ixtiyoriy)
+### 5.9. Zaxira nusxa
+
+Bot o‘zi har kuni **03:30** da (Toshkent) SQLite nusxasini oladi, tekshiradi, siqadi (`.db.gz`) va
+`BACKUP_CHAT_ID`ga yuboradi (bo‘lmasa birinchi adminga). Serverda `data/backups` ichida oxirgi 14 tasi turadi.
+
+Eski `backup.py` (qisqa hisobot bilan) ham ishlayveradi:
 
 `backup.py` SQLite bazasining nusxasini va qisqa hisobotni `BACKUP_CHAT_ID`ga yuboradi
 (standart nusxa papkasi `/home/opc/backups`). Uni `cron` orqali, masalan har kuni, ishga tushiring:

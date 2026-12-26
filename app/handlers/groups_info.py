@@ -21,6 +21,7 @@ from aiogram.types import (
 )
 
 import app.config as _app_config
+from app.db_conn import connect as db_connect
 from app.services import delivery
 from app.services import receipt_hint
 from app.services import group_freeze, money_input
@@ -740,7 +741,7 @@ def _format_uzs(amount: int) -> str:
 
 
 async def _ensure_admin_tables() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS admin_invites (
@@ -769,7 +770,7 @@ async def _is_admin(user_id: int) -> bool:
     if db_user and db_user.get("role") == "admin":
         return True
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT 1 FROM dynamic_admins WHERE telegram_id = ?;",
                 (user_id,),
@@ -795,7 +796,7 @@ async def _create_admin_invite_record(invite_code: str, created_by: int) -> None
         except Exception:
             pass
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         try:
             await db.execute(
                 """
@@ -836,7 +837,7 @@ async def _list_all_admins() -> tuple[list[dict[str, Any]], list[dict[str, Any]]
             except Exception:
                 pass
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT telegram_id, full_name FROM users WHERE role = 'admin';"
@@ -877,7 +878,7 @@ async def _remove_dynamic_admin_record(target_id: int) -> None:
             except Exception:
                 pass
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT full_name FROM teachers WHERE telegram_id = ? AND status = 'active';",
             (target_id,),
@@ -913,7 +914,7 @@ async def _reset_teacher_role_in_sqlite(
     if tg_id_int is not None:
         await reset_user_role(tg_id_int)
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if clean_tid:
             try:
                 await db.execute(
@@ -933,7 +934,7 @@ async def _reset_teacher_role_in_sqlite(
 
 
 async def _ensure_teacher_meta_table() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS teacher_meta (
@@ -958,7 +959,7 @@ async def _upsert_teacher_meta(
     invited_by: Optional[int] = None,
 ) -> None:
     await _ensure_teacher_meta_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM teacher_meta WHERE invite_code = ?;",
@@ -1018,7 +1019,7 @@ async def _upsert_teacher_meta(
 
 async def _get_teacher_meta_by_tg(telegram_id: int) -> Optional[dict[str, Any]]:
     await _ensure_teacher_meta_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM teacher_meta WHERE telegram_id = ? ORDER BY rowid DESC LIMIT 1;",
@@ -1030,7 +1031,7 @@ async def _get_teacher_meta_by_tg(telegram_id: int) -> Optional[dict[str, Any]]:
 
 async def _clear_group_link_in_teacher_meta(group_name: str) -> None:
     await _ensure_teacher_meta_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE teacher_meta SET linked_group_name = NULL WHERE LOWER(linked_group_name) = LOWER(?);",
             (group_name.strip(),),
@@ -1040,7 +1041,7 @@ async def _clear_group_link_in_teacher_meta(group_name: str) -> None:
 
 async def _cleanup_deleted_group_in_sqlite(group_name: str) -> None:
     await _clear_group_link_in_teacher_meta(group_name)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         try:
             await db.execute(
                 "DELETE FROM group_counters WHERE LOWER(group_name) = LOWER(?);",
@@ -1058,7 +1059,7 @@ async def _rename_group_in_sqlite(old_name: str, new_name: str) -> None:
         await database.rename_group_status_db(old_name, new_name)
     except Exception:
         logging.getLogger(__name__).exception("group_status rename failed: %s -> %s", old_name, new_name)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE teacher_meta SET linked_group_name = ? WHERE LOWER(linked_group_name) = LOWER(?);",
             (new_name.strip(), old_name.strip()),

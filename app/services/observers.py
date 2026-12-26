@@ -34,6 +34,7 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from app import database
+from app.db_conn import connect as db_connect
 from app.config import ADMIN_IDS, OBSERVER_MIRRORED_ROLES, OBSERVER_ROLE
 from app.locales import t
 from app.services.uz_script import enforce_script
@@ -229,7 +230,7 @@ async def find_assignable_users(query: str) -> list[dict[str, Any]]:
     q = to_latin(str(query or "")).strip().lower().lstrip("@")
     if not q:
         return []
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT telegram_id, full_name, role, active_role FROM users;") as cur:
             rows = [dict(r) for r in await cur.fetchall()]

@@ -33,6 +33,7 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from app.db_conn import connect as db_connect
 from app.config import ADMIN_IDS, DB_PATH
 from app.services import receipt_hint
 from app.database import add_user_role, get_user_lang, get_user_roles, upsert_user
@@ -198,7 +199,7 @@ CREATE TABLE IF NOT EXISTS parent_join_requests (
 
 
 async def ensure_table() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_CREATE_SQL)
         await db.commit()
 
@@ -214,7 +215,7 @@ async def create_parent_join_request(
     lang: str,
 ) -> int:
     await ensure_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cur = await db.execute(
             "INSERT INTO parent_join_requests (parent_telegram_id, parent_username, parent_name, "
             "parent_type, phone, group_name, children_json, lang, status, created_at) "
@@ -237,7 +238,7 @@ async def create_parent_join_request(
 
 async def get_parent_join_request(req_id: int) -> Optional[dict[str, Any]]:
     await ensure_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT * FROM parent_join_requests WHERE id = ?;", (int(req_id),)) as cur:
             row = await cur.fetchone()
@@ -251,7 +252,7 @@ async def get_parent_join_request(req_id: int) -> Optional[dict[str, Any]]:
 async def list_pending_parent_join_requests(limit: int = 30) -> list[dict[str, Any]]:
     """Parent join requests still waiting for approval (oldest first)."""
     await ensure_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM parent_join_requests WHERE status = 'pending' ORDER BY id LIMIT ?;",
@@ -266,7 +267,7 @@ async def list_pending_parent_join_requests(limit: int = 30) -> list[dict[str, A
 async def claim_parent_join_request(req_id: int, status: str) -> Optional[dict[str, Any]]:
     """Atomically pending -> status. None when already processed / missing."""
     await ensure_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cur = await db.execute(
             "UPDATE parent_join_requests SET status = ? WHERE id = ? AND status = 'pending';",
             (status, int(req_id)),
@@ -278,7 +279,7 @@ async def claim_parent_join_request(req_id: int, status: str) -> Optional[dict[s
 
 
 async def _store_student_ids(req_id: int, student_ids: list[str]) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE parent_join_requests SET student_ids = ? WHERE id = ?;",
             (",".join(student_ids), int(req_id)),
@@ -632,7 +633,7 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
         )
     except Exception:
         logger.exception("Parent join approval failed for request %s", req_id)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 "UPDATE parent_join_requests SET status = 'pending' WHERE id = ?;", (req_id,)
             )

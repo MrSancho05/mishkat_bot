@@ -6,7 +6,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
-from app.config import BOT_TOKEN
+from app.config import BOT_TOKEN, SHEETS_MIRROR
 from app.services.delivery import DeliveryTrackingRequestMiddleware
 from app.database import init_db
 from app.errors import on_unhandled_error
@@ -16,6 +16,7 @@ from app.handlers.student_start import router as student_start_router
 from app.handlers.blocked_users import router as blocked_users_router
 from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
+from app.handlers.sync_admin import alert_admins as sync_alert, router as sync_admin_router
 from app.handlers.users_status import router as users_status_router
 from app.handlers.ai import router as ai_router
 from app.handlers.announcements import router as announcements_router
@@ -49,6 +50,7 @@ from app.middlewares import (
 )
 from app.scheduler import scheduler_watchdog, start_scheduler, startup_year_rollover_check
 from app.services import group_freeze, one_time_fixes
+from app.services.sheet_sync import SyncWorker
 from app.services.hub_nav import HubBackRequestMiddleware
 from app.services.deploy_notice import notify_admins_on_deploy
 from app.services.keyboard_refresh import (
@@ -193,6 +195,7 @@ async def main() -> None:
     dp.include_router(receipts_router)
     dp.include_router(receipt_announce_router)
     dp.include_router(blocked_users_router)
+    dp.include_router(sync_admin_router)
     dp.include_router(ai_media_router)
     # 📱 Bottom tabs and their inline hubs (before the older menu buttons:
     # some new tab labels equal old ones).
@@ -233,6 +236,11 @@ async def main() -> None:
 
     get_sheets_manager().set_archive_sender(_archive_sender)
 
+    # 🔄 Local writes -> Google Sheets, and edits made in the sheet -> bot.
+    sync_task = None
+    if SHEETS_MIRROR:
+        sync_task = asyncio.create_task(_run_sheet_sync(bot))
+
     scheduler = start_scheduler(bot)
     logger.info("Bot and APScheduler started.")
     # The scheduler can never die silently: restarted / jobs re-added if needed.
@@ -259,11 +267,25 @@ async def main() -> None:
     finally:
         logger.info("Shutting down scheduler and bot session...")
         watchdog.cancel()
+        if sync_task is not None:
+            sync_task.cancel()
         scheduler.shutdown(wait=False)
         for task in (rollover_check, freeze_sync, keyboard_sync, deploy_notice, cycle_title_heal):
             if not task.done():
                 task.cancel()
         await bot.session.close()
+
+
+async def _run_sheet_sync(bot: Bot) -> None:
+    manager = get_sheets_manager()
+    while True:
+        try:
+            await asyncio.to_thread(manager._get_spreadsheet)
+            break
+        except Exception as exc:
+            logger.warning("First Google Sheets download failed, retrying: %s", exc)
+            await asyncio.sleep(20)
+    await SyncWorker(manager.sync, lambda status: sync_alert(bot, status)).run()
 
 
 async def _heal_and_fix(bot: Bot) -> None:

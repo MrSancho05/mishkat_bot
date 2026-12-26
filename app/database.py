@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 import aiosqlite
 
+from app.db_conn import connect_sync
+from app.db_conn import connect as db_connect
 from app.utils import now_tashkent, to_tashkent
 from app.config import ADMIN_IDS, DB_PATH
 
@@ -172,7 +174,7 @@ async def _migrate_attendance_escalations(db: aiosqlite.Connection) -> None:
 
 async def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute("PRAGMA journal_mode=WAL;")
         await db.execute(
             """
@@ -902,7 +904,7 @@ async def _migrate_prorated_overrides_to_100() -> None:
 
     log = logging.getLogger(__name__)
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT student_id, group_name, cycle_title, remaining_lessons, "
                 "custom_amount FROM student_cycle_overrides;"
@@ -954,7 +956,7 @@ async def _migrate_prorated_overrides_to_100() -> None:
                 updates.append((new_amount, str(sid), str(grp), str(title)))
         if not updates:
             return
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.executemany(
                 "UPDATE student_cycle_overrides SET custom_amount = ? "
                 "WHERE student_id = ? AND group_name = ? AND cycle_title = ?;",
@@ -1010,7 +1012,7 @@ async def resolve_audit_actor(
                 if not name:
                     name = str(db_user.get("full_name") or "").strip()
             if not name:
-                async with aiosqlite.connect(DB_PATH) as db:
+                async with db_connect(DB_PATH) as db:
                     async with db.execute(
                         "SELECT full_name FROM user_profiles WHERE telegram_id = ?;",
                         (telegram_id,),
@@ -1044,7 +1046,7 @@ async def log_audit_event(
             r_name, r_role = await resolve_audit_actor(actor_id, actor_name)
             actor_name = actor_name or r_name
             actor_role = actor_role or r_role
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 """
                 INSERT INTO audit_logs
@@ -1125,7 +1127,7 @@ async def get_group_reminder_state(group_name: str) -> Optional[dict[str, Any]]:
     key = _group_reminder_key(group_name)
     if not key:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT initial_due_at, initial_sent, last_weekly_iso_week "
             "FROM group_reminder_state WHERE group_name = ?;",
@@ -1151,7 +1153,7 @@ async def ensure_group_initial_due(group_name: str) -> bool:
     if not key:
         return False
     due_iso = (now_tashkent() + GROUP_INITIAL_NOTICE_DELAY).isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE;")
         try:
             async with db.execute(
@@ -1187,7 +1189,7 @@ async def ensure_group_initial_due(group_name: str) -> bool:
 async def list_due_initial_group_notices() -> list[str]:
     """Lower-cased group keys whose 1-hour timer elapsed and notice is unsent."""
     now = now_tashkent()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT group_name, initial_due_at FROM group_reminder_state "
             "WHERE COALESCE(initial_sent, 0) = 0 AND COALESCE(initial_due_at, '') != '';"
@@ -1210,7 +1212,7 @@ async def claim_group_initial_notice(group_name: str) -> bool:
     key = _group_reminder_key(group_name)
     if not key:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE group_reminder_state SET initial_sent = 1, "
             "last_weekly_iso_week = ? "
@@ -1226,7 +1228,7 @@ async def release_group_initial_notice(group_name: str) -> None:
     key = _group_reminder_key(group_name)
     if not key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE group_reminder_state SET initial_sent = 0, "
             "last_weekly_iso_week = NULL WHERE group_name = ?;",
@@ -1246,7 +1248,7 @@ async def claim_group_weekly_reminder(
     key = _group_reminder_key(group_name)
     if not key:
         return False, None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE;")
         try:
             async with db.execute(
@@ -1278,7 +1280,7 @@ async def release_group_weekly_reminder(
     key = _group_reminder_key(group_name)
     if not key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE group_reminder_state SET last_weekly_iso_week = ? "
             "WHERE group_name = ?;",
@@ -1292,7 +1294,7 @@ async def rename_group_weekly_reminder(old_name: str, new_name: str) -> None:
     old_key, new_key = _group_reminder_key(old_name), _group_reminder_key(new_name)
     if not old_key or not new_key or old_key == new_key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE OR IGNORE group_reminder_state SET group_name = ? WHERE group_name = ?;",
             (new_key, old_key),
@@ -1305,7 +1307,7 @@ async def delete_group_reminder_state(group_name: str) -> None:
     key = _group_reminder_key(group_name)
     if not key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute("DELETE FROM group_reminder_state WHERE group_name = ?;", (key,))
         await db.execute("DELETE FROM group_weekly_reminders WHERE group_name = ?;", (key,))
         await db.commit()
@@ -1347,7 +1349,7 @@ async def set_cycle_override(
     title = str(cycle_title or "").strip()
     if not sid or not grp or not title:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO student_cycle_overrides
@@ -1382,7 +1384,7 @@ async def get_cycle_overrides_for_students(
                 return {}
             query += " WHERE student_id IN (%s)" % ",".join("?" for _ in ids)
             params = ids
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(query + ";", params) as cursor:
                 rows = await cursor.fetchall()
     except Exception:
@@ -1411,7 +1413,7 @@ def get_cycle_overrides_sync(student_id: str) -> list[dict[str, Any]]:
     if not sid:
         return []
     try:
-        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        conn = connect_sync(str(DB_PATH), timeout=15)
         try:
             rows = conn.execute(
                 "SELECT group_name, cycle_title, remaining_lessons, custom_amount "
@@ -1461,7 +1463,7 @@ async def delete_cycle_overrides(
         params.append(_override_group_key(group_name))
     if not clauses:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "DELETE FROM student_cycle_overrides WHERE " + " AND ".join(clauses) + ";",
             params,
@@ -1471,7 +1473,7 @@ async def delete_cycle_overrides(
 
 async def delete_cycle_override(student_id: str, group_name: str, cycle_title: str) -> None:
     """This cycle is billed at the full monthly fee again."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "DELETE FROM student_cycle_overrides "
             "WHERE student_id = ? AND group_name = ? AND cycle_title = ?;",
@@ -1484,7 +1486,7 @@ async def rename_cycle_overrides_group(old_name: str, new_name: str) -> None:
     old_key, new_key = _override_group_key(old_name), _override_group_key(new_name)
     if not old_key or not new_key or old_key == new_key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE OR IGNORE student_cycle_overrides SET group_name = ? "
             "WHERE group_name = ?;",
@@ -1522,7 +1524,7 @@ async def get_partial_payment(student_id: str, cycle_title: str) -> Optional[dic
     if not sid or not title:
         return None
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 f"SELECT {_PARTIAL_COLUMNS} FROM partial_payments "
                 "WHERE student_id = ? AND cycle_title = ?;",
@@ -1557,7 +1559,7 @@ async def add_partial_payment(
         due = existing["due_amount"] if not due else due
     remaining = max(0, due - paid)
     stamp = now_tashkent().strftime("%d.%m.%Y %H:%M:%S")
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "INSERT INTO partial_payments "
             f"({_PARTIAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -1588,7 +1590,7 @@ async def set_partial_payment(
     paid = max(0, int(paid_amount or 0))
     remaining = max(0, due - paid)
     stamp = now_tashkent().strftime("%d.%m.%Y %H:%M:%S")
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "INSERT INTO partial_payments "
             f"({_PARTIAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -1606,7 +1608,7 @@ async def clear_partial_payment(student_id: str, cycle_title: Optional[str] = No
     sid = str(student_id or "").strip()
     if not sid:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if cycle_title:
             await db.execute(
                 "DELETE FROM partial_payments WHERE student_id = ? AND cycle_title = ?;",
@@ -1630,7 +1632,7 @@ async def get_partial_payments_for_students(
         query += " WHERE student_id IN (%s)" % ",".join("?" for _ in ids)
         params = ids
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(query + ";", params) as cur:
                 rows = await cur.fetchall()
     except Exception:
@@ -1653,7 +1655,7 @@ def get_partial_payments_sync(student_id: str) -> list[dict[str, Any]]:
     if not sid:
         return []
     try:
-        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        conn = connect_sync(str(DB_PATH), timeout=15)
         try:
             rows = conn.execute(
                 f"SELECT {_PARTIAL_COLUMNS} FROM partial_payments WHERE student_id = ?;",
@@ -1667,7 +1669,7 @@ def get_partial_payments_sync(student_id: str) -> list[dict[str, Any]]:
 
 
 async def get_user_lang(telegram_id: int) -> str:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT lang FROM users WHERE telegram_id = ?;", (telegram_id,)
         ) as cursor:
@@ -1679,7 +1681,7 @@ async def get_user_lang(telegram_id: int) -> str:
 
 async def set_user_lang(telegram_id: int, lang: str) -> None:
     normalized_lang = lang if lang in VALID_LANGS else "latn"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO users (telegram_id, lang, roles, lang_selected)
@@ -1695,7 +1697,7 @@ async def set_user_lang(telegram_id: int, lang: str) -> None:
 
 async def has_saved_language(telegram_id: int) -> bool:
     """True when the user has already explicitly chosen a language once."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         try:
             async with db.execute(
                 "SELECT lang, COALESCE(lang_selected, 0) FROM users WHERE telegram_id = ?;",
@@ -1710,7 +1712,7 @@ async def has_saved_language(telegram_id: int) -> bool:
 
 
 async def get_user(telegram_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -1792,7 +1794,7 @@ async def upsert_user(
 
     roles_json = json.dumps(new_roles, ensure_ascii=False)
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO users (
@@ -1822,7 +1824,7 @@ async def upsert_user(
 
 
 async def reset_user_role(user_id: int) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             UPDATE users
@@ -1978,7 +1980,7 @@ async def purge_deleted_person_from_db(chat_id: int, role_to_remove: str) -> str
     clean_role = (role_to_remove or "").strip()
     if not chat_id or not clean_role:
         return "missing"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _delete_requests_for_person(db, int(chat_id), None)
         if clean_role == "teacher":
             if await _table_exists(db, "teachers"):
@@ -2012,7 +2014,7 @@ async def purge_student_and_orphaned_parents(
     """
     clean_sid = str(student_id or "").strip()
     result: dict[str, Any] = {"student_user": "missing", "parents": {}}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if clean_sid:
             if await _table_exists(db, "legacy_debts"):
                 await db.execute(
@@ -2077,7 +2079,7 @@ async def add_user_role(chat_id: int, new_role: str) -> list[str]:
             or (roles_list[0] if roles_list else None)
         )
         roles_json = json.dumps(roles_list, ensure_ascii=False)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 """
                 UPDATE users
@@ -2092,7 +2094,7 @@ async def add_user_role(chat_id: int, new_role: str) -> list[str]:
     roles_list = [clean_role] if clean_role else []
     active_role = clean_role or None
     roles_json = json.dumps(roles_list, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO users (
@@ -2111,7 +2113,7 @@ async def replace_user_role(chat_id: int, new_role: str) -> list[str]:
     roles_list = [clean_role] if clean_role else []
     active_role = clean_role or None
     roles_json = json.dumps(roles_list, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO users (
@@ -2137,7 +2139,7 @@ async def switch_active_role(chat_id: int) -> Optional[str]:
     current_active = user.get("active_role") or user.get("role")
     if "student" in roles_list and "parent" in roles_list:
         new_active = "parent" if current_active == "student" else "student"
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 """
                 UPDATE users
@@ -2162,7 +2164,7 @@ async def has_dual_student_parent_role(chat_id: int) -> bool:
 
 
 async def create_teacher_invite(invite_code: str, full_name: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO teachers (invite_code, full_name, telegram_id, status)
@@ -2174,7 +2176,7 @@ async def create_teacher_invite(invite_code: str, full_name: str) -> None:
 
 
 async def get_teacher_by_invite_code(invite_code: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2191,7 +2193,7 @@ async def get_teacher_by_invite_code(invite_code: str) -> Optional[dict[str, Any
 async def activate_teacher_invite(
     invite_code: str, telegram_id: int
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
@@ -2220,7 +2222,7 @@ async def activate_teacher_invite(
 async def get_teacher_by_telegram_id(
     telegram_id: int,
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2237,7 +2239,7 @@ async def get_teacher_by_telegram_id(
 
 
 async def get_active_teachers() -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2297,7 +2299,7 @@ async def create_role_change_request(
     else:
         payload_json = "{}"
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             INSERT INTO role_change_requests (
@@ -2343,7 +2345,7 @@ async def create_role_conflict_request(
 
 
 async def get_role_change_request(req_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2361,7 +2363,7 @@ async def get_role_change_request(req_id: int) -> Optional[dict[str, Any]]:
 async def resolve_role_change_request(
     req_id: int, status: str
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
@@ -2402,7 +2404,7 @@ async def create_join_request(
 ) -> int:
     created_at = now_tashkent().isoformat()
     safe_lang = student_lang if student_lang in VALID_LANGS else "latn"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             INSERT INTO join_requests (
@@ -2432,7 +2434,7 @@ async def create_join_request(
 
 
 async def get_join_request(request_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2450,7 +2452,7 @@ async def get_join_request(request_id: int) -> Optional[dict[str, Any]]:
 async def resolve_join_request(
     request_id: int, new_status: str
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
@@ -2485,7 +2487,7 @@ async def create_pending_action(
     action_type: str, payload: dict[str, Any], execute_at: str
 ) -> int:
     payload_json = json.dumps(payload, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             INSERT INTO pending_actions (action_type, payload_json, execute_at, status)
@@ -2498,7 +2500,7 @@ async def create_pending_action(
 
 
 async def get_pending_action(action_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2517,7 +2519,7 @@ async def get_pending_action(action_id: int) -> Optional[dict[str, Any]]:
 
 
 async def get_due_pending_actions(now_iso: str) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2538,7 +2540,7 @@ async def get_due_pending_actions(now_iso: str) -> list[dict[str, Any]]:
 
 
 async def update_pending_action_status(action_id: int, status: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE pending_actions SET status = ? WHERE id = ?;",
             (status, action_id),
@@ -2552,7 +2554,7 @@ async def update_pending_action_payload(
     execute_at: Optional[str] = None,
 ) -> None:
     payload_json = json.dumps(payload, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if execute_at is not None:
             await db.execute(
                 """
@@ -2575,7 +2577,7 @@ async def update_pending_action_payload(
 
 
 async def get_group_counter(group_name: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -2613,7 +2615,7 @@ async def upsert_group_counter(
         new_reminded = last_reminded_date
         new_1h_reminded = last_1h_reminded_date
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO group_counters (
@@ -2635,7 +2637,7 @@ async def set_group_start_date(group_name: str, start_date_str: str) -> None:
     clean_name = (group_name or "").strip()
     if not clean_name:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE group_counters SET start_date = ? WHERE LOWER(group_name) = LOWER(?);",
             (start_date_str.strip(), clean_name),
@@ -2653,7 +2655,7 @@ async def get_group_start_date(group_name: str) -> Optional[str]:
     clean_name = (group_name or "").strip()
     if not clean_name:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT start_date FROM group_counters WHERE LOWER(group_name) = LOWER(?);",
             (clean_name,),
@@ -2668,7 +2670,7 @@ async def set_group_tg_chat_id(group_name: str, chat_id: str) -> None:
     if not clean_name:
         return
     clean_id = str(chat_id or "").strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE group_counters SET tg_chat_id = ? WHERE LOWER(group_name) = LOWER(?);",
             (clean_id, clean_name),
@@ -2687,7 +2689,7 @@ async def get_group_name_by_tg_chat_id(chat_id: int | str) -> Optional[str]:
     clean_id = str(chat_id or "").strip()
     if not clean_id:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT group_name FROM group_counters WHERE TRIM(COALESCE(tg_chat_id, '')) = ? "
             "LIMIT 1;",
@@ -2701,7 +2703,7 @@ async def get_group_tg_chat_id(group_name: str) -> Optional[str]:
     clean_name = (group_name or "").strip()
     if not clean_name:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT tg_chat_id FROM group_counters WHERE LOWER(group_name) = LOWER(?);",
             (clean_name,),
@@ -2716,7 +2718,7 @@ async def set_group_daily_lessons(group_name: str, daily_lessons: int) -> None:
     if not clean_name:
         return
     value = 2 if int(daily_lessons or 1) >= 2 else 1
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE group_counters SET daily_lessons = ? WHERE LOWER(group_name) = LOWER(?);",
             (value, clean_name),
@@ -2736,7 +2738,7 @@ async def set_group_lesson_time(group_name: str, lesson_time: str) -> None:
     if not clean_name:
         return
     value = str(lesson_time or "").strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE group_counters SET lesson_time = ? WHERE LOWER(group_name) = LOWER(?);",
             (value, clean_name),
@@ -2765,7 +2767,7 @@ async def record_cancelled_lesson(
     key = _lesson_key(group_name)
     if not key:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "INSERT OR IGNORE INTO cancelled_lessons "
             "(group_name, lesson_date, session, cancelled_by, replacement_date, created_at) "
@@ -2790,7 +2792,7 @@ async def is_lesson_cancelled(
     key = _lesson_key(group_name)
     if not key:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if session is None:
             sql = "SELECT 1 FROM cancelled_lessons WHERE group_name = ? AND lesson_date = ? LIMIT 1;"
             params: tuple[Any, ...] = (key, str(lesson_date).strip())
@@ -2826,7 +2828,7 @@ async def claim_attendance_escalation(
     if not key or not column:
         return False
     day = str(lesson_date).strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_escalation_row(db, key, day, session)
         cursor = await db.execute(
             f"UPDATE attendance_escalations SET {column} = 1, updated_at = ?, "
@@ -2843,7 +2845,7 @@ async def get_attendance_escalation_lesson_end(
     group_name: str, lesson_date: str, session: int = 0
 ) -> Optional[str]:
     """The lesson end (ISO) the already-sent stages were counted from, if any."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT lesson_end FROM attendance_escalations "
             "WHERE group_id = ? AND lesson_date = ? AND session = ?;",
@@ -2876,7 +2878,7 @@ async def reset_attendance_escalation(
     if session is not None:
         sql += " AND session = ?"
         params.append(int(session or 0))
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(sql + ";", tuple(params))
         await db.commit()
         return int(cursor.rowcount or 0)
@@ -2887,7 +2889,7 @@ async def get_attendance_escalation(
 ) -> dict[str, int]:
     """The lesson's escalation flags (all 0 when nothing happened yet)."""
     empty = {"stage1_sent": 0, "stage2_sent": 0, "stage3_completed": 0, "marked_manually": 0}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT stage1_sent, stage2_sent, stage3_completed, marked_manually "
             "FROM attendance_escalations WHERE group_id = ? AND lesson_date = ? AND session = ?;",
@@ -2917,7 +2919,7 @@ async def release_attendance_escalation(
     column = ESCALATION_STAGE_COLUMNS.get(int(stage))
     if not column:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             f"UPDATE attendance_escalations SET {column} = 0, updated_at = ? "
             "WHERE group_id = ? AND lesson_date = ? AND session = ?;",
@@ -2939,7 +2941,7 @@ async def mark_attendance_marked_manually(
     if not key:
         return
     day = str(lesson_date).strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_escalation_row(db, key, day, session)
         await db.execute(
             "UPDATE attendance_escalations SET marked_manually = 1, updated_at = ? "
@@ -2966,7 +2968,7 @@ async def set_group_status_db(
     now_iso = now_tashkent().isoformat()
     status = GROUP_STATUS_FROZEN if frozen else GROUP_STATUS_ACTIVE
     stamp = (frozen_at or now_iso) if frozen else None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "INSERT INTO group_status (group_key, group_name, status, frozen_at, changed_by, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(group_key) DO UPDATE SET "
@@ -2980,7 +2982,7 @@ async def set_group_status_db(
 
 
 async def get_group_status_db(group_name: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT group_name, status, frozen_at, changed_by FROM group_status WHERE group_key = ?;",
             (_lesson_key(group_name),),
@@ -2993,7 +2995,7 @@ async def get_group_status_db(group_name: str) -> Optional[dict[str, Any]]:
 
 async def get_frozen_group_keys() -> set[str]:
     """Normalized names (casefold, single spaces) of every frozen group."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT group_key FROM group_status WHERE status = ?;", (GROUP_STATUS_FROZEN,)
         ) as cursor:
@@ -3004,7 +3006,7 @@ async def rename_group_status_db(old_name: str, new_name: str) -> None:
     old_key, new_key = _lesson_key(old_name), _lesson_key(new_name)
     if not old_key or not new_key or old_key == new_key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute("DELETE FROM group_status WHERE group_key = ?;", (new_key,))
         await db.execute(
             "UPDATE group_status SET group_key = ?, group_name = ? WHERE group_key = ?;",
@@ -3017,7 +3019,7 @@ async def claim_agreed_time_reminder(group_name: str, lesson_date: str) -> bool:
     key = _lesson_key(group_name)
     if not key:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "INSERT OR IGNORE INTO agreed_time_reminders (group_name, lesson_date, sent_at) "
             "VALUES (?, ?, ?);",
@@ -3028,7 +3030,7 @@ async def claim_agreed_time_reminder(group_name: str, lesson_date: str) -> bool:
 
 
 async def release_agreed_time_reminder(group_name: str, lesson_date: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "DELETE FROM agreed_time_reminders WHERE group_name = ? AND lesson_date = ?;",
             (_lesson_key(group_name), str(lesson_date).strip()),
@@ -3040,7 +3042,7 @@ async def create_ai_draft(
     draft_id: str, chat_id: int, action: str, payload: dict[str, Any], ttl_minutes: int = 10
 ) -> None:
     now = now_tashkent()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         # Housekeeping: drop drafts that expired more than a day ago.
         await db.execute(
             "DELETE FROM ai_drafts WHERE expires_at < ?;",
@@ -3067,7 +3069,7 @@ async def claim_ai_draft(draft_id: str, chat_id: int, new_status: str) -> tuple[
     'cancelled'). Returns (result, draft): result is 'ok', 'not_found',
     'forbidden' (another user's draft), 'expired' or 'done' (already handled).
     """
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM ai_drafts WHERE draft_id = ?;", (draft_id,)
@@ -3100,7 +3102,7 @@ async def claim_ai_draft(draft_id: str, chat_id: int, new_status: str) -> tuple[
 
 async def set_ai_draft_card(draft_id: str, message_id: int) -> None:
     """Remembers the Telegram message that shows the draft card."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE ai_drafts SET card_message_id = ? WHERE draft_id = ?;",
             (int(message_id), draft_id),
@@ -3112,7 +3114,7 @@ async def set_ai_drafts_batch(draft_ids: list[str], batch_id: str) -> None:
     """Groups the draft cards of one AI turn under one batch id."""
     if not draft_ids:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.executemany(
             "UPDATE ai_drafts SET batch_id = ? WHERE draft_id = ?;",
             [(batch_id, d) for d in draft_ids],
@@ -3124,7 +3126,7 @@ async def list_pending_ai_drafts_by_batch(batch_id: str, chat_id: int) -> list[d
     """Pending, not yet expired drafts of a batch that belong to this chat."""
     if not batch_id:
         return []
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM ai_drafts WHERE batch_id = ? AND chat_id = ? AND status = 'pending' "
@@ -3147,7 +3149,7 @@ async def get_latest_pending_ai_draft(
     chat_id: int, exclude_actions: tuple[str, ...] = ("money_choice",)
 ) -> Optional[dict[str, Any]]:
     """The newest pending, unexpired draft of this chat (voice "Tasdiq" / "Bekor")."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM ai_drafts WHERE chat_id = ? AND status = 'pending' "
@@ -3169,7 +3171,7 @@ async def get_latest_pending_ai_draft(
 
 async def list_pending_join_requests(limit: int = 30) -> list[dict[str, Any]]:
     """Student self-join requests still waiting for approval (oldest first)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3187,7 +3189,7 @@ async def list_pending_join_requests(limit: int = 30) -> list[dict[str, Any]]:
 
 async def list_pending_role_change_requests(limit: int = 30) -> list[dict[str, Any]]:
     """Role change requests still waiting for an admin (oldest first)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3206,7 +3208,7 @@ async def list_pending_role_change_requests(limit: int = 30) -> list[dict[str, A
 async def save_homework(
     group_name: str, lesson_date: str, text: str, created_by: Optional[int] = None
 ) -> int:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "INSERT INTO homework (group_name, lesson_date, text, created_by, created_at) "
             "VALUES (?, ?, ?, ?, ?);",
@@ -3217,7 +3219,7 @@ async def save_homework(
 
 
 async def save_callback_token(token: str, data: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "INSERT OR IGNORE INTO callback_tokens (token, data, created_at) "
             "VALUES (?, ?, ?);",
@@ -3227,7 +3229,7 @@ async def save_callback_token(token: str, data: str) -> None:
 
 
 async def get_callback_token_data(token: str) -> Optional[str]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT data FROM callback_tokens WHERE token = ?;", (token,)
         ) as cursor:
@@ -3245,7 +3247,7 @@ async def create_attendance_report(
 ) -> int:
     created_at = now_tashkent().isoformat()
     payload_json = json.dumps(payload, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             INSERT INTO attendance_reports (group_name, lesson_date, payload_json, created_at)
@@ -3258,7 +3260,7 @@ async def create_attendance_report(
 
 
 async def get_attendance_report(report_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3280,7 +3282,7 @@ async def update_attendance_report(
     report_id: int, payload: dict[str, Any]
 ) -> bool:
     payload_json = json.dumps(payload, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             UPDATE attendance_reports
@@ -3340,7 +3342,7 @@ async def save_lesson_topic(
     clean_plan = plan.strip()
     clean_teacher_name = teacher_name.strip()
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3485,7 +3487,7 @@ async def upsert_lesson_topic(
 async def get_lesson_topic(
     group_name: str, lesson_date: str
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3504,7 +3506,7 @@ async def get_lesson_topic(
 async def get_group_topics_history(
     group_name: str, limit: int = 20
 ) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3527,7 +3529,7 @@ async def get_lesson_topics_for_group(group_name: str) -> list[dict[str, Any]]:
 
 
 async def delete_lesson_topic(group_name: str, lesson_date: str) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             DELETE FROM lesson_topics
@@ -3544,7 +3546,7 @@ async def mark_topics_published(
 ) -> int:
     now_iso = now_tashkent().isoformat()
     clean_group = group_name.strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if lesson_dates is None:
             cursor = await db.execute(
                 """
@@ -3575,7 +3577,7 @@ async def get_unpublished_topics_older_than(
     minutes: int = 30,
 ) -> list[dict[str, Any]]:
     cutoff = now_tashkent() - timedelta(minutes=minutes)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3613,7 +3615,7 @@ async def get_unpublished_topics_older_than(
 async def create_admin_invite(code: str, created_by: int) -> dict[str, Any]:
     created_at = now_tashkent().isoformat()
     clean_code = code.strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -3636,7 +3638,7 @@ async def create_admin_invite(code: str, created_by: int) -> dict[str, Any]:
 
 
 async def get_admin_invite(code: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3652,7 +3654,7 @@ async def get_admin_invite(code: str) -> Optional[dict[str, Any]]:
 
 async def use_admin_invite(code: str, used_by: int) -> Optional[dict[str, Any]]:
     clean_code = code.strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
@@ -3685,7 +3687,7 @@ async def add_dynamic_admin(
 ) -> dict[str, Any]:
     clean_name = full_name.strip()
     clean_phone = phone.strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -3712,7 +3714,7 @@ async def add_dynamic_admin(
 
 
 async def get_dynamic_admin(telegram_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3727,7 +3729,7 @@ async def get_dynamic_admin(telegram_id: int) -> Optional[dict[str, Any]]:
 
 
 async def get_all_dynamic_admins() -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3741,7 +3743,7 @@ async def get_all_dynamic_admins() -> list[dict[str, Any]]:
 
 
 async def remove_dynamic_admin(telegram_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "DELETE FROM dynamic_admins WHERE telegram_id = ?;",
             (telegram_id,),
@@ -3764,7 +3766,7 @@ async def save_notification_details(
     notif_id: str, short_text: str, detailed_text: str
 ) -> None:
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO notification_details (
@@ -3782,7 +3784,7 @@ async def save_notification_details(
 
 
 async def get_notification_details(notif_id: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3822,7 +3824,7 @@ async def create_parent_batch_invite(
             clean_ids.append(s)
     student_ids_json = json.dumps(clean_ids, ensure_ascii=False)
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -3861,7 +3863,7 @@ async def create_parent_batch_invite(
 
 
 async def get_parent_batch_invite(invite_code: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -3887,7 +3889,7 @@ async def mark_parent_batch_invite_used(
     invite_code: str, used_by: int
 ) -> Optional[dict[str, Any]]:
     clean_code = invite_code.strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -3942,7 +3944,7 @@ async def add_legacy_debt(
     created_by: Optional[int] = None,
 ) -> dict[str, Any]:
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
@@ -3977,7 +3979,7 @@ async def add_legacy_debt(
 
 
 async def get_legacy_debt(debt_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)
@@ -3993,7 +3995,7 @@ async def get_legacy_debts(
     if not include_paid:
         sql += " AND COALESCE(is_paid, 0) = 0"
     sql += " ORDER BY created_at ASC, id ASC;"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(sql, (str(student_id).strip(),)) as cur:
             return [dict(r) for r in await cur.fetchall()]
@@ -4003,7 +4005,7 @@ async def get_unpaid_legacy_debts_map(
     student_ids: Optional[list[str]] = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Returns {student_id: [unpaid legacy rows...]} (all students when ids is None)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM legacy_debts WHERE COALESCE(is_paid, 0) = 0 "
@@ -4027,7 +4029,7 @@ async def get_unpaid_legacy_debts_map(
 async def set_legacy_debt_paid(debt_id: int, paid: bool = True) -> bool:
     """Marks a legacy debt fully paid, or reverts it to its original amount."""
     paid_at = now_tashkent().isoformat() if paid else ""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if paid:
             cursor = await db.execute(
                 "UPDATE legacy_debts SET is_paid = 1, paid_at = ?, "
@@ -4056,7 +4058,7 @@ async def apply_legacy_debt_payment(debt_id: int, pay: int) -> Optional[dict[str
     is already paid.
     """
     pay = max(0, int(pay or 0))
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)
@@ -4276,7 +4278,7 @@ async def migrate_split_lumped_legacy_debts(fee_resolver: Any = None) -> dict[st
     """
     log = logging.getLogger(__name__)
     out: dict[str, Any] = {"rows": 0, "created": 0, "students": []}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM legacy_debts WHERE COALESCE(is_paid, 0) = 0 "
@@ -4292,7 +4294,7 @@ async def migrate_split_lumped_legacy_debts(fee_resolver: Any = None) -> dict[st
             log.exception("Legacy debt split migration skipped: Sheets unavailable")
             return out
     touched: list[str] = []
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         try:
             await db.execute("BEGIN;")
             for row in rows:
@@ -4461,7 +4463,7 @@ async def compute_student_debt_summary(
 
 
 async def _debt_raw_converted(student_id: str) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT 1 FROM debt_raw_conversion WHERE student_id = ?;", (str(student_id),)
         ) as cur:
@@ -4472,7 +4474,7 @@ async def _mark_debt_raw_converted(student_ids: list[str]) -> None:
     if not student_ids:
         return
     stamp = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.executemany(
             "INSERT OR IGNORE INTO debt_raw_conversion (student_id, converted_at) VALUES (?, ?);",
             [(str(s), stamp) for s in student_ids],
@@ -4687,7 +4689,7 @@ async def reconcile_all_student_debts(sheets: Any = None) -> dict[str, Any]:
     invalidate_debt_caches(sheets)
     students = await asyncio.to_thread(sheets.get_all_students)
     unpaid_map = await get_unpaid_legacy_debts_map()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT student_id, months FROM legacy_debts;") as cur:
             all_rows = [dict(r) for r in await cur.fetchall()]
@@ -4813,7 +4815,7 @@ async def _migrate_period_span_schema(db: aiosqlite.Connection) -> None:
 
 
 async def ensure_period_span_schema() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _migrate_period_span_schema(db)
 
 
@@ -4821,7 +4823,7 @@ async def set_legacy_debt_period(
     debt_id: int, period_start_date: str, period_end_date: str, spanned_months_label: str
 ) -> Optional[dict[str, Any]]:
     """Stores the exact DD.MM.YYYY range + spanned month(s) of one old-debt month."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         await db.execute(
@@ -4854,7 +4856,7 @@ async def upsert_cycle_period(
     title = str(cycle_title or "").strip()
     if not key or not title:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _migrate_period_span_schema(db)
         await db.execute(
             """
@@ -4882,7 +4884,7 @@ async def upsert_cycle_period(
 
 
 async def get_cycle_period(group_name: str, cycle_title: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         async with db.execute(
@@ -4906,7 +4908,7 @@ async def claim_cycle_start_announcement(
     if not year:
         m = re.search(r"(20\d{2})", str(cycle_title or ""))
         year = int(m.group(1)) if m else now_tashkent().year
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _migrate_period_span_schema(db)
         cur = await db.execute(
             "INSERT OR IGNORE INTO cycle_start_announcements "
@@ -4922,7 +4924,7 @@ async def create_revert_notice_prompt(actor_id: int, payload: dict[str, Any]) ->
     import secrets
 
     token = secrets.token_hex(6)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _migrate_period_span_schema(db)
         await db.execute(
             "INSERT INTO revert_notice_prompts (token, actor_id, payload, status, created_at) "
@@ -4937,7 +4939,7 @@ async def create_revert_notice_prompt(actor_id: int, payload: dict[str, Any]) ->
 async def resolve_revert_notice_prompt(token: str, decision: str) -> Optional[dict[str, Any]]:
     """Atomically resolves a pending prompt ('sent' / 'silent'). Returns
     {"actor_id", "payload"} for the single winning click, None otherwise."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         cur = await db.execute(
@@ -4962,7 +4964,7 @@ async def resolve_revert_notice_prompt(token: str, decision: str) -> Optional[di
 
 
 async def get_revert_notice_prompt(token: str) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         async with db.execute(
@@ -4998,7 +5000,7 @@ async def add_payment_history(
     legacy_debt_id = the old-debt row it settled (0 = none)."""
     when = to_tashkent(confirmed_at) if confirmed_at else now_tashkent()
     stamp = when.strftime(PAYMENT_HISTORY_FMT)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         cursor = await db.execute(
@@ -5042,7 +5044,7 @@ async def list_payment_history(
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params += [int(limit), max(0, int(offset))]
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(sql + ";", params) as cur:
             return [dict(r) for r in await cur.fetchall()]
@@ -5050,7 +5052,7 @@ async def list_payment_history(
 
 async def list_legacy_payment_history(debt_id: int) -> list[dict[str, Any]]:
     """Ledger rows linked to one old-debt row (payments and reverts)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _migrate_period_span_schema(db)
         async with db.execute(
@@ -5082,14 +5084,14 @@ async def update_payment_history_period(
     if legacy_debt_id is not None:
         sql += ", legacy_debt_id = ?"
         params.append(int(legacy_debt_id))
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _migrate_period_span_schema(db)
         await db.execute(sql + " WHERE id = ?;", params + [int(history_id)])
         await db.commit()
 
 
 async def count_payment_history(student_id: str) -> int:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT COUNT(*) FROM payment_history WHERE student_id = ?;",
             (str(student_id).strip(),),
@@ -5115,7 +5117,7 @@ async def add_family_link(
     """Creates (or re-labels) the link student → bot user."""
     sid = str(student_id).strip()
     tid = int(target_telegram_id)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -5147,7 +5149,7 @@ async def add_family_link(
 
 
 async def get_family_link(link_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM student_family_links WHERE id = ?;", (int(link_id),)
@@ -5157,7 +5159,7 @@ async def get_family_link(link_id: int) -> Optional[dict[str, Any]]:
 
 
 async def get_family_links_for_student(student_id: str) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM student_family_links WHERE student_id = ? ORDER BY id ASC;",
@@ -5167,7 +5169,7 @@ async def get_family_links_for_student(student_id: str) -> list[dict[str, Any]]:
 
 
 async def get_family_links_for_target(target_telegram_id: int) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM student_family_links WHERE target_telegram_id = ? ORDER BY id ASC;",
@@ -5179,7 +5181,7 @@ async def get_family_links_for_target(target_telegram_id: int) -> list[dict[str,
 async def update_family_link_relation(
     link_id: int, relation_key: str, relation_label: str = ""
 ) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE student_family_links SET relation_key = ?, relation_label = ? WHERE id = ?;",
             ((relation_key or "other").strip(), (relation_label or "").strip(), int(link_id)),
@@ -5189,7 +5191,7 @@ async def update_family_link_relation(
 
 
 async def delete_family_link(link_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "DELETE FROM student_family_links WHERE id = ?;", (int(link_id),)
         )
@@ -5213,7 +5215,7 @@ async def update_legacy_debt(debt_id: int, **fields: Any) -> bool:
         # A manual edit sets a fresh remaining amount: keep the original in step.
         assignments += ", original_amount = ? + COALESCE(paid_amount, 0)"
         values.append(clean["amount"])
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             f"UPDATE legacy_debts SET {assignments} WHERE id = ?;",
             (*values, int(debt_id)),
@@ -5224,7 +5226,7 @@ async def update_legacy_debt(debt_id: int, **fields: Any) -> bool:
 
 async def delete_lead(lead_id: int) -> bool:
     """Removes a lead (and its admin message copies) from SQLite."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         try:
             await db.execute("DELETE FROM lead_admin_messages WHERE lead_id = ?;", (int(lead_id),))
         except Exception:
@@ -5235,7 +5237,7 @@ async def delete_lead(lead_id: int) -> bool:
 
 
 async def delete_legacy_debt(debt_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "DELETE FROM legacy_debts WHERE id = ?;", (int(debt_id),)
         )
@@ -5244,7 +5246,7 @@ async def delete_legacy_debt(debt_id: int) -> bool:
 
 
 async def update_legacy_debts_student_name(student_id: str, new_name: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE legacy_debts SET student_name = ? WHERE student_id = ?;",
             ((new_name or "").strip(), str(student_id).strip()),
@@ -5262,14 +5264,14 @@ async def get_courses(active_only: bool = True) -> list[dict[str, Any]]:
     if active_only:
         sql += " WHERE COALESCE(is_active, 1) = 1"
     sql += " ORDER BY sort_order ASC, id ASC;"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(sql) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
 
 async def get_course(course_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM courses WHERE id = ?;", (int(course_id),)
@@ -5286,7 +5288,7 @@ async def add_course(
     schedule: str = "",
 ) -> dict[str, Any]:
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT COALESCE(MAX(sort_order), 0) FROM courses;"
@@ -5334,7 +5336,7 @@ async def update_course(course_id: int, updates: dict[str, Any]) -> bool:
     if not clean:
         return False
     set_sql = ", ".join(f"{k} = ?" for k in clean)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             f"UPDATE courses SET {set_sql} WHERE id = ?;",
             (*clean.values(), int(course_id)),
@@ -5344,7 +5346,7 @@ async def update_course(course_id: int, updates: dict[str, Any]) -> bool:
 
 
 async def delete_course(course_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "DELETE FROM courses WHERE id = ?;", (int(course_id),)
         )
@@ -5376,7 +5378,7 @@ async def create_lead(
     max(existing ids in both places) + 1, so a drifted counter never skips numbers.
     """
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT COALESCE(MAX(id), 0) FROM leads;") as cur:
             row = await cur.fetchone()
@@ -5426,7 +5428,7 @@ async def sync_leads_with_sheet(
     """
     removed = 0
     now = now_tashkent()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT id, telegram_id, created_at FROM leads;"
@@ -5452,7 +5454,7 @@ async def sync_leads_with_sheet(
 
 
 async def get_recent_leads(limit: int = 20) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM leads ORDER BY id DESC LIMIT ?;", (int(limit),)
@@ -5461,7 +5463,7 @@ async def get_recent_leads(limit: int = 20) -> list[dict[str, Any]]:
 
 
 async def update_lead_status(lead_id: int, status: str) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "UPDATE leads SET status = ? WHERE id = ?;",
             ((status or "new").strip(), int(lead_id)),
@@ -5471,7 +5473,7 @@ async def update_lead_status(lead_id: int, status: str) -> bool:
 
 
 async def get_lead(lead_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM leads WHERE id = ?;", (int(lead_id),)
@@ -5485,7 +5487,7 @@ async def get_lead_by_telegram_id(telegram_id: int) -> Optional[dict[str, Any]]:
     The account's application (1 chat_id = max 1 lead). If legacy duplicates exist,
     a contacted one wins over a pending one, then the newest.
     """
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -5506,7 +5508,7 @@ async def mark_lead_contacted(
     Marks a lead as contacted (status / contacted_at / contacted_by).
     Returns True only when this call performed the transition (not already contacted).
     """
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             UPDATE leads
@@ -5520,7 +5522,7 @@ async def mark_lead_contacted(
 
 
 async def save_lead_admin_message(lead_id: int, admin_id: int, message_id: int) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT OR REPLACE INTO lead_admin_messages (lead_id, admin_id, message_id)
@@ -5532,7 +5534,7 @@ async def save_lead_admin_message(lead_id: int, admin_id: int, message_id: int) 
 
 
 async def get_lead_admin_messages(lead_id: int) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT admin_id, message_id FROM lead_admin_messages WHERE lead_id = ?;",
@@ -5547,7 +5549,7 @@ async def get_lead_admin_messages(lead_id: int) -> list[dict[str, Any]]:
 
 
 async def get_user_profile(telegram_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM user_profiles WHERE telegram_id = ?;", (int(telegram_id),)
@@ -5569,7 +5571,7 @@ async def upsert_user_profile(
         phone.strip() if phone is not None else str(existing.get("phone") or "")
     )
     updated_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO user_profiles (telegram_id, full_name, phone, updated_at)
@@ -5661,7 +5663,7 @@ async def _ensure_observer_tables(db: aiosqlite.Connection) -> None:
 async def create_observer_invite(code: str, created_by: int) -> dict[str, Any]:
     clean_code = code.strip()
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_observer_tables(db)
         await db.execute(
             """
@@ -5679,7 +5681,7 @@ async def claim_observer_invite(code: str, used_by: int) -> Optional[dict[str, A
     clean_code = (code or "").strip()
     if not clean_code:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_observer_tables(db)
         cursor = await db.execute(
@@ -5708,7 +5710,7 @@ async def add_observer(
     if tid in ADMIN_IDS or await is_dynamic_admin(tid):
         raise ValueError("admin_cannot_be_observer")
     created_at = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_observer_tables(db)
         await db.execute(
             """
@@ -5730,7 +5732,7 @@ async def add_observer(
 
 
 async def remove_observer(telegram_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_observer_tables(db)
         cursor = await db.execute(
             "UPDATE observers SET active = 0 WHERE telegram_id = ? AND active = 1;",
@@ -5743,7 +5745,7 @@ async def remove_observer(telegram_id: int) -> bool:
 
 
 async def get_observer(telegram_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_observer_tables(db)
         async with db.execute(
@@ -5763,7 +5765,7 @@ async def list_observers(include_inactive: bool = False) -> list[dict[str, Any]]
         + ("" if include_inactive else " WHERE active = 1")
         + " ORDER BY created_at;"
     )
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_observer_tables(db)
         async with db.execute(query) as cursor:
@@ -5793,7 +5795,7 @@ async def is_observer(telegram_id: Any) -> bool:
 
 async def bump_observer_stats(observer_id: int, copies: int = 1) -> None:
     day = now_tashkent().strftime("%Y-%m-%d")
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_observer_tables(db)
         await db.execute(
             """
@@ -5808,7 +5810,7 @@ async def bump_observer_stats(observer_id: int, copies: int = 1) -> None:
 async def get_observer_stats(observer_id: int) -> dict[str, int]:
     """{'today': copies today, 'total': copies overall} for one observer."""
     day = now_tashkent().strftime("%Y-%m-%d")
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_observer_tables(db)
         async with db.execute(
             "SELECT COALESCE(SUM(CASE WHEN day = ? THEN copies END), 0), COALESCE(SUM(copies), 0) "
@@ -5880,7 +5882,7 @@ def record_cycle_period_sync(
         return False
     try:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        conn = connect_sync(str(DB_PATH), timeout=15)
         try:
             conn.execute(
                 """
@@ -5943,7 +5945,7 @@ def mark_cycle_fee_pending_sync(group_name: str, cycle_title: str) -> bool:
         return False
     try:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        conn = connect_sync(str(DB_PATH), timeout=15)
         try:
             for sql in _CYCLE_FEE_TABLES_SQL:
                 conn.execute(sql)
@@ -5978,7 +5980,7 @@ async def claim_cycle_fee_activation(
     if not key or not title:
         return None
     now = now_tashkent().isoformat()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         async with db.execute(
             "SELECT pending, activated_at FROM cycle_fee_cycles WHERE group_key = ? AND cycle_title = ?;",
@@ -6007,7 +6009,7 @@ async def claim_cycle_fee_activation(
 async def get_cycle_fee_state(group_name: str, cycle_title: str) -> Optional[dict[str, Any]]:
     key = _lesson_key(group_name)
     title = str(cycle_title or "").strip()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         async with db.execute(
             "SELECT pending, created_at, activated_at FROM cycle_fee_cycles "
@@ -6029,7 +6031,7 @@ async def record_cycle_fee_charge(
     sid = str(student_id or "").strip()
     if not key or not title or not sid:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         cursor = await db.execute(
             "INSERT OR IGNORE INTO cycle_fee_charges "
@@ -6042,7 +6044,7 @@ async def record_cycle_fee_charge(
 
 async def has_cycle_fee_charge(group_name: str, cycle_title: str, student_id: str) -> bool:
     key = _lesson_key(group_name)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         async with db.execute(
             "SELECT 1 FROM cycle_fee_charges WHERE group_key = ? AND cycle_title = ? AND student_id = ?;",
@@ -6055,7 +6057,7 @@ async def update_cycle_fee_charge(
     group_name: str, cycle_title: str, student_id: str, amount: int
 ) -> bool:
     """New amount of an EXISTING charge (never adds one)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         cursor = await db.execute(
             "UPDATE cycle_fee_charges SET amount = ? "
@@ -6068,7 +6070,7 @@ async def update_cycle_fee_charge(
 
 async def list_cycle_fee_charges(group_name: str, cycle_title: str) -> list[dict[str, Any]]:
     key = _lesson_key(group_name)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_cycle_fee_tables(db)
         async with db.execute(
             "SELECT student_id, amount, charged_at FROM cycle_fee_charges "
@@ -6081,7 +6083,7 @@ async def list_cycle_fee_charges(group_name: str, cycle_title: str) -> list[dict
 
 async def list_family_link_candidates() -> list[dict[str, Any]]:
     """Registered Talaba / Ota-ona bot users (possible family-link targets)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             """
@@ -6124,7 +6126,7 @@ async def _ensure_keyboard_state_table(db: Any) -> None:
 
 async def get_keyboard_sig(telegram_id: int) -> str:
     """Signature of the last main keyboard successfully delivered ('' = none)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_keyboard_state_table(db)
         async with db.execute(
             "SELECT last_kb_sig FROM user_keyboard_state WHERE telegram_id = ?;", (int(telegram_id),)
@@ -6134,7 +6136,7 @@ async def get_keyboard_sig(telegram_id: int) -> str:
 
 
 async def set_keyboard_sig(telegram_id: int, sig: str, role: str = "") -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_keyboard_state_table(db)
         await db.execute(
             """
@@ -6152,7 +6154,7 @@ async def set_keyboard_sig(telegram_id: int, sig: str, role: str = "") -> None:
 
 async def list_keyboard_user_ids() -> list[int]:
     """Every private bot user (positive telegram_id) known to the users table."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT telegram_id FROM users WHERE telegram_id > 0 ORDER BY telegram_id;"
         ) as cur:
@@ -6172,7 +6174,7 @@ async def claim_cycle_event(group_name: str, cycle_title: str, event: str) -> bo
     ev = str(event or "").strip()
     if not gkey or not ckey or not ev:
         return False
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS cycle_events (
@@ -6211,7 +6213,7 @@ async def _ensure_bot_state_table(db: Any) -> None:
 
 async def get_bot_state(key: str) -> str:
     """Stored value for ``key`` ('' when never set)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_bot_state_table(db)
         async with db.execute("SELECT value FROM bot_state WHERE key = ?;", (str(key),)) as cur:
             row = await cur.fetchone()
@@ -6219,7 +6221,7 @@ async def get_bot_state(key: str) -> str:
 
 
 async def set_bot_state(key: str, value: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_bot_state_table(db)
         await db.execute(
             """
@@ -6291,7 +6293,7 @@ def rename_cycle_title_sync(group_name: str, old_title: str, new_title: str) -> 
     ]
     changed: dict[str, int] = {}
     try:
-        conn = sqlite3.connect(str(DB_PATH), timeout=15)
+        conn = connect_sync(str(DB_PATH), timeout=15)
     except Exception:
         _cycle_title_logger.exception("[CYCLE_TITLE] SQLite unavailable for %s", group)
         return {}
@@ -6452,7 +6454,7 @@ async def find_duplicate_receipt(
     payment_code: str = "",
     file_unique_id: str = "",
 ) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
         return await _find_duplicate_receipt(
@@ -6484,7 +6486,7 @@ async def create_payment_receipt(
     """New 'pending' receipt awaiting "✅ Pul tushdi" / "❌ Pul tushmadi".
     With ``reject_duplicates`` the check and the insert are one transaction: the
     existing receipt is returned with ``duplicate=True`` and nothing is stored."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
         await db.commit()
@@ -6526,7 +6528,7 @@ async def create_payment_receipt(
 
 
 async def get_payment_receipt(receipt_id: int) -> Optional[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
         async with db.execute("SELECT * FROM payment_receipts WHERE id = ?;", (int(receipt_id),)) as cur:
@@ -6535,7 +6537,7 @@ async def get_payment_receipt(receipt_id: int) -> Optional[dict[str, Any]]:
 
 async def list_pending_receipts(limit: int = 30) -> list[dict[str, Any]]:
     """Receipts still waiting for the card owner (oldest first)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
         async with db.execute(
@@ -6546,7 +6548,7 @@ async def list_pending_receipts(limit: int = 30) -> list[dict[str, Any]]:
 
 async def list_new_leads(limit: int = 30) -> list[dict[str, Any]]:
     """Course applications nobody has contacted yet (oldest first)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM leads WHERE status = 'new' ORDER BY id LIMIT ?;", (int(limit),)
@@ -6555,7 +6557,7 @@ async def list_new_leads(limit: int = 30) -> list[dict[str, Any]]:
 
 
 async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int, is_media: bool) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         await db.execute(
             "UPDATE payment_receipts SET log_chat_id = ?, log_message_id = ?, log_is_media = ? WHERE id = ?;",
@@ -6566,7 +6568,7 @@ async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int
 
 async def save_receipt_children(receipt_id: int, children: list[dict[str, Any]]) -> None:
     """Progress of a confirmation (which children are already paid)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         await db.execute(
             "UPDATE payment_receipts SET children = ? WHERE id = ?;",
@@ -6595,7 +6597,7 @@ async def transition_receipt_status(
         params.append(str(result))
     sql += " WHERE id = ? AND status = ?;"
     params += [int(receipt_id), from_status]
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         cur = await db.execute(sql, params)
         await db.commit()
@@ -6603,7 +6605,7 @@ async def transition_receipt_status(
 
 
 async def get_advance_balance(student_id: str) -> int:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         async with db.execute(
             "SELECT advance_balance FROM student_advance WHERE student_id = ?;", (str(student_id).strip(),)
@@ -6616,7 +6618,7 @@ async def add_advance_balance(student_id: str, amount: int) -> int:
     """Credits ``amount`` (>0) to the student's advance; returns the new balance."""
     sid = str(student_id).strip()
     amount = int(amount or 0)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         if amount > 0:
             await db.execute(
@@ -6643,7 +6645,7 @@ async def take_advance_balance(student_id: str, amount: int) -> Optional[int]:
     amount = int(amount or 0)
     if amount <= 0:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_receipt_tables(db)
         cur = await db.execute(
             "UPDATE student_advance SET advance_balance = advance_balance - ?, updated_at = ? "
@@ -6692,7 +6694,7 @@ async def record_student_enrollment(
     key = _lesson_key(group_name)
     if not sid or not key:
         return
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_ENROLLMENT_SQL)
         await db.execute(
             """
@@ -6719,7 +6721,7 @@ async def get_group_enrollments(group_name: str) -> dict[str, dict[str, Any]]:
     key = _lesson_key(group_name)
     if not key:
         return {}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_ENROLLMENT_SQL)
         async with db.execute(
             "SELECT student_id, cycle_title, joined_from, from_cycle_start "
@@ -6746,7 +6748,7 @@ async def list_cancelled_lessons(group_name: str) -> set[tuple[str, int]]:
     key = _lesson_key(group_name)
     if not key:
         return set()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT lesson_date, session FROM cancelled_lessons WHERE group_name = ?;", (key,)
         ) as cur:
@@ -6775,7 +6777,7 @@ async def touch_user_activity(telegram_id: int, force: bool = False) -> bool:
     if not force and now_mono - _last_touch.get(tid, -1e9) < TOUCH_INTERVAL_SECONDS:
         return False
     _last_touch[tid] = now_mono
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cur = await db.execute(
             "UPDATE users SET last_active_at = ? WHERE telegram_id = ?;",
             (now_tashkent().isoformat(), tid),
@@ -6786,7 +6788,7 @@ async def touch_user_activity(telegram_id: int, force: bool = False) -> bool:
 
 async def get_users_activity() -> dict[int, dict[str, Any]]:
     """{telegram_id: {"role", "roles", "full_name", "phone", "linked_student_id", "last_active_at"}}."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT telegram_id, role, roles, active_role, full_name, phone, "
@@ -6830,7 +6832,7 @@ def save_enrollment_marks_sync(
     from contextlib import closing
 
     now = now_tashkent().isoformat()
-    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+    with closing(connect_sync(DB_PATH, timeout=30)) as db, db:
         db.execute(_ENROLLMENT_MARKS_SQL)
         db.executemany(
             "INSERT OR REPLACE INTO enrollment_attendance "
@@ -6849,7 +6851,7 @@ def provisional_enrollment_marks_sync(group_name: str) -> dict[tuple[str, int], 
     from contextlib import closing
 
     out: dict[tuple[str, int], set[str]] = {}
-    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+    with closing(connect_sync(DB_PATH, timeout=30)) as db, db:
         db.execute(_ENROLLMENT_MARKS_SQL)
         rows = db.execute(
             "SELECT lesson_date, session, student_id FROM enrollment_attendance "
@@ -6867,7 +6869,7 @@ def settle_enrollment_marks_sync(group_name: str, day_month: str, session: int =
     import sqlite3
     from contextlib import closing
 
-    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+    with closing(connect_sync(DB_PATH, timeout=30)) as db, db:
         db.execute(_ENROLLMENT_MARKS_SQL)
         db.execute(
             "UPDATE enrollment_attendance SET provisional = 0 "
@@ -6884,7 +6886,7 @@ def enrollment_marks_before_sync(
     import sqlite3
     from contextlib import closing
 
-    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+    with closing(connect_sync(DB_PATH, timeout=30)) as db, db:
         db.execute(_ENROLLMENT_MARKS_SQL)
         rows = db.execute(
             "SELECT lesson_date, session FROM enrollment_attendance "
@@ -6900,7 +6902,7 @@ def delete_enrollment_marks_sync(
     import sqlite3
     from contextlib import closing
 
-    with closing(sqlite3.connect(DB_PATH, timeout=30)) as db, db:
+    with closing(connect_sync(DB_PATH, timeout=30)) as db, db:
         db.execute(_ENROLLMENT_MARKS_SQL)
         db.executemany(
             "DELETE FROM enrollment_attendance "
@@ -6911,7 +6913,7 @@ def delete_enrollment_marks_sync(
 
 async def get_enrollment_marks(group_name: str, student_id: str) -> list[str]:
     """ISO dates marked ✅ for the student when they joined the group."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_ENROLLMENT_MARKS_SQL)
         async with db.execute(
             "SELECT lesson_date FROM enrollment_attendance "
@@ -6942,7 +6944,7 @@ async def _ensure_reachability_table(db: Any) -> None:
 
 async def mark_user_unreachable(chat_id: int, reason: str) -> None:
     """Keeps the first detection time while the user stays unreachable."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_reachability_table(db)
         await db.execute(
             """
@@ -6961,7 +6963,7 @@ async def mark_user_unreachable(chat_id: int, reason: str) -> None:
 async def mark_user_active(chat_id: int, username: Optional[str] = None) -> None:
     """The user is reachable again. ``username`` (from their own update; "" =
     they have none) is remembered for the Admin's lists."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await _ensure_reachability_table(db)
         if username is not None:
             await db.execute(
@@ -6980,7 +6982,7 @@ async def mark_user_active(chat_id: int, username: Optional[str] = None) -> None
 
 
 async def get_reachability_rows(only_blocked: bool = True) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_reachability_table(db)
         where = "WHERE bot_blocked = 1" if only_blocked else ""
@@ -7023,7 +7025,7 @@ CREATE TABLE IF NOT EXISTS group_pending_changes (
 
 async def get_group_pending_changes(admin_id: int, group_name: str) -> dict[str, Any]:
     """{"items": [[field, old, new], ...], "dates": [...] | None}"""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_PENDING_CHANGES_SQL)
         async with db.execute(
             "SELECT payload FROM group_pending_changes WHERE admin_id = ? AND group_key = ?;",
@@ -7034,7 +7036,7 @@ async def get_group_pending_changes(admin_id: int, group_name: str) -> dict[str,
 
 
 async def set_group_pending_changes(admin_id: int, group_name: str, payload: dict[str, Any]) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(_PENDING_CHANGES_SQL)
         await db.execute(
             "INSERT OR REPLACE INTO group_pending_changes VALUES (?, ?, ?, ?);",
@@ -7047,7 +7049,7 @@ async def set_group_pending_changes(admin_id: int, group_name: str, payload: dic
 async def take_group_pending_changes(admin_id: int, group_name: str) -> dict[str, Any]:
     """Reads AND clears the batch; a second tap at the same moment gets nothing."""
     payload = await get_group_pending_changes(admin_id, group_name)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cur = await db.execute(
             "DELETE FROM group_pending_changes WHERE admin_id = ? AND group_key = ?;",
             (int(admin_id), _lesson_key(group_name)),

@@ -3,3 +3,7 @@
 *.db
 venv/
 __pycache__/
+data/
+*.db-wal
+*.db-shm
+*.db.gz

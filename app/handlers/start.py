@@ -23,6 +23,7 @@ from aiogram.types import (
 
 from app import database
 from app import states as app_states
+from app.db_conn import connect as db_connect
 from app.services import receipt_hint
 from app.scheduler import normalize_chat_id_text, schedule_group_initial_notice
 from app.utils import (
@@ -294,7 +295,7 @@ def _is_rate_limit_error(exc: Exception) -> bool:
 
 
 async def _ensure_aux_tables() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS teacher_meta (
@@ -365,7 +366,7 @@ async def _get_unused_admin_invite(invite_code: str) -> Optional[dict[str, Any]]
             except Exception:
                 pass
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         try:
             async with db.execute(
@@ -412,7 +413,7 @@ async def _activate_admin_invite_and_register(
             except Exception:
                 pass
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         try:
             async with db.execute(
@@ -491,7 +492,7 @@ async def _get_dynamic_admin(telegram_id: int) -> Optional[dict[str, Any]]:
                 return dict(res) if not isinstance(res, dict) else res
         except Exception:
             pass
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM dynamic_admins WHERE telegram_id = ?;",
@@ -508,7 +509,7 @@ async def _get_dynamic_admin(telegram_id: int) -> Optional[dict[str, Any]]:
 
 async def _get_teacher_meta_by_invite(invite_code: str) -> Optional[dict[str, Any]]:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM teacher_meta WHERE invite_code = ?;",
@@ -520,7 +521,7 @@ async def _get_teacher_meta_by_invite(invite_code: str) -> Optional[dict[str, An
 
 async def _get_teacher_meta_by_tg(telegram_id: int) -> Optional[dict[str, Any]]:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM teacher_meta WHERE telegram_id = ? ORDER BY rowid DESC LIMIT 1;",
@@ -559,7 +560,7 @@ async def _upsert_teacher_meta(
         else (existing["invited_by"] if existing else None)
     )
 
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO teacher_meta (
@@ -586,7 +587,7 @@ async def _update_teacher_sqlite_details(
     username: Optional[str] = None,
 ) -> None:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE teachers SET full_name = ?, telegram_id = ?, status = 'active' WHERE invite_code = ?;",
             (full_name.strip(), telegram_id, invite_code.strip()),
@@ -649,7 +650,7 @@ async def _save_parent_meta(
     phone: str,
 ) -> None:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             INSERT INTO parent_meta (telegram_id, student_id, parent_type, full_name, phone)
@@ -667,7 +668,7 @@ async def _save_parent_meta(
 
 async def _get_parent_meta(telegram_id: int) -> Optional[dict[str, Any]]:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM parent_meta WHERE telegram_id = ?;", (telegram_id,)
@@ -1275,7 +1276,7 @@ async def _welcome_menu_text(
 
 async def _update_parent_meta_type(telegram_id: int, parent_type: str) -> None:
     await _ensure_aux_tables()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             "UPDATE parent_meta SET parent_type = ? WHERE telegram_id = ?;",
             (parent_type, int(telegram_id)),
@@ -2574,7 +2575,7 @@ async def cb_dual_role_decision(
     elif old_role == "parent":
         await asyncio.to_thread(_sync_clear_parent_chat_ids, sheets_mgr, chat_id)
         await _ensure_aux_tables()
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 "DELETE FROM parent_meta WHERE telegram_id = ?;", (chat_id,)
             )
@@ -3105,7 +3106,7 @@ async def cb_main_admin_role_switch(
         await callback.answer()
         return
     db_role = role
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         if "admin" in roles:
             await db.execute(
                 "UPDATE users SET active_role = ? WHERE telegram_id = ?;", (db_role, user_id)
@@ -4970,7 +4971,7 @@ async def apply_profile_name_change(
         except Exception:
             logger.exception("Admin profile: failed syncing Ustozlar name")
     elif role == "teacher":
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 "UPDATE teachers SET full_name = ? WHERE telegram_id = ?;",
                 (new_name, user_id),

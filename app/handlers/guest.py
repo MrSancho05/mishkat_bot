@@ -25,6 +25,7 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from app.db_conn import connect as db_connect
 from app.services import money_input
 from app.services.money_input import format_amount as _money_format_amount
 from app import config
@@ -398,7 +399,7 @@ async def _is_admin(user_id: int) -> bool:
     if db_user and db_user.get("role") == "admin":
         return True
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT 1 FROM dynamic_admins WHERE telegram_id = ?;", (user_id,)
             ) as cur:

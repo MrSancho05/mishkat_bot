@@ -15,6 +15,9 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 import app.config as _app_config
+from app.db_conn import connect_sync
+from app.sheet_mirror import MirrorSpreadsheet, MirrorStore
+from app.services.sheet_sync import SheetSync
 from app.services import debt_raw as _debt_raw
 from app.utils import (
     get_lesson_time_for_weekday,
@@ -27,6 +30,7 @@ from app.config import (
     DB_PATH,
     DEFAULT_GROUP_FEE,
     GROUP_SHEET_NAME,
+    SHEETS_MIRROR,
     SPREADSHEET_ID,
     STUDENT_SHEET_NAME,
     TZ,
@@ -80,7 +84,7 @@ def _meta_connect() -> sqlite3.Connection:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
-    conn = sqlite3.connect(str(DB_PATH), timeout=15)
+    conn = connect_sync(str(DB_PATH), timeout=15)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS student_reserve_meta ("
         "student_id TEXT PRIMARY KEY, "
@@ -1130,6 +1134,8 @@ class SheetsManager:
         self._lock = threading.RLock()
         self._client: Optional[gspread.Client] = None
         self._spreadsheet: Optional[gspread.Spreadsheet] = None
+        self._remote_lock = threading.RLock()
+        self._mirror: Optional[MirrorSpreadsheet] = None
         self._ws_cache: dict[str, tuple[gspread.Worksheet, list[str]]] = {}
         self._students_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
         self._groups_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
@@ -1138,12 +1144,23 @@ class SheetsManager:
         self._created_titles: set[str] = set()
         self._archive_sender: Optional[Any] = None
         self._pending_archives: list[tuple[str, bytes, str]] = []
+        self.sync: Optional[SheetSync] = None
+        self._parsed_cycles: dict[int, tuple[int, list[dict[str, Any]]]] = {}
 
     def _invalidate_students_cache(self) -> None:
         self._students_cache = None
 
     def _invalidate_groups_cache(self) -> None:
         self._groups_cache = None
+
+    def _cache_fresh(self, title: str, cached: tuple[Any, ...], now_ts: float) -> bool:
+        """Any write to the tab changes its version, so the cache is never stale."""
+        if (now_ts - cached[0]) >= self._cache_ttl:
+            return False
+        entry = self._ws_cache.get(title)
+        if entry is None or len(cached) < 3:
+            return True
+        return getattr(entry[0], "version", None) == cached[2]
 
     def invalidate_data_caches(self) -> None:
         """Drops the cached DATA (students, groups, cycle snapshots) after a
@@ -1269,13 +1286,30 @@ class SheetsManager:
                 )
         return ok
 
-    def _get_spreadsheet(self) -> gspread.Spreadsheet:
+    def _get_spreadsheet(self) -> Any:
+        """The local SQLite copy (answers in microseconds, writes are queued for
+        Google); SHEETS_MIRROR=0 in .env goes back to live Google Sheets."""
+        if not SHEETS_MIRROR:
+            return self._get_remote_spreadsheet()
         with self._lock:
+            if self._mirror is None:
+                store = MirrorStore(DB_PATH)
+                self.sync = SheetSync(store, self._get_remote_spreadsheet, self._lock)
+                self.sync.on_change = self.invalidate_all_caches
+                self._mirror = MirrorSpreadsheet(store, self._spreadsheet_id)
+            # Never work on an empty copy: ids would restart, tabs be recreated.
+            self.sync.ensure_ready()
+            return self._mirror
+
+    def _get_remote_spreadsheet(self) -> gspread.Spreadsheet:
+        with self._remote_lock:
             if self._spreadsheet is None:
                 creds = Credentials.from_service_account_file(
                     self._credentials_path, scopes=SCOPES
                 )
                 self._client = gspread.authorize(creds)
+                if hasattr(self._client, "set_timeout"):
+                    self._client.set_timeout(40)
                 self._spreadsheet = self._execute_with_retry(
                     self._client.open_by_key, self._spreadsheet_id
                 )
@@ -1716,7 +1750,7 @@ class SheetsManager:
         with self._lock:
             now_ts = _time.monotonic()
             cached = self._students_cache
-            if cached is not None and (now_ts - cached[0]) < self._cache_ttl:
+            if cached is not None and self._cache_fresh(STUDENT_SHEET_NAME, cached, now_ts):
                 all_students = cached[1]
             else:
                 ws = self._get_or_create_worksheet(
@@ -1726,7 +1760,7 @@ class SheetsManager:
                 if rows:
                     self._ws_cache[ws.title] = (ws, list(rows[0]))
                 _, all_students = self._parse_students_from_rows(rows)
-                self._students_cache = (now_ts, all_students)
+                self._students_cache = (now_ts, all_students, getattr(ws, "version", None))
 
             if not group_name and not active_only:
                 return copy.deepcopy(all_students)
@@ -4550,7 +4584,7 @@ class SheetsManager:
         with self._lock:
             now_ts = _time.monotonic()
             cached = self._groups_cache
-            if cached is not None and (now_ts - cached[0]) < self._cache_ttl:
+            if cached is not None and self._cache_fresh(GROUP_SHEET_NAME, cached, now_ts):
                 return copy.deepcopy(cached[1])
 
             ws = self._get_or_create_worksheet(
@@ -4560,7 +4594,7 @@ class SheetsManager:
             if len(rows) <= 1:
                 if rows:
                     self._ws_cache[ws.title] = (ws, list(rows[0]))
-                self._groups_cache = (now_ts, [])
+                self._groups_cache = (now_ts, [], getattr(ws, "version", None))
                 return []
             headers = rows[0]
             self._ws_cache[ws.title] = (ws, list(headers))
@@ -4581,7 +4615,7 @@ class SheetsManager:
                 if not record.get("Guruh_Nomi"):
                     continue
                 groups.append(record)
-            self._groups_cache = (now_ts, groups)
+            self._groups_cache = (now_ts, groups, getattr(ws, "version", None))
             return copy.deepcopy(groups)
 
     def get_group(self, group_name: str) -> Optional[dict[str, Any]]:
@@ -5445,6 +5479,27 @@ class SheetsManager:
             )
 
     def parse_cycles_from_sheet(self, ws: gspread.Worksheet) -> list[dict[str, Any]]:
+        """Parsed once per version of the tab; callers get their own copy."""
+        version = getattr(ws, "version", None)
+        if version is None:
+            return self._parse_cycles(ws)
+        with self._lock:
+            hit = self._parsed_cycles.get(ws.id)
+            if hit is None or hit[0] != version:
+                hit = (version, self._parse_cycles(ws))
+                self._parsed_cycles[ws.id] = hit
+            return [
+                {
+                    **cycle,
+                    "date_columns": [dict(dc) for dc in cycle["date_columns"]],
+                    "student_rows": [
+                        {**row, "marks": dict(row["marks"])} for row in cycle["student_rows"]
+                    ],
+                }
+                for cycle in hit[1]
+            ]
+
+    def _parse_cycles(self, ws: gspread.Worksheet) -> list[dict[str, Any]]:
         with self._lock:
             all_values = self._execute_with_retry(ws.get_all_values)
             cycles: list[dict[str, Any]] = []

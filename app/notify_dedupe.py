@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import aiosqlite
 
+from app.db_conn import connect as db_connect
 from app.config import DB_PATH
 from app.utils import now_tashkent
 
@@ -63,7 +64,7 @@ async def ensure_table(db: Optional[aiosqlite.Connection] = None) -> None:
         return
     if _table_ready_for == str(DB_PATH):
         return
-    async with aiosqlite.connect(DB_PATH) as conn:
+    async with db_connect(DB_PATH) as conn:
         await conn.execute(_CREATE_SQL)
         await conn.commit()
     _table_ready_for = str(DB_PATH)
@@ -74,7 +75,7 @@ async def is_duplicate(key: NotifyKey, chat_id: Any, text: str) -> bool:
     try:
         await ensure_table()
         entity, group, student, date_key = _norm_key(key)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT content_hash FROM notification_hashes WHERE entity_type = ? AND "
                 "group_id = ? AND student_id = ? AND date_or_cycle = ? AND chat_id = ?;",
@@ -92,7 +93,7 @@ async def remember(key: NotifyKey, chat_id: Any, text: str) -> None:
     try:
         await ensure_table()
         entity, group, student, date_key = _norm_key(key)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             await db.execute(
                 "INSERT INTO notification_hashes (entity_type, group_id, student_id, "
                 "date_or_cycle, chat_id, content_hash, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?) "

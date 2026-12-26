@@ -19,6 +19,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.db_conn import connect as db_connect
+from app.services import backup
 from app.services import delivery
 from app.services import receipt_hint
 from app.services import group_freeze, observers, remaining_payments
@@ -419,7 +421,7 @@ async def resolve_group_chat_id(group: Optional[dict[str, Any]]) -> Optional[int
         from app.sheets import normalize_sheet_base
 
         target = normalize_sheet_base(group_name)
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT group_name, tg_chat_id FROM group_counters "
                 "WHERE tg_chat_id IS NOT NULL AND tg_chat_id != '';"
@@ -1482,7 +1484,7 @@ async def _resolve_topic_teacher_name(
 
 async def auto_publish_pending_topics(bot: Bot) -> None:
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
                 "SELECT * FROM lesson_topics WHERE COALESCE(is_published, 0) = 0;"
@@ -2611,7 +2613,7 @@ async def _teacher_chat_id_from_sqlite(full_name: str, phone: Any = None) -> Opt
     if not key and not phone_key:
         return None
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             if phone_key:
                 async with db.execute(
                     "SELECT telegram_id, phone FROM users WHERE phone IS NOT NULL AND phone != '';"
@@ -3336,6 +3338,17 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         next_run_time=now_tz + timedelta(seconds=150),
         args=[bot],
         id="reconcile_held_lessons",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    # 🗄 SQLite snapshot -> gzip -> private admin chat (last 14 stay on disk).
+    scheduler.add_job(
+        backup.nightly,
+        trigger=CronTrigger(hour=3, minute=30, timezone=TZ),
+        args=[bot],
+        id="nightly_backup",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

@@ -19,6 +19,7 @@ from aiogram.types import (
     Message,
 )
 
+from app.db_conn import connect as db_connect
 from app.services import delivery
 from app import database
 from app.services import receipt_hint
@@ -288,7 +289,7 @@ def _format_clickable_tg(raw_tg: str, chat_id: Any = None) -> str:
 
 
 async def _ensure_reports_table() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS attendance_reports (
@@ -302,7 +303,7 @@ async def _ensure_reports_table() -> None:
 
 async def _save_attendance_report(payload: dict[str, Any]) -> int:
     await _ensure_reports_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         cursor = await db.execute(
             "INSERT INTO attendance_reports (payload_json) VALUES (?);",
             (json.dumps(payload, ensure_ascii=False),),
@@ -313,7 +314,7 @@ async def _save_attendance_report(payload: dict[str, Any]) -> int:
 
 async def _get_attendance_report(report_id: int) -> Optional[dict[str, Any]]:
     await _ensure_reports_table()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with db_connect(DB_PATH) as db:
         async with db.execute(
             "SELECT payload_json FROM attendance_reports WHERE id = ?;",
             (report_id,),
@@ -358,7 +359,7 @@ async def _is_admin(user_id: int) -> bool:
         if "admin" in (db_user.get("roles") or []):
             return True
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT 1 FROM dynamic_admins WHERE telegram_id = ?;",
                 (user_id,),

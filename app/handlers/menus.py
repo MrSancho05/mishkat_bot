@@ -19,6 +19,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
+from app.db_conn import connect as db_connect
 from app.config import DB_PATH
 from app.database import (
     AUDIT_PAYMENT_CONFIRMED,
@@ -245,7 +246,7 @@ def _teacher_progress_sync(groups: list[dict[str, Any]]) -> dict[str, dict[str, 
 
 async def _load_cash_rows(day: date) -> list[tuple[str, str, Optional[int]]]:
     try:
-        async with aiosqlite.connect(DB_PATH) as db:
+        async with db_connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT created_at, action, amount FROM audit_logs "
                 "WHERE action IN (?, ?, ?) AND created_at LIKE ?;",

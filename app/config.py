@@ -153,6 +153,10 @@ BACKUP_THREAD_ID: int | None = _parse_optional_int(os.getenv("BACKUP_THREAD_ID",
 CREDENTIALS_PATH: Path = _resolve_path("CREDENTIALS_PATH", "credentials.json")
 DB_PATH: Path = _resolve_path("DB_PATH", "data/bot.db")
 
+# SQLite-first: Google Sheets is read from a local copy and written through the
+# durable sync_queue. SHEETS_MIRROR=0 is the emergency switch back to live Sheets.
+SHEETS_MIRROR: bool = _env_bool("SHEETS_MIRROR", True)
+
 TIMEZONE_NAME: str = "Asia/Tashkent"
 TZ: ZoneInfo = ZoneInfo(TIMEZONE_NAME)
 

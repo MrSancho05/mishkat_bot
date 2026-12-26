@@ -19,6 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app import database
 from app.locales import button_texts
+from app.services import idempotency
 from app.services import delivery, observers, receipt_hint
 from app.utils import now_tashkent
 
@@ -182,6 +183,9 @@ async def cb_receipt_announce(callback: CallbackQuery) -> None:
         return
     async with _SENDING:
         await callback.answer()
+        card = f"rcpt_ann:{callback.message.chat.id}:{callback.message.message_id}"
+        if await idempotency.claim(card, "receipt_announce", callback.from_user.id):
+            return  # this very card was confirmed before (also across a restart)
         people = await recipients()
         # Removes the buttons first: a second press cannot send again.
         await callback.message.edit_text(ui("sending", lang, count=len(people)))
