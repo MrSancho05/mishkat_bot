@@ -81,7 +81,6 @@ TX = {
         "done_ok": "✅ Pul tushdi — tasdiqladi: {actor} ({when})",
         "done_no": "❌ Pul tushmadi — rad etdi: {actor} ({when})",
         "assumed": "🧮 Hisobga olinadi: <b>{amount}</b> (eng eski 1 oy)",
-        "code": "🔖 To‘lov kodi: <code>{code}</code>",
         "title_many": "🧾 <b>Yangi to‘lov cheki — {n} kishi uchun</b>",
         "child": "🎓 <code>{name}</code> — <b>{group}</b>",
         "child_none": "• summa ajratilmadi",
@@ -496,8 +495,6 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         )
     else:
         lines.append(tx("date_none"))
-    if receipt.get("payment_code"):
-        lines.append(tx("code", code=html.escape(str(receipt["payment_code"]))))
     lines += ["", tx("targets")]
     foot: list[str] = []
     if many:

@@ -131,7 +131,7 @@ def test_single_student_is_forwarded_at_once(fam, uid, pdf):
     assert len(post.caption) < 1024 and f'tg://user?id={CARD_OWNER}' in post.caption
     closing = post.caption.split("📉")[0]
     assert "Bola 1" in post.caption and "OKTABR 2026" in closing and "NOYABR" not in closing
-    assert "BP12345" in post.caption
+    assert "BP12345" not in post.caption and "kodi" not in post.caption
     assert [b.text for b in post.reply_markup.inline_keyboard[0]] == ["✅ Pul tushdi", "❌ Pul tushmadi"]
     text = last_text(bot)
     assert text.startswith(SENT) and "Bola 1" in text and "500,000" in text and "OKTABR 2026" in text
@@ -386,3 +386,17 @@ def test_check_log_warns_without_card_owner(fam, monkeypatch):
     monkeypatch.setattr(config, "CARD_OWNER_ID", None)
     ok, report = run(R.test_log_destination(ApiBot()))
     assert ok and "CARD_OWNER_ID" in report
+
+
+def test_caption_hides_the_payment_code_and_keeps_every_other_line():
+    receipt = {
+        "amount": FEE, "detected_amount": FEE, "detected_date": "22.12.2026", "payment_code": "49C4781BC83C461B",
+        "student_id": "FM-1", "student_name": "Bola 1", "group_name": GROUP, "submitted_by_name": "Ota Ona",
+        "children": [],
+    }
+    caption = R.build_caption(receipt)
+    assert "To‘lov kodi" not in caption and "To'lov kodi" not in caption and "49C4781BC83C461B" not in caption
+    for part in ("Yangi to‘lov cheki", "Bola 1", GROUP, "Chekdagi summa", "Chek sanasi", "22.12.2026",
+                 R.tx("targets"), R.tx("sender", name="Ota Ona"), R.tx("note")):
+        assert part in caption, part
+    assert [b.text for b in R.decision_kb(1).inline_keyboard[0]] == ["✅ Pul tushdi", "❌ Pul tushmadi"]
