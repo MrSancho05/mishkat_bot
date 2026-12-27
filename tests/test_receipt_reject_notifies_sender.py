@@ -13,7 +13,7 @@ from tests.test_receipt_auto_forward_and_family import (  # noqa: F401
 from tests.test_receipt_direct_and_cheklar_errors import ApiBot, media, push, run, tap
 
 
-def dms(bot, uid, text="tasdiqlanmadi"):
+def dms(bot, uid, text="Chekingiz rad etildi"):
     return [m.text for m in bot.of("SendMessage") if m.chat_id == uid and text in (m.text or "")]
 
 
@@ -43,7 +43,7 @@ def test_combined_receipt_names_everybody_in_cyrillic(fam, monkeypatch):  # noqa
 
     monkeypatch.setattr(database, "get_user_lang", cyrl)
     tap(bot, state, CARD_OWNER, f"pay_no:{receipt_id(posts(bot)[0])}")
-    (text,) = dms(bot, PARENT, "тасдиқланмади")
+    (text,) = dms(bot, PARENT, "Чекингиз рад этилди")
     assert "Bola 1, Bola 2" in text and "Мишкат НТМ Маъмурияти" in text
 
 
@@ -78,5 +78,5 @@ def test_blocked_bot_does_not_break_the_rejection(fam):  # noqa: F811
             raise RuntimeError("Forbidden: bot was blocked by the user")
 
     result = run(R.reject_receipt(Blocked(), rid, CARD_OWNER, "Egasi"))
-    assert result == {"ok": True, "admins_notified": 0, "submitter_notified": False}
+    assert result == {"ok": True, "deleted": True, "admins_notified": 0, "submitter_notified": False}
     assert run(database.get_payment_receipt(rid))["status"] == "rejected"

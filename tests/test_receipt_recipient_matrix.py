@@ -127,11 +127,11 @@ def test_b_same_amount_same_day_for_two_children_is_not_a_duplicate(world):
     bot, state = ApiBot(), FakeState()
     tap(bot, state, PARENT, "rcpt:fam:FM-1", source=send_to_picker(bot, state, pdf="A"))
     source = send_to_picker(bot, state, pdf="B", mid=11)
-    assert "avval yuborilgan" not in last_text(bot)
+    assert "hozir tekshirilmoqda" not in last_text(bot)
     tap(bot, state, PARENT, "rcpt:fam:FM-2", source=source)
     assert len(posts(bot)) == 2
     tap(bot, state, PARENT, "rcpt:fam:FM-1", source=send_to_picker(bot, state, pdf="C", mid=12))
-    assert len(posts(bot)) == 2 and "avval yuborilgan" in last_text(bot)
+    assert len(posts(bot)) == 2 and "hozir tekshirilmoqda" in last_text(bot)
 
 
 def test_b_one_student_in_two_groups_is_not_several_people(world):
@@ -195,7 +195,7 @@ def test_d_staff_duplicate_is_reported_before_choosing(world):
     bot, state = ApiBot(), FakeState()
     push(bot, state, media(bot, PARENT, pdf="A"))
     push(bot, state, media(bot, ADMIN, pdf="B", mid=11))
-    assert len(posts(bot)) == 1 and "avval yuborilgan" in last_text(bot)
+    assert len(posts(bot)) == 1 and "hozir tekshirilmoqda" in last_text(bot)
 
 
 # ---------------------------------------------------------------- Case E / failures

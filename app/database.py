@@ -6444,7 +6444,18 @@ _RECEIPT_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("amount_assumed", "INTEGER NOT NULL DEFAULT 0"),
     # 1 = the card owner corrected the amount before deciding
     ("amount_corrected", "INTEGER NOT NULL DEFAULT 0"),
+    # who pressed "❌ Pul tushmadi" and when (the row itself is always kept)
+    ("rejected_by", "INTEGER NOT NULL DEFAULT 0"),
+    ("rejected_at", "TEXT NOT NULL DEFAULT ''"),
+    # 1 = the same payment was rejected before and has been sent again
+    ("resubmitted", "INTEGER NOT NULL DEFAULT 0"),
+    # 1 = the picture is unreadable, the sum was typed by the sender
+    ("needs_check", "INTEGER NOT NULL DEFAULT 0"),
 )
+
+# Only these receipts block the same payment from being sent again. A rejected
+# (or cancelled) one never does; the table has no UNIQUE index on purpose.
+ACTIVE_RECEIPT_STATUSES = ("pending", "processing", "confirmed")
 
 
 async def _ensure_receipt_tables(db: Any) -> None:
@@ -6487,23 +6498,24 @@ async def _find_duplicate_receipt(
     detected_date: str,
     payment_code: str,
     file_unique_id: str,
+    statuses: tuple[str, ...] = ACTIVE_RECEIPT_STATUSES,
 ) -> Optional[dict[str, Any]]:
-    """A pending / confirmed receipt that is the same payment (rejected ones may
-    be sent again): same payment code, same Telegram file, or — when a code is
-    missing on either side — same student + amount + date."""
+    """A receipt in one of ``statuses`` that is the same payment: same payment
+    code, same Telegram file, or — when a code is missing on either side — same
+    student + amount + date."""
     code, unique = (payment_code or "").strip(), (file_unique_id or "").strip()
     amount, day = int(detected_amount or 0), (detected_date or "").strip()
     wanted = {str(s or "").strip().upper() for s in student_ids} - {""}
     async with db.execute(
-        """
+        f"""
         SELECT * FROM payment_receipts
-        WHERE status IN ('pending', 'processing', 'confirmed')
+        WHERE status IN ({', '.join('?' * len(statuses))})
           AND ((? <> '' AND payment_code = ?)
             OR (? <> '' AND file_unique_id = ?)
             OR (? > 0 AND ? <> '' AND detected_amount = ? AND detected_date = ?))
         ORDER BY id;
         """,
-        (code, code, unique, unique, amount, day, amount, day),
+        (*statuses, code, code, unique, unique, amount, day, amount, day),
     ) as cur:
         rows = [_receipt_row(r) or {} for r in await cur.fetchall()]
     for row in rows:
@@ -6553,33 +6565,38 @@ async def create_payment_receipt(
     file_unique_id: str = "",
     children: Optional[list[dict[str, Any]]] = None,
     amount_assumed: bool = False,
+    needs_check: bool = False,
     reject_duplicates: bool = False,
 ) -> dict[str, Any]:
     """New 'pending' receipt awaiting "✅ Pul tushdi" / "❌ Pul tushmadi".
     With ``reject_duplicates`` the check and the insert are one transaction: the
-    existing receipt is returned with ``duplicate=True`` and nothing is stored."""
+    existing pending / confirmed receipt is returned with ``duplicate=True`` and
+    nothing is stored. A payment that was only ever rejected is stored as a new
+    row with ``resubmitted`` = 1."""
     async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         await _ensure_receipt_tables(db)
         await db.commit()
+        resubmitted = False
         if reject_duplicates:
             await db.execute("BEGIN IMMEDIATE;")
-            twin = await _find_duplicate_receipt(
-                db,
+            same = (
                 [student_id, *(str(c.get("student_id") or "") for c in children or [])],
                 detected_amount, detected_date, payment_code, file_unique_id,
             )
+            twin = await _find_duplicate_receipt(db, *same)
             if twin is not None:
                 await db.rollback()
                 return {**twin, "duplicate": True}
+            resubmitted = await _find_duplicate_receipt(db, *same, statuses=("rejected",)) is not None
         cur = await db.execute(
             """
             INSERT INTO payment_receipts (
                 student_id, student_name, group_name, amount, detected_amount,
                 detected_date, is_old_date, receipt_file_id, receipt_file_type,
                 target_items, surplus, status, submitted_by, submitted_by_name, created_at,
-                payment_code, file_unique_id, children, amount_assumed
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?);
+                payment_code, file_unique_id, children, amount_assumed, resubmitted, needs_check
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 str(student_id).strip(), (student_name or "").strip(), (group_name or "").strip(),
@@ -6591,7 +6608,7 @@ async def create_payment_receipt(
                 now_tashkent().isoformat(),
                 (payment_code or "").strip(), (file_unique_id or "").strip(),
                 json.dumps(children or [], ensure_ascii=False, default=str),
-                1 if amount_assumed else 0,
+                1 if amount_assumed else 0, 1 if resubmitted else 0, 1 if needs_check else 0,
             ),
         )
         await db.commit()
@@ -6681,9 +6698,13 @@ async def transition_receipt_status(
     True only for the ONE caller that won the transition (double clicks lose)."""
     sql = "UPDATE payment_receipts SET status = ?"
     params: list[Any] = [to_status]
+    when = now_tashkent().isoformat()
     if to_status in {"confirmed", "rejected", "processing"}:
         sql += ", decided_by = ?, decided_by_name = ?, decided_at = ?"
-        params += [int(actor_id or 0), (actor_name or "").strip(), now_tashkent().isoformat()]
+        params += [int(actor_id or 0), (actor_name or "").strip(), when]
+    if to_status == "rejected":
+        sql += ", rejected_by = ?, rejected_at = ?"
+        params += [int(actor_id or 0), when]
     if result is not None:
         sql += ", result = ?"
         params.append(str(result))

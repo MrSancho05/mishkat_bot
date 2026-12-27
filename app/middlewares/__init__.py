@@ -167,6 +167,10 @@ class CallbackTokenResolverMiddleware(BaseMiddleware):
 # ----------------------------------------------------------------------
 
 AUTO_ANSWER_DELAY = 0.15
+# Buttons in the Cheklar topic: their result is shown ONLY as a toast. Answered
+# early, the toast would be lost (a query is answered once) and its text would
+# be sent as a message instead, so the handler's own answer is waited for.
+TOAST_ONLY_PREFIXES: tuple[str, ...] = ("pay_ok:", "pay_no:")
 _ANSWERED_TTL = 600.0
 # callback_query_id -> (answered_at_monotonic | None, chat_id)
 _CALLBACK_REGISTRY: "OrderedDict[str, list[Any]]" = OrderedDict()
@@ -213,10 +217,14 @@ class CallbackAutoAnswerMiddleware(BaseMiddleware):
         import asyncio
         import time as _t
 
+        from app import config
+
         if not isinstance(event, CallbackQuery):
             return await handler(event, data)
         _registry_prune()
         chat_id = event.message.chat.id if event.message else (event.from_user.id if event.from_user else None)
+        if event.from_user and config.PAYMENT_LOG_CHAT_ID and chat_id == int(config.PAYMENT_LOG_CHAT_ID):
+            chat_id = event.from_user.id  # nothing but receipts is ever written to that group
         _CALLBACK_REGISTRY[event.id] = [None, chat_id, _t.monotonic()]
         bot = data.get("bot")
 
@@ -235,11 +243,13 @@ class CallbackAutoAnswerMiddleware(BaseMiddleware):
             await asyncio.sleep(AUTO_ANSWER_DELAY)
             await _auto_answer()
 
-        timer = asyncio.create_task(_delayed())
+        toast_only = str(event.data or "").startswith(TOAST_ONLY_PREFIXES)
+        timer = None if toast_only else asyncio.create_task(_delayed())
         try:
             return await handler(event, data)
         finally:
-            timer.cancel()
+            if timer is not None:
+                timer.cancel()
             await _auto_answer()
 
 
@@ -247,7 +257,8 @@ class CallbackAnswerGuardRequestMiddleware(BaseRequestMiddleware):
     """
     Outgoing middleware for answerCallbackQuery: a second answer of the same
     query (auto-answer already happened) is never sent to Telegram (it would
-    fail); its text, if any, is delivered as a normal message instead.
+    fail); its text, if any, is delivered as a normal message instead (for the
+    Cheklar group: in private to whoever pressed the button).
     """
 
     async def __call__(

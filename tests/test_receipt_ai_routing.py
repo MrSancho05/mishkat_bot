@@ -159,18 +159,18 @@ def test_pdf_text_is_read_and_a_scan_is_rendered():
 
 
 @pytest.mark.parametrize("text,sent", [
-    ("Tolov cheki. Summa 425 000 UZS. Muvaffaqiyatli", ["text"]),
+    ("Tolov cheki. Summa 425 000 UZS. Muvaffaqiyatli", ["text", "image/png"]),
     ("", ["image/png"]),
 ])
-def test_pdf_goes_to_the_model_as_text_first_else_as_an_image(monkeypatch, text, sent):
+def test_pdf_goes_to_the_model_as_text_and_page_one_together(monkeypatch, text, sent):
     from types import SimpleNamespace
 
     seen = []
 
     async def generate_content(model, contents, config):
-        part = contents[0]
-        seen.append("text" if isinstance(part, str) else part.inline_data.mime_type)
-        return SimpleNamespace(text='{"amount": 425000}')
+        assert contents[-1] == O.PROMPT and config.response_schema == O.RESPONSE_SCHEMA
+        seen.append(["text" if isinstance(p, str) else p.inline_data.mime_type for p in contents[:-1]])
+        return SimpleNamespace(text='{"document_type": "receipt", "confidence": 0.9, "amount_uzs": 425000}')
 
     client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
     monkeypatch.setattr("app.ai_assistant._get_client", lambda: client)
@@ -181,4 +181,4 @@ def test_pdf_goes_to_the_model_as_text_first_else_as_an_image(monkeypatch, text,
             destination.write(pdf_bytes(text))
 
     found = run(O.extract_receipt(Bot(), "F", "document", "application/pdf"))
-    assert found["detected_amount"] == 425_000 and seen == sent
+    assert found["detected_amount"] == 425_000 and seen == [sent]

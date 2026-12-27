@@ -95,6 +95,10 @@ class LogBot:
     async def edit_message_caption(self, **kw):
         self.calls.append(("edit_message_caption", kw))
 
+    async def delete_message(self, **kw):
+        self.calls.append(("delete_message", kw))
+        return True
+
     async def edit_message_text(self, text, **kw):
         self.calls.append(("edit_message_text", {"text": text, **kw}))
 
@@ -312,7 +316,7 @@ def test_double_ok_click_is_idempotent(renv):
     assert len(run(database.list_payment_history(sid))) == 1
     assert len(sheets.history_rows) == 1
     alerts = [a[0] for a in cb1.alerts + cb2.alerts]
-    assert alerts.count("✅ Pul tushdi") == 1
+    assert alerts.count("✅ Pul tushdi — tasdiqlandi!") == 1
     assert "Bu chek allaqachon ko‘rib chiqilgan." in alerts
     edits = bot.of("edit_message_caption")
     assert len(edits) == 1 and edits[0]["reply_markup"] is None
@@ -334,8 +338,8 @@ def test_reject_touches_nothing_and_alerts_admins(renv, monkeypatch):
     run(H.cb_pay_no(cb))
     assert sheets.confirmed == [] and run(database.list_payment_history(sid)) == []
     assert run(database.get_advance_balance(sid)) == 0
-    edit = bot.of("edit_message_caption")[0]
-    assert "❌ Pul tushmadi — rad etdi: Karta Egasi" in edit["caption"] and edit["reply_markup"] is None
+    assert bot.of("delete_message") == [{"chat_id": LOG_CHAT, "message_id": receipt["log_message_id"]}]
+    assert not bot.of("edit_message_caption") and not bot.to(LOG_CHAT)
     for admin in (ADMIN, 9_258_500):
         dm = bot.to(admin)
         assert dm and "Shoxrux 9258" in dm[0] and "OKTABR 2026 (Sikl #1)" in dm[0]
@@ -408,12 +412,13 @@ def test_attendance_hooks_advance_after_cycle_fee():
 
 def test_ocr_parse_amount_date_and_old_flag():
     today = date(2026, 12, 21)
-    r = parse_model_text('```json\n{"amount": "425 000", "date": "10.12.2026"}\n```', today=today)
-    assert r == {"detected_amount": 425_000, "detected_date": "10.12.2026",
+    r = parse_model_text('```json\n{"amount_uzs": "425 000", "receipt_date": "10.12.2026"}\n```', today=today)
+    assert r == {"document_type": "error", "confidence": 0.0, "reason": "bad_reply",
+                 "detected_amount": 425_000, "detected_date": "10.12.2026",
                  "payment_code": None, "is_old_date": True}
-    r = parse_model_text('{"amount": 850000, "date": "2026-12-20"}', today=today)
+    r = parse_model_text('{"amount_uzs": 850000, "receipt_date": "2026-12-20"}', today=today)
     assert r["detected_amount"] == 850_000 and r["detected_date"] == "20.12.2026" and not r["is_old_date"]
-    r = parse_model_text('{"amount": null, "date": "01.01.2030"}', today=today)
+    r = parse_model_text('{"amount_uzs": null, "receipt_date": "01.01.2030"}', today=today)
     assert r["detected_amount"] is None and r["detected_date"] is None
     assert parse_model_text("garbage", today=today)["detected_amount"] is None
 
@@ -484,7 +489,7 @@ def test_parent_flow_attach_amount_and_send(renv, monkeypatch):
 
     async def fake_ocr(_bot, file_id, file_type, mime=""):
         assert file_id == "PH-BIG" and file_type == "photo"
-        return {"detected_amount": None, "detected_date": "19.12.2026", "is_old_date": False}
+        return {"document_type": "receipt", "confidence": 0.9, "detected_amount": None, "detected_date": "19.12.2026", "is_old_date": False}
 
     monkeypatch.setattr("app.services.receipt_ocr.extract_receipt", fake_ocr)
     state = FakeState()

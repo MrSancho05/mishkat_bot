@@ -14,6 +14,9 @@ the user, their children, 🔗 Ota–Bola relatives — and nothing is ever gues
   staff + 1 or more    -> the same buttons + rcpt:other (another student);
   staff + nobody       -> rcpt:grp:{group} -> rcpt:stu:{sid};
   nobody, not staff    -> a polite refusal.
+Before any of that every file passes one gate (_accept_file): only a payment
+receipt goes on. A picture that is not a receipt, an unreadable receipt and a
+failed check each get their own answer; nothing is asked, stored or posted.
 Every picker is a REPLY to the sent file and reads it back from there, so an open
 form is not touched and several receipts in a row never get mixed up.
 Card owner ONLY, in the Cheklar topic: pay_ok:{id} / pay_no:{id}.
@@ -42,7 +45,7 @@ from app import database
 from app.keyboards import groups_inline_kb, students_list_kb
 from app.locales import button_texts, t
 from app.services import payment_receipts as R
-from app.services import receipt_hint
+from app.services import receipt_gate, receipt_hint, receipt_ocr
 from app.services.fin_texts import money
 from app.services.money_input import parse_money_exact
 from app.states import ReceiptStates
@@ -65,6 +68,25 @@ UI = {
             "To‘langan summani yozing (masalan: <code>425000</code>)."
         ),
         "bad_amount": "Summani raqam bilan yozing (masalan: <code>425000</code>).",
+        "not_receipt": (
+            "⚠️ Bu rasm to'lov chekiga o'xshamaydi. Iltimos, faqat bank ilovasidagi to'lov chekini "
+            "(skrinshot yoki PDF) yuboring."
+        ),
+        "blurry": (
+            "📸 Chek rasmi xira yoki kesilgan — iltimos, summa va sana aniq ko'rinadigan rasm yoki PDF yuboring."
+        ),
+        "check_failed": (
+            "⏳ Chekni avtomatik tekshirishda vaqtinchalik xatolik yuz berdi. Iltimos, birozdan keyin qayta "
+            "yuboring yoki adminga murojaat qiling."
+        ),
+        "paused": (
+            "🕊 Ketma-ket bir nechta fayl to'lov chekiga o'xshamadi. Iltimos, {n} daqiqadan keyin "
+            "to'lov chekining o'zini yuboring."
+        ),
+        "amount_too_big": (
+            "⚠️ <b>{amount}</b> — bu summa odatdagi to'lovdan ancha katta, shuning uchun chek yuborilmadi.\n"
+            "Chekdagi summani tekshirib, qaytadan yozing (masalan: <code>425000</code>)."
+        ),
         "skip_amount": "⏭ Summasiz yuborish",
         "cancel": "❌ Bekor qilish",
         "cancelled": "Bekor qilindi.",
@@ -87,9 +109,8 @@ UI = {
         "sum_target": "• {label} — {amount}",
         "sum_advance": "• ➕ Avansga: {amount}",
         "sum_none": "• summa ajratilmadi",
-        "duplicate": "⚠️ <b>Bu chek avval yuborilgan</b> (#{id}, {status}).\n\nXatolik deb hisoblasangiz, Administratorga murojaat qiling.",
-        "status_wait": "tasdiqlanishi kutilmoqda",
-        "status_ok": "tasdiqlangan",
+        "duplicate_wait": "⏳ Bu chek hozir tekshirilmoqda. Karta egasi tasdiqlashini kuting.",
+        "duplicate_ok": "✅ Bu chek avval tasdiqlangan!",
         "not_linked": (
             "ℹ️ Telegram hisobingiz birorta talabaga ulanmagan, shuning uchun chekni qabul qila olmaymiz.\n\n"
             "Iltimos, Administratorga murojaat qiling."
@@ -119,6 +140,25 @@ UI = {
             "Тўланган суммани ёзинг (масалан: <code>425000</code>)."
         ),
         "bad_amount": "Суммани рақам билан ёзинг (масалан: <code>425000</code>).",
+        "not_receipt": (
+            "⚠️ Бу расм тўлов чекига ўхшамайди. Илтимос, фақат банк иловасидаги тўлов чекини "
+            "(скриншот ёки ПДФ) юборинг."
+        ),
+        "blurry": (
+            "📸 Чек расми хира ёки кесилган — илтимос, сумма ва сана аниқ кўринадиган расм ёки ПДФ юборинг."
+        ),
+        "check_failed": (
+            "⏳ Чекни автоматик текширишда вақтинчалик хатолик юз берди. Илтимос, бироздан кейин қайта "
+            "юборинг ёки админга мурожаат қилинг."
+        ),
+        "paused": (
+            "🕊 Кетма-кет бир нечта файл тўлов чекига ўхшамади. Илтимос, {n} дақиқадан кейин "
+            "тўлов чекининг ўзини юборинг."
+        ),
+        "amount_too_big": (
+            "⚠️ <b>{amount}</b> — бу сумма одатдаги тўловдан анча катта, шунинг учун чек юборилмади.\n"
+            "Чекдаги суммани текшириб, қайтадан ёзинг (масалан: <code>425000</code>)."
+        ),
         "skip_amount": "⏭ Суммасиз юбориш",
         "cancel": "❌ Бекор қилиш",
         "cancelled": "Бекор қилинди.",
@@ -141,9 +181,8 @@ UI = {
         "sum_target": "• {label} — {amount}",
         "sum_advance": "• ➕ Авансга: {amount}",
         "sum_none": "• сумма ажратилмади",
-        "duplicate": "⚠️ <b>Бу чек аввал юборилган</b> (#{id}, {status}).\n\nХатолик деб ҳисобласангиз, Администраторга мурожаат қилинг.",
-        "status_wait": "тасдиқланиши кутилмоқда",
-        "status_ok": "тасдиқланган",
+        "duplicate_wait": "⏳ Бу чек ҳозир текширилмоқда. Карта эгаси тасдиқлашини кутинг.",
+        "duplicate_ok": "✅ Бу чек аввал тасдиқланган!",
         "not_linked": (
             "ℹ️ Telegram ҳисобингиз бирорта талабага уланмаган, шунинг учун чекни қабул қила олмаймиз.\n\n"
             "Илтимос, Администраторга мурожаат қилинг."
@@ -434,32 +473,83 @@ async def cb_receipt_cancel(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.answer(ui("cancelled", lang))
 
 
-# file_unique_id -> what Gemini read (one file is read once: picker -> button).
+# file_unique_id -> what Gemini read from a file that PASSED the check (one file
+# is read once: picker -> button). Refused files are never kept here.
 _READ_CACHE: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
 
 
 async def _read_receipt(bot: Any, media: ReceiptFile) -> dict[str, Any]:
-    """Best-effort amount / date / payment code; {} when nothing could be read."""
-    file_id, file_type, mime, unique = media
-    if unique and unique in _READ_CACHE:
-        return dict(_READ_CACHE[unique])
+    """What the AI says about one file; {} (= could not be checked) on a crash."""
+    file_id, file_type, mime, _unique = media
     from app.services.receipt_ocr import extract_receipt
 
     try:
-        detected = await extract_receipt(bot, file_id, file_type, mime)
+        return await extract_receipt(bot, file_id, file_type, mime)
     except Exception:
         logger.warning("[RECEIPT] reading failed", exc_info=True)
         return {}
-    if unique and any(detected.values()):
+
+
+async def _accept_file(view: Any, bot: Any, user: Any, lang: str, media: ReceiptFile) -> Optional[dict[str, Any]]:
+    """
+    🚧 The gate every photo / PDF goes through BEFORE anything is asked, stored or
+    posted. Returns what was read from a payment receipt; otherwise ``view`` tells
+    the sender why the file stops here and None is returned.
+    """
+    unique = media[3]
+    if unique and unique in _READ_CACHE:
+        return dict(_READ_CACHE[unique])
+    minutes = receipt_gate.pause_minutes(user.id)
+    if minutes:
+        await _edit_or_answer(view, ui("paused", lang, n=minutes), None)
+        return None
+    detected = await _read_receipt(bot, media)
+    kind = receipt_ocr.verdict(detected)
+    if kind == receipt_ocr.BLURRY and receipt_gate.note_blurry(user.id, unique):
+        # The retake is unreadable too: the sum is typed, the card owner is warned.
+        # Nothing the AI made out of such a picture is trusted, the code included.
+        detected = {
+            **detected, "detected_amount": None, "detected_date": None, "payment_code": None,
+            "is_old_date": False, "needs_check": True,
+        }
+    elif kind != receipt_ocr.RECEIPT:
+        logger.info(
+            "[RECEIPT] file of %s stopped: %s (%s, %s)",
+            user.id, kind, detected.get("reason"), detected.get("confidence"),
+        )
+        await _refuse_file(view, bot, user, lang, kind, str(detected.get("reason") or ""))
+        return None
+    else:
+        receipt_gate.note_receipt(user.id)
+    if unique:
         _READ_CACHE[unique] = dict(detected)
         while len(_READ_CACHE) > 300:
             _READ_CACHE.popitem(last=False)
     return detected
 
 
+async def _refuse_file(view: Any, bot: Any, user: Any, lang: str, kind: str, reason: str) -> None:
+    if kind == receipt_ocr.BLURRY:
+        await _edit_or_answer(view, ui("blurry", lang), None)
+        return
+    if kind != receipt_ocr.NOT_RECEIPT:
+        await _edit_or_answer(view, ui("check_failed", lang), None)
+        if receipt_gate.note_outage():
+            await receipt_gate.alert_admins(bot, R.tx("check_outage", reason=html.escape(reason or "—")))
+        return
+    text = ui("not_receipt", lang)
+    paused = receipt_gate.note_not_receipt(user.id)
+    if paused:
+        text += "\n\n" + ui("paused", lang, n=receipt_gate.pause_minutes(user.id))
+    await _edit_or_answer(view, text, None)
+    if paused:
+        await receipt_gate.alert_admins(
+            bot, R.tx("junk_sender", id=user.id, name=html.escape(str(getattr(user, "full_name", "") or user.id)))
+        )
+
+
 def _duplicate_text(twin: dict[str, Any], lang: str) -> str:
-    status = ui("status_ok" if twin.get("status") == "confirmed" else "status_wait", lang)
-    return ui("duplicate", lang, id=twin.get("id"), status=status)
+    return ui("duplicate_ok" if twin.get("status") == "confirmed" else "duplicate_wait", lang)
 
 
 @router.message(ReceiptStates.waiting_file, F.photo | F.document)
@@ -473,7 +563,10 @@ async def msg_receipt_file(message: Message, state: FSMContext) -> None:
         return
     data = await state.get_data()
     await state.clear()
-    await _forward_draft(message, state, lang, data, media)
+    if not await _forward_draft(message, state, lang, data, media) and await state.get_state() is None:
+        # The file was not a readable receipt: the next one is for the same people.
+        await state.set_state(ReceiptStates.waiting_file)
+        await state.update_data(**data)
 
 
 @router.message(ReceiptStates.waiting_file)
@@ -489,13 +582,24 @@ async def msg_receipt_amount(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
     lang = await database.get_user_lang(message.from_user.id)
-    amount = parse_money_exact(message.text or "")
+    typed = (message.text or "").strip()
+    # "-425000" is a mistake, not 425,000.
+    amount = None if typed[:1] in {"-", "−", "–"} else parse_money_exact(typed)
     if amount is not None and 0 < amount < 1000:
         amount *= 1000  # "425" -> 425,000 so'm
-    if not amount:
-        await message.answer(ui("bad_amount", lang), reply_markup=_cancel_kb(lang, skip=True), parse_mode="HTML")
-        return
     data = await state.get_data()
+    skip = not (data.get("rcpt_detected") or {}).get("needs_check")
+    if not amount:
+        await message.answer(ui("bad_amount", lang), reply_markup=_cancel_kb(lang, skip=skip), parse_mode="HTML")
+        return
+    students = await _draft_students(message.from_user.id, data)
+    if students and amount > await R.manual_limit(students):
+        # Asked again; the draft stays open and nothing is stored or posted.
+        await message.answer(
+            ui("amount_too_big", lang, amount=money(amount, lang)),
+            reply_markup=_cancel_kb(lang, skip=skip), parse_mode="HTML",
+        )
+        return
     await state.clear()
     await _forward_draft(message, state, lang, data, tuple(data["rcpt_media"]), amount=int(amount))
 
@@ -508,7 +612,12 @@ async def cb_receipt_skip_amount(callback: CallbackQuery, state: FSMContext) -> 
         return
     lang = await database.get_user_lang(callback.from_user.id)
     data = await state.get_data()
-    if await state.get_state() != ReceiptStates.waiting_amount.state or _other_view(callback, data):
+    detected = data.get("rcpt_detected") or {}
+    if (
+        await state.get_state() != ReceiptStates.waiting_amount.state
+        or _other_view(callback, data)
+        or detected.get("needs_check")  # an unreadable picture is never sent without a sum
+    ):
         await callback.answer(ui("expired", lang), show_alert=True)
         return
     await callback.answer()
@@ -521,7 +630,7 @@ async def cb_receipt_skip_amount(callback: CallbackQuery, state: FSMContext) -> 
     view = await callback.message.answer(ui("reading", lang))
     await _forward_family(
         view, state, callback.from_user, lang, students, tuple(data["rcpt_media"]),
-        data.get("rcpt_detected") or {}, assume=True,
+        detected, assume=True,
     )
 
 
@@ -678,7 +787,8 @@ async def _forward_family(
             rcpt_media=list(media), rcpt_detected=detected,
         )
         # "Without a sum" needs an open month to count it as.
-        await _edit_or_answer(view, ui("ask_amount", lang), _cancel_kb(lang, skip=not assume))
+        skip = not assume and not detected.get("needs_check")
+        await _edit_or_answer(view, ui("ask_amount", lang), _cancel_kb(lang, skip=skip))
         await _remember_view(state, view)
         return
     receipt = await R.submit_children(
@@ -725,16 +835,20 @@ async def _forward_draft(
     data: dict[str, Any],
     media: ReceiptFile,
     amount: Optional[int] = None,
-) -> None:
+) -> bool:
     """The missing part (the file, or the unreadable amount) of a draft whose
-    people were already chosen has arrived."""
+    people were already chosen has arrived. False = the file is not a readable
+    receipt and another one may be sent."""
     students = await _draft_students(message.from_user.id, data)
     if students is None:  # unlinked meanwhile
         await message.answer(ui("expired", lang))
-        return
+        return True
     view = await message.reply(ui("reading", lang))
-    detected = data.get("rcpt_detected") or await _read_receipt(message.bot, media)
+    detected = data.get("rcpt_detected") or await _accept_file(view, message.bot, message.from_user, lang, media)
+    if detected is None:
+        return False
     await _forward_family(view, state, message.from_user, lang, students, media, detected, amount=amount)
+    return True
 
 
 async def _covers_everyone(people: list[dict[str, Any]], amount: int) -> bool:
@@ -762,7 +876,9 @@ async def msg_direct_receipt(message: Message, state: FSMContext) -> None:
         await message.reply(ui("not_linked", lang), parse_mode="HTML")
         return
     view = await message.reply(ui("reading", lang))
-    detected = await _read_receipt(message.bot, media)
+    detected = await _accept_file(view, message.bot, message.from_user, lang, media)
+    if detected is None:
+        return
     # A student / parent is asked "for whom?" only when the sum cannot cover
     # everybody; staff may be paying for anyone, so they always choose.
     if not groups and (
@@ -801,7 +917,9 @@ async def cb_receipt_family(callback: CallbackQuery, state: FSMContext) -> None:
         await _ask_file_for(callback.message, state, lang, students)
         return
     await _edit_or_answer(callback.message, ui("reading", lang), None)
-    detected = await _read_receipt(callback.bot, media)
+    detected = await _accept_file(callback.message, callback.bot, callback.from_user, lang, media)
+    if detected is None:
+        return
     await _forward_family(callback.message, state, callback.from_user, lang, students, media, detected)
 
 
@@ -884,7 +1002,9 @@ async def cb_receipt_student_picked(callback: CallbackQuery, state: FSMContext) 
         None,
     )
     view = await callback.message.answer(ui("reading", lang))
-    detected = await _read_receipt(callback.bot, media)
+    detected = await _accept_file(view, callback.bot, callback.from_user, lang, media)
+    if detected is None:
+        return
     await _forward_family(view, state, callback.from_user, lang, [student], media, detected)
 
 
@@ -951,7 +1071,8 @@ def _receipt_id(data: Optional[str]) -> Optional[int]:
 
 
 async def _decide(callback: CallbackQuery, action: Any, done_key: str) -> None:
-    """Card owner only: anybody else (Admins too) gets an alert and nothing changes."""
+    """Card owner only: anybody else (Admins too) gets an alert and nothing changes.
+    The result is ONLY a toast: no message is ever sent to the chat of the button."""
     if not callback.from_user:
         return
     if not R.can_decide(callback.from_user.id):
@@ -963,13 +1084,17 @@ async def _decide(callback: CallbackQuery, action: Any, done_key: str) -> None:
         return
     res = await action(callback.bot, receipt_id, callback.from_user.id, callback.from_user.full_name or "")
     if res.get("ok"):
-        await callback.answer(R.tx(done_key))
+        await callback.answer(R.tx("toast_no_kept" if res.get("deleted") is False else done_key))
         # Pressed on the 🧾 Cheklar copy, not in the topic: its buttons are done too.
         receipt = await database.get_payment_receipt(receipt_id) or {}
         if callback.message and callback.message.message_id != int(receipt.get("log_message_id") or 0):
             await _drop_buttons(callback.message)
         return
     reason = str(res.get("reason") or "")
+    if reason == "already" and callback.message:
+        receipt = await database.get_payment_receipt(receipt_id) or {}
+        if receipt.get("status") in {"confirmed", "rejected"}:
+            await _drop_buttons(callback.message)  # a decided receipt keeps no live buttons
     if reason == "partial":
         text = R.tx("partial", done=res["done"], total=res["total"])
     else:
@@ -979,9 +1104,9 @@ async def _decide(callback: CallbackQuery, action: Any, done_key: str) -> None:
 
 @router.callback_query(F.data.startswith("pay_ok:"))
 async def cb_pay_ok(callback: CallbackQuery) -> None:
-    await _decide(callback, R.confirm_receipt, "btn_ok")
+    await _decide(callback, R.confirm_receipt, "toast_ok")
 
 
 @router.callback_query(F.data.startswith("pay_no:"))
 async def cb_pay_no(callback: CallbackQuery) -> None:
-    await _decide(callback, R.reject_receipt, "btn_no")
+    await _decide(callback, R.reject_receipt, "toast_no")

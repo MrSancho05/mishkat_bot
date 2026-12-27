@@ -79,12 +79,12 @@ def test_a_sentence_is_not_a_search(text):
 
 
 @pytest.mark.parametrize("reply,amount", [
-    ('{"amount": 425000, "date": "20.12.2026", "payment_code": null}', 425_000),
-    ('```json\n{"amount": "850 000,00 UZS", "date": "20.12.2026"}\n```', 850_000),
-    ('{"amount": "1 275 000 so\'m"}', 1_275_000),
-    ('{"amount": "425,000.00"}', 425_000),
-    ('{"amount": "850.000 so\'m."}', 850_000),
-    ('{"amount": null}', None),
+    ('{"amount_uzs": 425000, "receipt_date": "20.12.2026", "transaction_id": null}', 425_000),
+    ('```json\n{"amount_uzs": "850 000,00 UZS", "receipt_date": "20.12.2026"}\n```', 850_000),
+    ('{"amount_uzs": "1 275 000 so\'m"}', 1_275_000),
+    ('{"amount_uzs": "425,000.00"}', 425_000),
+    ('{"amount_uzs": "850.000 so\'m."}', 850_000),
+    ('{"amount_uzs": null}', None),
     ("Bu chek emas", None),
 ])
 def test_receipt_sum(reply, amount):

@@ -15,6 +15,7 @@ from app import config, database
 from app.handlers import payments as P
 from app.handlers import receipts as H
 from app.services import payment_receipts as R
+from app.services import receipt_gate
 from app.services.receipt_ocr import parse_model_text
 from tests.test_fifo_debt_history_and_family_link import FakeState
 from tests.test_payment_date_spans_and_revert_notify import (  # noqa: F401  (fixture)
@@ -65,12 +66,13 @@ class FamilySheets(SpanSheets):
 def fam(renv, monkeypatch):  # noqa: F811
     H._READ_CACHE.clear()
     H._SEEN_ALBUMS.clear()
+    receipt_gate.reset()
     out = SimpleNamespace(read={"detected_amount": FEE, "detected_date": "22.12.2026", "is_old_date": False,
                                 "payment_code": None}, reads=0)
 
     async def ocr(_bot, _fid, _kind, mime=""):
         out.reads += 1
-        return dict(out.read)
+        return {"document_type": "receipt", "confidence": 0.97, "reason": "test", **out.read}
 
     async def wipe():
         async with aiosqlite.connect(database.DB_PATH) as db:
@@ -317,7 +319,7 @@ def test_duplicate_guard(fam):
     def send(pdf, **read):
         fam.read.update(read)
         push(bot, FakeState(), media(bot, PARENT, pdf=pdf))
-        return len(posts(bot)), "Bu chek avval yuborilgan" in last_text(bot)
+        return len(posts(bot)), "Bu chek hozir tekshirilmoqda" in last_text(bot)
 
     assert send("A") == (1, False)
     assert send("B", detected_amount=600_000, detected_date="23.12.2026") == (1, True)  # same code
@@ -337,9 +339,9 @@ def test_duplicate_is_reported_before_children_or_months_are_chosen(fam):
     bot, state = ApiBot(), FakeState()
     tap(bot, state, PARENT, "rcpt:fam:FM-1", source=send_to_picker(bot, state))
     send_to_picker(bot, state, pdf="F2", mid=11)
-    assert "avval yuborilgan" in last_text(bot)
+    assert "hozir tekshirilmoqda" in last_text(bot)
     tap(bot, state, ADMIN, "rcpt:stu:FM-2", source=media(bot, ADMIN, pdf="F3"))
-    assert "avval yuborilgan" in last_text(bot) and state.state is None and len(posts(bot)) == 1
+    assert "hozir tekshirilmoqda" in last_text(bot) and state.state is None and len(posts(bot)) == 1
 
 
 def test_simultaneous_copies_post_once(fam):
@@ -362,7 +364,7 @@ def test_simultaneous_copies_post_once(fam):
     ('"8600 1234 5678 9012"', None), ('"8600 **** 9012"', None), ('"+998 90 123 45 67"', None),
 ])
 def test_payment_code_parsing(raw, code):
-    assert parse_model_text('{"amount": 5000, "date": null, "payment_code": %s}' % raw)["payment_code"] == code
+    assert parse_model_text('{"amount_uzs": 5000, "receipt_date": null, "transaction_id": %s}' % raw)["payment_code"] == code
 
 
 def test_existing_database_gets_new_columns(tmp_path, monkeypatch):

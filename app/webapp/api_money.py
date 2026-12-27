@@ -121,6 +121,8 @@ async def receipt_reject(ctx: Ctx) -> dict[str, Any]:
 async def receipt_amount(ctx: Ctx) -> dict[str, Any]:
     result = await R.change_amount(ctx.bot, ctx.number(ctx.path["id"]), ctx.money("amount"), ctx.uid)
     if not result["ok"]:
+        if result["reason"] == "too_big":
+            raise ctx.fail("Bu summa juda katta. Chekdagi aniq summani kiriting.")
         raise _decision_error(ctx, result["reason"])
     return {"message": ctx.say("Summa o‘zgartirildi."), "receipt": await _receipt_view(ctx, result["receipt"])}
 

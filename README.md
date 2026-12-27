@@ -128,7 +128,13 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:
-  - summa chekdan avtomatik o‘qiladi (rasm; PDF — avval matni, skan bo‘lsa 1-sahifa rasmi). O‘qilmasa, bir marta so‘raladi;
+  - avval fayl tekshiriladi (rasm; PDF — matni va 1-sahifa rasmi birga). To‘lov cheki bo‘lmasa (odamlar, bino, uy vazifasi,
+    boshqa PDF) shu yerda to‘xtaydi: summa so‘ralmaydi, hech narsa saqlanmaydi va yuborilmaydi. Xira chekda qayta rasm
+    so‘raladi; ikkinchisi ham xira bo‘lsa, summa qo‘lda yoziladi va karta egasiga "⚠️ Chek xira" belgisi bilan boradi.
+    AI ishlamasa (yoki GEMINI_API_KEY bo‘lmasa) chek qabul qilinmaydi, birozdan keyin qayta yuborish so‘raladi; xatolik
+    takrorlansa, Adminlarga lichkada xabar boradi. Ketma-ket 3 ta chek bo‘lmagan fayl — 5 daqiqalik tanaffus;
+  - summa chekdan avtomatik o‘qiladi. Chek haqiqiy, lekin summa o‘qilmasa, bir marta so‘raladi. Qo‘lda yozilgan summa
+    5 000 000 so‘mdan (yoki 3 oylik to‘lovdan, qaysi biri katta bo‘lsa) oshsa, qabul qilinmaydi;
   - oylar hech qachon so‘ralmaydi: eng eski qarzdan boshlab (FIFO), qarz bo‘lmasa joriy oy / avans;
   - faqat 1 kishi — chek darhol karta egasiga ketadi;
   - 2+ kishi — summa barcha qarzni yoki har birining eng eski 1 oyini qoplasa, so‘ralmasdan taqsimlanadi;
@@ -137,8 +143,11 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
   - ulanmagan hisob — chek qabul qilinmaydi.
   Karta egasi kartasida yopiladigan oylar va qoladigan qarz ko‘rinadi; tasdiqlangach yuborgan kishiga
   yopilgan oylar va aniq qolgan qarz yoziladi.
-  Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) qayta yuborilmaydi.
-  Karta egasi "❌ Pul tushmadi"ni bossa, Adminlar bilan birga chek yuborgan kishiga ham xabar boradi.
+  Takroriy chek (to‘lov kodi, fayl yoki talaba + summa + sana bir xil) tekshirilayotgan yoki tasdiqlangan bo‘lsa, qabul
+  qilinmaydi. Rad etilgan chekni qayta yuborish mumkin: "♻️ Qayta yuborilgan (avval rad etilgan)" belgisi bilan boradi.
+  "✅ Pul tushdi" — chekning o‘zi tahrirlanadi; "❌ Pul tushmadi" — chek «Cheklar» bo‘limidan o‘chiriladi (bazada qoladi),
+  Adminlar va chek yuborgan kishiga lichkada xabar boradi. Guruhga alohida xabar yozilmaydi. Eski (48 soatdan oshgan)
+  cheklarni ham o‘chirish uchun botga guruhda «Xabarlarni o‘chirish» huquqini bering.
   Chek «Cheklar» bo‘limiga yuborilmasa, Adminga aniq sabab va "🔄 Qayta yuborish" tugmasi keladi.
 - **Eslatmalar:** shaxsiy to‘lov va qarz eslatmalarida chek haqida qisqa izoh va "📎 Chek yuborish" tugmasi bor;
   tugma faylni qanday biriktirishni tushuntiradi.

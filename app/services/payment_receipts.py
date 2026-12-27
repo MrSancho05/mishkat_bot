@@ -15,7 +15,10 @@ Flow
    (fallback: the card owner's / main admin's DM) with the card owner tagged
    and [✅ Pul tushdi] [❌ Pul tushmadi]. When Telegram refuses the post, every
    Admin gets the exact reason, the configured IDs and a 🔄 retry button.
-4. ONLY CARD_OWNER_ID may decide (Admins may not). pending -> processing ->
+4. ONLY CARD_OWNER_ID may decide (Admins may not). A confirmed receipt gets its
+   caption edited in place; a rejected one is deleted from the topic (the SQLite
+   row stays, and the same payment may be sent again). Neither ever posts a new
+   message to the group. pending -> processing ->
    confirmed / rejected is an atomic SQLite compare-and-set, so a double click
    never pays, writes Sheets or notifies twice. A receipt of several children
    records each paid child, so a retry after an error continues, never repeats.
@@ -78,6 +81,26 @@ TX = {
         "note": "Iltimos, shu summa kartaga tushganini tasdiqlang.",
         "btn_ok": "✅ Pul tushdi",
         "btn_no": "❌ Pul tushmadi",
+        "resubmitted": "♻️ Qayta yuborilgan (avval rad etilgan)",
+        "needs_check": "⚠️ Chek xira — qo'lda tekshiring",
+        "toast_ok": "✅ Pul tushdi — tasdiqlandi!",
+        "toast_no": "❌ Chek rad etildi va guruhdan o'chirildi.",
+        "toast_no_kept": "❌ Chek rad etildi. Xabar o'chmadi, tugmalari olib tashlandi.",
+        "delete_failed": (
+            "⚠️ Rad etilgan chek #{id} «Cheklar» bo‘limidan o‘chirilmadi.\n"
+            "❗️ Sabab: <code>{reason}</code>\n"
+            "Xabar «rad etildi» deb belgilandi. Botga guruhda xabarlarni o‘chirish huquqini bering "
+            "yoki xabarni qo‘lda o‘chiring."
+        ),
+        "check_outage": (
+            "⚠️ <b>Cheklar avtomatik tekshirilmayapti</b>\n\n"
+            "Ketma-ket bir nechta chek tekshiruvdan o‘tmadi (sabab: <code>{reason}</code>). "
+            "Yuboruvchilardan keyinroq qayta yuborish so‘raldi. GEMINI_API_KEY va AI limitini tekshiring."
+        ),
+        "junk_sender": (
+            "ℹ️ {name} (ID: <code>{id}</code>) ketma-ket 3 marta to‘lov cheki bo‘lmagan fayl yubordi. "
+            "Chek qabul qilish u uchun 5 daqiqaga to‘xtatildi."
+        ),
         "done_ok": "✅ Pul tushdi — tasdiqladi: {actor} ({when})",
         "done_no": "❌ Pul tushmadi — rad etdi: {actor} ({when})",
         "assumed": "🧮 Hisobga olinadi: <b>{amount}</b> (eng eski 1 oy)",
@@ -93,11 +116,11 @@ TX = {
         "dates_missing": "Avvalgi qarz sanalari kiritilmagan. Admin avval sanalarni kiritsin.",
         "submitter_ok": "✅ Chekingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
         "submitter_no": (
-            "❌ <b>Chekingiz tasdiqlanmadi</b> (chek #{id})\n\n"
+            "❌ Chekingiz rad etildi (pul tushmadi). Agar xatolik bo'lgan bo'lsa, chekni qaytadan "
+            "yuborishingiz yoki ma'muriyatga murojaat qilishingiz mumkin.\n\n"
+            "🧾 Chek #{id}\n"
             "🎓 {name}\n"
             "💰 Summa: <b>{amount}</b>\n\n"
-            "Bu pul kartaga tushmagan, shuning uchun to‘lov yozilmadi. To‘lovni tekshirib, chekni qayta "
-            "yuboring yoki Administratorga murojaat qiling.\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
         "partial": (
@@ -176,11 +199,11 @@ TX = {
         "debt_clear": "Қарзингиз тўлиқ ёпилди — қолган қарз: 0 сўм ✅",
         "debt_left": "📉 Қолган қарз: <b>{amount}</b>{months}",
         "submitter_no": (
-            "❌ <b>Чекингиз тасдиқланмади</b> (чек #{id})\n\n"
+            "❌ Чекингиз рад этилди (пул тушмади). Агар хатолик бўлган бўлса, чекни қайтадан "
+            "юборишингиз ёки маъмуриятга мурожаат қилишингиз мумкин.\n\n"
+            "🧾 Чек #{id}\n"
             "🎓 {name}\n"
             "💰 Сумма: <b>{amount}</b>\n\n"
-            "Бу пул картага тушмаган, шунинг учун тўлов ёзилмади. Тўловни текшириб, чекни қайта "
-            "юборинг ёки Администраторга мурожаат қилинг.\n\n"
             "Мишкат НТМ Маъмурияти"
         ),
         "advance_note": (
@@ -365,6 +388,13 @@ async def student_entries(students: list[dict[str, Any]]) -> list[dict[str, Any]
     return entries
 
 
+async def manual_limit(students: list[dict[str, Any]]) -> int:
+    """The largest sum that may be typed by hand for these students together."""
+    from app.services import receipt_gate
+
+    return receipt_gate.manual_limit(sum(int(e["fee"]) for e in await student_entries(students)))
+
+
 async def plan_students(students: list[dict[str, Any]], amount: Optional[int]) -> list[dict[str, Any]]:
     """The children list of a receipt: what is paid for whom."""
     return allocate_children(await student_entries(students), amount)
@@ -471,6 +501,7 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
     amount = int(receipt.get("amount") or 0)
     lines = [
         tx("title_many", n=len(children)) if many else tx("title"),
+        *(tx(flag) for flag in ("resubmitted", "needs_check") if int(receipt.get(flag) or 0)),
         tx("owner", mention=owner_mention()),
         "",
     ]
@@ -740,6 +771,7 @@ async def submit_children(
             surplus=sum(int(c["surplus"]) for c in children),
             children=children,
             amount_assumed=amount_assumed,
+            needs_check=bool(detected.get("needs_check")),
             submitted_by=int(submitted_by or 0),
             submitted_by_name=submitted_by_name,
             reject_duplicates=True,
@@ -814,6 +846,8 @@ def denied_text() -> str:
 
 
 async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str, kb: Any = None) -> None:
+    """Edits the posted receipt in place. A decided receipt (no ``kb``) loses its
+    buttons even when the caption itself cannot be changed."""
     chat_id = int(receipt.get("log_chat_id") or 0)
     message_id = int(receipt.get("log_message_id") or 0)
     if bot is None or not chat_id or not message_id:
@@ -832,6 +866,35 @@ async def _edit_log_message(bot: Any, receipt: dict[str, Any], suffix: str, kb: 
             )
     except Exception:
         logger.warning("[RECEIPT] #%s log message edit failed", receipt.get("id"), exc_info=True)
+        if kb is not None:
+            return
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
+        except Exception:
+            logger.warning("[RECEIPT] #%s buttons could not be removed", receipt.get("id"), exc_info=True)
+
+
+async def _remove_log_message(bot: Any, receipt: dict[str, Any], suffix: str) -> bool:
+    """Deletes a rejected receipt from the Cheklar topic; True when it is gone.
+    When Telegram refuses (older than 48 hours, no right to delete), the message
+    is marked rejected without buttons and the Admins are told in private."""
+    from app.services import receipt_gate
+
+    chat_id = int(receipt.get("log_chat_id") or 0)
+    message_id = int(receipt.get("log_message_id") or 0)
+    if bot is None or not chat_id or not message_id:
+        return True  # it was never posted
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        return True
+    except Exception as exc:
+        reason = error_reason(exc)
+        if "message to delete not found" in reason.lower():
+            return True  # somebody removed it by hand
+        logger.warning("[RECEIPT] #%s could not be deleted from the topic: %s", receipt.get("id"), reason)
+    await _edit_log_message(bot, receipt, suffix)
+    await receipt_gate.alert_admins(bot, tx("delete_failed", id=receipt.get("id"), reason=html.escape(reason)))
+    return False
 
 
 def _family_chats(student: dict[str, Any]) -> list[int]:
@@ -1072,7 +1135,8 @@ async def change_amount(bot: Any, receipt_id: int, amount: int, actor_id: int) -
     """
     ✏️ The card owner corrects the amount of a waiting receipt: the same
     students, their oldest months first, recalculated from today's debts.
-    reason: denied | already (decided, half-way confirmed or changed meanwhile).
+    reason: denied | already (decided, half-way confirmed or changed meanwhile) |
+    too_big (above ``manual_limit``).
     """
     from app.sheets import get_sheets_manager
 
@@ -1090,6 +1154,9 @@ async def change_amount(bot: Any, receipt_id: int, amount: int, actor_id: int) -
             **row, "Talaba_ID": child["student_id"], "Guruh": child["group_name"],
             "F.I.O.": child["student_name"] or row.get("F.I.O."),
         })
+    limit = await manual_limit(students)
+    if int(amount) > limit:
+        return {"ok": False, "reason": "too_big", "limit": limit}
     plan = await plan_students(students, int(amount))
     if not await database.set_receipt_amount(receipt_id, plan, stored):
         return {"ok": False, "reason": "already"}
@@ -1100,7 +1167,8 @@ async def change_amount(bot: Any, receipt_id: int, amount: int, actor_id: int) -
 
 
 async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
-    """❌ Pul tushmadi (card owner only): nothing is paid; admins and the sender are told at once."""
+    """❌ Pul tushmadi (card owner only): nothing is paid, the receipt leaves the
+    Cheklar topic, and the Admins and the sender are told in private."""
     if not can_decide(actor_id):
         return {"ok": False, "reason": "denied"}
     current = await database.get_payment_receipt(receipt_id) or {}
@@ -1114,7 +1182,7 @@ async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: s
     receipt = await database.get_payment_receipt(receipt_id) or {}
     when = now_tashkent().strftime("%d.%m.%Y %H:%M")
     actor = html.escape(actor_name or str(actor_id))
-    await _edit_log_message(bot, receipt, tx("done_no", actor=actor, when=when))
+    deleted = await _remove_log_message(bot, receipt, tx("done_no", actor=actor, when=when))
     detected = receipt.get("detected_amount")
     targets = ", ".join(
         html.escape(str(t.get("label") or "")) for t in receipt.get("target_items") or []
@@ -1140,7 +1208,7 @@ async def reject_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: s
             logger.warning("[RECEIPT] admin reject notice to %s failed", admin_id, exc_info=True)
     told = await _notify_submitter_rejected(bot, receipt, children, actor_id)
     logger.info("[RECEIPT] #%s rejected by %s (%d admin DM, sender told: %s)", receipt_id, actor_id, sent, told)
-    return {"ok": True, "admins_notified": sent, "submitter_notified": told}
+    return {"ok": True, "deleted": deleted, "admins_notified": sent, "submitter_notified": told}
 
 
 # ----------------------------------------------------------------------
@@ -1214,6 +1282,7 @@ __all__ = [
     "decision_kb",
     "denied_text",
     "find_duplicate",
+    "manual_limit",
     "is_payable",
     "plan_students",
     "post_receipt",
