@@ -329,7 +329,9 @@ def test_family_teacher_and_observer_tabs(app_env, monkeypatch):
     bot = ApiBot()
     say(bot, FakeState(), TEACHER, "👥 Guruhlarim")
     card = cards(bot)[-1]
-    assert "Kids mishkat" in card.text and buttons(card.reply_markup) == {"💳 To‘lovni tasdiqlash": "hub:go:payment"}
+    found = buttons(card.reply_markup)
+    assert "Kids mishkat" in card.text and found.pop("💳 To‘lovni tasdiqlash") == "hub:go:payment"
+    assert len(found) == 2 and all(d.startswith("tch_grp:") for d in found.values())  # one per group
     bot = ApiBot()
     say(bot, FakeState(), TEACHER, "📚 Vazifa")
     assert list(buttons(cards(bot)[-1].reply_markup).values()) == ["hub:go:homework", "hub:go:topic"]

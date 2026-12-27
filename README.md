@@ -125,6 +125,9 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **To‘lovlar va qarzlar:** to‘liq va qisman to‘lov, qisman to‘lovni tahrirlash, bekor qilish,
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
+- **👥 Guruhlarim (Ustoz):** har bir guruh uchun alohida tugma. Bosilganda shu xabarning o‘zida faqat o‘sha
+  guruhning faol talabalari (telefon, Telegram, ota-ona kontaktlari) ko‘rinadi; uzun ro‘yxat sahifalanadi.
+  Boshqa ustozning guruhi ochilmaydi; qarz va admin tugmalari ko‘rsatilmaydi.
 - **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:

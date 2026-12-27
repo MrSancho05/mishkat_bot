@@ -394,6 +394,37 @@ def _message_ids(result: Any) -> list[int]:
     return [int(mid)] if mid else []
 
 
+# Browsing a list (👥 Guruhlarim pages and "back"): the same screen is copied to
+# observers once, not on every tap. "" = ordinary, "note" = copy and remember,
+# "once" = copy only what was not copied lately.
+_BROWSING: contextvars.ContextVar[str] = contextvars.ContextVar("observer_browsing", default="")
+_BROWSED: "OrderedDict[tuple[int, str], float]" = OrderedDict()
+_BROWSE_TTL = 30 * 60.0
+
+
+@contextlib.contextmanager
+def browsing(mode: str = "once") -> Any:
+    token = _BROWSING.set(mode)
+    try:
+        yield
+    finally:
+        _BROWSING.reset(token)
+
+
+def _already_browsed(chat_id: int, text: str) -> bool:
+    mode = _BROWSING.get()
+    if not mode:
+        return False
+    key, now = (chat_id, normalize_body(text)), time.monotonic()
+    seen = now - _BROWSED.get(key, float("-inf")) < _BROWSE_TTL
+    if seen and mode == "once":
+        return True
+    _BROWSED[key] = now
+    while len(_BROWSED) > _DEFERRED_LIMIT:
+        _BROWSED.popitem(last=False)
+    return False
+
+
 def schedule_mirror(bot: Any, method: Any, result: Any) -> None:
     """
     Called by the request middleware AFTER the primary request succeeded.
@@ -445,6 +476,10 @@ async def _mirror(bot: Any, method: Any, result: Any, chat_id: int, kind: str) -
                 if key is None:
                     key = (chat_id, int(getattr(method, "message_id", 0) or 0))
                 edited = _DEFERRED.pop(key, None) is None
+            if _already_browsed(chat_id, text):
+                return
+            if _BROWSING.get():
+                edited = False  # a screen being read, not a message that changed
         target = await mirror_target(chat_id)
         if target is None:
             return

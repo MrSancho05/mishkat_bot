@@ -32,7 +32,8 @@ from app.database import get_user_lang
 from app.keyboards import join_approval_kb, pair_buttons
 from app.locales import button_texts, t
 from app.services import debtors_report
-from app.services import group_freeze, hub_nav, quick_search, role_switch
+from app.services import group_freeze, hub_nav, quick_search, role_switch, teacher_contacts
+from app.services import observers as observer_copies
 from app.services.hub_nav import HubCallback, HubMessage
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
 from app.states import AttendanceStates, PaymentStates, StudentManageStates
@@ -371,18 +372,19 @@ async def screen_teach(user_id: int, lang: str) -> tuple[str, InlineKeyboardMark
     from app.handlers.attendance import _get_authorized_groups
 
     _ok, groups = await _get_authorized_groups(user_id)
-    sheets = get_sheets_manager()
-    blocks = []
+    blocks, listed = [], []
     for group in groups:
-        name = str(group.get("Guruh_Nomi") or "").strip()
-        if not name or name.lower() == RESERVE_GROUP_NAME.lower():
+        if not teacher_contacts.is_listed(group):
             continue
-        students = await asyncio.to_thread(sheets.get_all_students, name, True)
+        name = str(group.get("Guruh_Nomi") or "").strip()
+        students = await teacher_contacts.active_students(name)
         blocks.append(tx("teach_row", lang, **_group_facts(group, len(students), lang)))
+        listed.append((name, len(students)))
     body = "\n\n".join(blocks) or tx("teach_empty", lang)
     if len(body) > 3800:
         body = body[:3800].rsplit("\n\n", 1)[0] + "\n\n…"
     return f"{crumb(lang, 'teach')}\n\n{body}", _kb([
+        *teacher_contacts.group_buttons(listed),
         [_b("b_pay_confirm", lang, "hub:go:payment")],
         await _role_row(user_id, lang, "hub:go:role"),
     ])
@@ -545,7 +547,9 @@ async def open_screen(message: Any, user_id: int, screen: str, lang: str) -> Non
     """Posts a hub card; screens that read Google Sheets show "⏳" first."""
     if screen in {"today", "teach", "family"}:
         card = await _loading(message, lang)
-        await _edit(card, *await render(user_id, screen, lang))
+        text, kb = await render(user_id, screen, lang)
+        with observer_copies.browsing("note" if screen == "teach" else ""):
+            await _edit(card, text, kb)
         return
     text, kb = await render(user_id, screen, lang)
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
@@ -744,6 +748,33 @@ async def _open_section(callback: CallbackQuery, state: FSMContext, section: str
     return True
 
 
+@router.callback_query(F.data.startswith(teacher_contacts.PREFIX))
+async def cb_teacher_group(callback: CallbackQuery, state: FSMContext) -> None:
+    """One group's student contacts, drawn in place of the 👥 Guruhlarim card."""
+    from app.handlers.attendance import _get_authorized_groups
+
+    if not callback.message:
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    _, key, *rest = str(callback.data).split(":")
+    group = None
+    if await _allowed(user_id, "teach"):
+        # A teacher's list holds only their own groups, an Admin's every group.
+        _ok, groups = await _get_authorized_groups(user_id)
+        group = teacher_contacts.find_group(groups, key)
+    if group is None:
+        await callback.answer(teacher_contacts.tx("denied", lang), show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    hub_nav.forget(callback.message)
+    page = int(rest[0]) if rest and rest[0].isdigit() else 0
+    text, kb = await teacher_contacts.group_card(group, lang, page)
+    with observer_copies.browsing():
+        await _edit(callback.message, text, kb)
+
+
 @router.callback_query(F.data.startswith("hub:"))
 async def cb_hub(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.message:
@@ -766,7 +797,9 @@ async def cb_hub(callback: CallbackQuery, state: FSMContext) -> None:
             return
         await callback.answer()
         hub_nav.forget(callback.message)
-        await _edit(callback.message, *await render(user_id, screen, lang))
+        text, kb = await render(user_id, screen, lang)
+        with observer_copies.browsing("once" if screen == "teach" else ""):
+            await _edit(callback.message, text, kb)
         return
     if not await _is_admin(user_id):
         await callback.answer(tx("forbidden", lang), show_alert=True)

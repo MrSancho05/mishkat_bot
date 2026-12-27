@@ -495,7 +495,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "father_label": "🧔‍♂️ Отаси",
         "mother_label": "🧕 Онаси",
         "parent_phone_label": "👨‍👩‍👧 Ота-она",
-        "telegram_label": "💬 Telegram",
+        "telegram_label": "💬 Телеграм",
         "bot_linked_label": "🤖 Бот",
         "linked_yes": "уланган ✅",
         "linked_no": "уланмаган ❌",
@@ -1633,8 +1633,13 @@ def _format_student_contact_block(
     lang: str,
     include_bot_status: bool = False,
     viewer_user_id: Optional[int] = None,
+    missing_phone: str = "",
+    missing_tg: str = "",
+    tg_label: str = "Telegram",
+    show_linked_parents: bool = False,
 ) -> str:
     none_val = _lt("not_provided", lang)
+    no_phone = missing_phone or none_val
     stu_cid = str(student.get("Talaba_Chat_ID", "")).strip()
     name = format_clickable_person(
         student.get("F.I.O.", "").strip() or none_val, stu_cid if stu_cid.isdigit() else None
@@ -1642,9 +1647,9 @@ def _format_student_contact_block(
     if viewer_user_id is not None and stu_cid == str(viewer_user_id):
         name = f"{name} {t('self_marker', lang)}"
 
-    stu_phone = _format_clickable_phone(student.get("Talaba_Tel", ""), none_val)
-    tg_link = _format_clickable_tg(
-        student.get("Talaba_TG", ""), none_val, chat_id=stu_cid
+    stu_phone = _format_clickable_phone(student.get("Talaba_Tel", ""), no_phone)
+    tg_link = format_clickable_telegram(
+        student.get("Talaba_TG", ""), stu_cid, fallback=missing_tg or none_val, label=tg_label
     )
     lines = [
         f"{index}. <b>{name}</b>",
@@ -1669,7 +1674,7 @@ def _format_student_contact_block(
     if not father_cid and not mother_cid and legacy_cid:
         father_cid = legacy_cid
 
-    if include_bot_status or father_fio or father_tel or (
+    if include_bot_status or father_fio or father_tel or (show_linked_parents and father_cid.isdigit()) or (
         viewer_user_id is not None and father_cid == str(viewer_user_id)
     ):
         f_name_disp = (
@@ -1679,7 +1684,7 @@ def _format_student_contact_block(
         )
         if viewer_user_id is not None and father_cid == str(viewer_user_id):
             f_name_disp = f"{f_name_disp} {t('self_marker', lang)}"
-        f_tel_disp = _format_clickable_phone(father_tel, none_val)
+        f_tel_disp = _format_clickable_phone(father_tel, no_phone)
         f_tg_part = (
             f" | {_format_clickable_tg('', none_val, chat_id=father_cid)}"
             if father_cid.isdigit()
@@ -1689,7 +1694,7 @@ def _format_student_contact_block(
             f"   {_lt('father_label', lang)}: <b>{f_name_disp}</b> | 📞 {f_tel_disp}{f_tg_part}"
         )
 
-    if include_bot_status or mother_fio or mother_tel or (
+    if include_bot_status or mother_fio or mother_tel or (show_linked_parents and mother_cid.isdigit()) or (
         viewer_user_id is not None and mother_cid == str(viewer_user_id)
     ):
         m_name_disp = (
@@ -1699,7 +1704,7 @@ def _format_student_contact_block(
         )
         if viewer_user_id is not None and mother_cid == str(viewer_user_id):
             m_name_disp = f"{m_name_disp} {t('self_marker', lang)}"
-        m_tel_disp = _format_clickable_phone(mother_tel, none_val)
+        m_tel_disp = _format_clickable_phone(mother_tel, no_phone)
         m_tg_part = (
             f" | {_format_clickable_tg('', none_val, chat_id=mother_cid)}"
             if mother_cid.isdigit()

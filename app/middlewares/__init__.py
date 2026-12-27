@@ -170,7 +170,8 @@ AUTO_ANSWER_DELAY = 0.15
 # Buttons in the Cheklar topic: their result is shown ONLY as a toast. Answered
 # early, the toast would be lost (a query is answered once) and its text would
 # be sent as a message instead, so the handler's own answer is waited for.
-TOAST_ONLY_PREFIXES: tuple[str, ...] = ("pay_ok:", "pay_no:")
+# "tch_grp:" for the same reason: its refusal must stay an alert.
+TOAST_ONLY_PREFIXES: tuple[str, ...] = ("pay_ok:", "pay_no:", "tch_grp:")
 _ANSWERED_TTL = 600.0
 # callback_query_id -> (answered_at_monotonic | None, chat_id)
 _CALLBACK_REGISTRY: "OrderedDict[str, list[Any]]" = OrderedDict()
