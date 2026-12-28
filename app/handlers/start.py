@@ -34,7 +34,7 @@ from app.utils import (
     make_group_join_slug,
     now_tashkent,
 )
-from app.services import group_start, role_switch
+from app.services import group_start, join_requests, role_switch
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ
 from app.database import (
     get_group_name_by_tg_chat_id,
@@ -76,7 +76,6 @@ from app.keyboards import (
     enroll_choice_kb,
     get_main_menu_kb,
     guest_menu_kb,
-    join_approval_kb,
     join_share_phone_kb,
     parent_type_kb,
     general_settings_kb,
@@ -4132,38 +4131,14 @@ async def msg_join_contact(
         parse_mode="HTML",
     )
 
-    sheets_mgr = sheets or get_sheets_manager()
-    group = await sheets_mgr.a_get_group(group_name)
-    recipient_ids: list[int] = []
-    if group:
-        raw_tid = str(group.get("Ustoz_Chat_ID", "")).strip()
-        if raw_tid.isdigit():
-            recipient_ids.append(int(raw_tid))
-    for admin_id in ADMIN_IDS:
-        if admin_id not in recipient_ids:
-            recipient_ids.append(admin_id)
-
-    tg_display = (
-        f"@{html.escape(username)}" if username else f"<code>{user_id}</code>"
+    await join_requests.deliver(
+        message.bot, join_requests.STUDENT, request_id,
+        {
+            "group_name": group_name, "student_telegram_id": user_id,
+            "student_username": username, "full_name": full_name, "phone": phone,
+        },
+        sheets or get_sheets_manager(),
     )
-    for rec_id in recipient_ids:
-        rec_lang = await get_user_lang(rec_id)
-        try:
-            await message.bot.send_message(
-                chat_id=rec_id,
-                text=t(
-                    "join_approval_card",
-                    rec_lang,
-                    group=html.escape(group_name),
-                    full_name=format_clickable_person(full_name, user_id),
-                    phone=format_clickable_phone(phone, rec_lang, fallback="—"),
-                    tg=tg_display,
-                ),
-                reply_markup=join_approval_kb(request_id, rec_lang),
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
 
 
 @router.message(GroupJoinStates.sharing_phone)
@@ -4175,15 +4150,14 @@ async def msg_join_phone_fallback(message: Message) -> None:
         )
 
 
-async def _can_process_join_request(
-    user_id: int, group_name: str, sheets: SheetsManager
-) -> bool:
-    if user_id in ADMIN_IDS or await _get_dynamic_admin(user_id):
-        return True
-    group = await sheets.a_get_group(group_name)
-    return bool(
-        group and str(group.get("Ustoz_Chat_ID", "")).strip() == str(user_id)
+async def _refuse_handled_join(callback: CallbackQuery, request_id: int, lang: str) -> None:
+    await callback.answer(
+        await join_requests.already_text(join_requests.STUDENT, request_id, lang), show_alert=True
     )
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.debug("stale join card", exc_info=True)
 
 
 @router.callback_query(F.data.startswith("join_approve:"))
@@ -4208,13 +4182,16 @@ async def cb_join_approve(
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
     sheets_mgr = sheets or get_sheets_manager()
-    if not await _can_process_join_request(user_id, req["group_name"], sheets_mgr):
+    if not await join_requests.can_process(user_id, req["group_name"], sheets_mgr):
         await callback.answer(t("join_no_permission", lang), show_alert=True)
+        return
+    if str(req.get("status") or "") != "pending":
+        await _refuse_handled_join(callback, request_id, lang)
         return
 
     # Mid-cycle enrollment: when lessons of the active cycle already passed, the
     # Admin / Teacher first chooses how the new student joins (nothing is saved yet).
-    if enroll_mode is None and str(req.get("status") or "") == "pending":
+    if enroll_mode is None:
         elapsed = await group_start.load_start_info(sheets_mgr, req["group_name"])
         if group_start.needs_start_choice(elapsed):
             try:
@@ -4234,17 +4211,17 @@ async def cb_join_approve(
                 logger.exception("Could not show enrollment choice for request %s", request_id)
             await callback.answer()
             return
-    resolved_req = await resolve_join_request(request_id, "approved")
+    resolved_req = await resolve_join_request(
+        request_id, "approved", await join_requests.actor_of(callback.from_user)
+    )
     if not resolved_req:
-        await callback.answer(t("join_already_processed", lang), show_alert=True)
-        try:
-            await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
+        await _refuse_handled_join(callback, request_id, lang)
         return
+    await callback.answer()
 
     tg_username = resolved_req.get("student_username")
     tg_formatted = f"@{tg_username}" if tg_username else ""
+    created_student = None
     try:
         created_student = await asyncio.to_thread(
             sheets_mgr.add_student,
@@ -4272,9 +4249,20 @@ async def cb_join_approve(
             if _is_rate_limit_error(exc)
             else t("error_generic", lang)
         )
+        logger.exception("Join approval failed for request %s", request_id)
+        if created_student is None:
+            # Nothing was saved, so anyone may try again.
+            await join_requests.release(join_requests.STUDENT, request_id)
+        else:
+            await join_requests.sync_cards(
+                callback.bot, join_requests.STUDENT, request_id, resolved_req, callback.message
+            )
         await callback.answer(err_text, show_alert=True)
         return
 
+    await join_requests.sync_cards(
+        callback.bot, join_requests.STUDENT, request_id, resolved_req, callback.message
+    )
     student_tg_id = int(resolved_req["student_telegram_id"])
     student_lang = resolved_req.get("student_lang") or "latn"
     existing_roles = await get_user_roles(student_tg_id)
@@ -4352,7 +4340,6 @@ async def cb_join_approve(
         )
     except Exception:
         pass
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("join_reject:"))
@@ -4374,19 +4361,21 @@ async def cb_join_reject(
     if not req:
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
-    if not await _can_process_join_request(
+    if not await join_requests.can_process(
         user_id, req["group_name"], sheets or get_sheets_manager()
     ):
         await callback.answer(t("join_no_permission", lang), show_alert=True)
         return
-    resolved_req = await resolve_join_request(request_id, "rejected")
+    resolved_req = await resolve_join_request(
+        request_id, "rejected", await join_requests.actor_of(callback.from_user)
+    )
     if not resolved_req:
-        await callback.answer(t("join_already_processed", lang), show_alert=True)
-        try:
-            await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
+        await _refuse_handled_join(callback, request_id, lang)
         return
+    await callback.answer()
+    await join_requests.sync_cards(
+        callback.bot, join_requests.STUDENT, request_id, resolved_req, callback.message
+    )
 
     try:
         await callback.message.edit_text(
@@ -4416,7 +4405,6 @@ async def cb_join_reject(
         )
     except Exception:
         pass
-    await callback.answer()
 
 
 # ----------------------------------------------------------------------

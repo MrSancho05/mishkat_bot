@@ -1,14 +1,18 @@
 """
-👨‍🏫 Ustoz scope: a teacher may use EXACTLY 4 sections and nothing else.
+👨‍🏫 Ustoz scope: a teacher may use the 4 sections below, plus adding students
+to their own groups from 👥 Guruhlarim (ownership is checked by the handlers).
 
     📋 Yo‘qlama · 📝 Dars mavzusi · 📚 Uyga vazifa · 💳 To‘lovni tasdiqlash
 
 They sit on 3 tabs: 📋 Yo'qlama, 📚 Vazifa (mavzu + vazifa) and 👥 Guruhlarim
 (own groups, read-only, + to‘lovni tasdiqlash).
 
+➕ Talaba qo'shish (invite links, phone-less / multi-child parent batch) and
+join approvals are open for own groups only.
+
 Everything that used to live in the teacher «➕ Boshqa» sub-menu (Oylik /
 Darslarim, Jadvalim, Mening guruhlarim, Talaba qo‘shish, Ma'lumotlarim, Til,
-Qarz eslatmasi ...) and the student edit / transfer / zaxira / invite / device
+Qarz eslatmasi ...) and the student edit / transfer / zaxira / device
 link panels are closed for teachers — both the reply buttons (also when the
 label is typed by hand or an old keyboard is still on screen) and the inline
 callbacks of those panels, plus their half-finished FSM forms.
@@ -89,13 +93,11 @@ TEACHER_BLOCKED_TEXTS: set[str] = (
     button_texts(*TEACHER_BLOCKED_MENU_KEYS) - TEACHER_ALLOWED_TEXTS
 )
 
-# Inline panels of the removed features (student add / edit / transfer /
-# zaxira / invite & device link, my-groups panel, profile, debt notices).
+# Inline panels of the removed features (student edit / transfer /
+# zaxira / device link, my-groups panel, profile, debt notices).
 TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "groups_info:",
     "stu_menu:",
-    "stu_add",
-    "stu_inv:",
     "stu_mng",
     "stu_sel",
     "stu_act:",
@@ -110,8 +112,6 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     "res_",
     "attach_stu_",
     "legacy:",
-    "parent_batch",
-    "pb_",
     "profile_edit:",
     "profile_role",
     "req_role_change:",
@@ -127,7 +127,6 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
 
 # Half-finished forms of the removed features.
 TEACHER_BLOCKED_STATE_GROUPS: tuple[str, ...] = (
-    "StudentAddStates:",
     "StudentManageStates:",
     "ProfileEditStates:",
     "LegacyDebtStates:",

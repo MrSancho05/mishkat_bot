@@ -32,7 +32,7 @@ from app.database import get_user_lang
 from app.keyboards import join_approval_kb, pair_buttons
 from app.locales import button_texts, t
 from app.services import debtors_report
-from app.services import group_freeze, hub_nav, quick_search, role_switch, teacher_contacts
+from app.services import group_freeze, hub_nav, join_requests, quick_search, role_switch, teacher_contacts
 from app.services import observers as observer_copies
 from app.services.hub_nav import HubCallback, HubMessage
 from app.sheets import RESERVE_GROUP_NAME, get_sheets_manager
@@ -368,6 +368,18 @@ def _group_facts(group: dict[str, Any], count: int, lang: str) -> dict[str, Any]
     }
 
 
+async def teacher_requests(user_id: int) -> list[tuple[str, dict[str, Any]]]:
+    """Pending join requests of the groups this user may decide on."""
+    from app.handlers.parent_join import list_pending_parent_join_requests
+
+    out = [("join", r) for r in await _safe(database.list_pending_join_requests(500), [])]
+    out += [("pjoin", r) for r in await _safe(list_pending_parent_join_requests(500), [])]
+    if await _is_admin(user_id):
+        return out
+    own = {str(g.get("Guruh_Nomi") or "").strip().lower() for g in await join_requests.teacher_groups(user_id)}
+    return [(k, r) for k, r in out if str(r.get("group_name") or "").strip().lower() in own]
+
+
 async def screen_teach(user_id: int, lang: str) -> tuple[str, InlineKeyboardMarkup]:
     from app.handlers.attendance import _get_authorized_groups
 
@@ -383,8 +395,16 @@ async def screen_teach(user_id: int, lang: str) -> tuple[str, InlineKeyboardMark
     body = "\n\n".join(blocks) or tx("teach_empty", lang)
     if len(body) > 3800:
         body = body[:3800].rsplit("\n\n", 1)[0] + "\n\n…"
+    own = await join_requests.teacher_groups(user_id)
+    add_rows = []
+    if own or (listed and await _is_admin(user_id)):
+        add_rows.append([_btn(teacher_contacts.tx("add", lang), "tch_add")])
+    pending = len(await teacher_requests(user_id))
+    if pending:
+        add_rows.append([_btn(teacher_contacts.tx("requests", lang, n=pending), "tch_req")])
     return f"{crumb(lang, 'teach')}\n\n{body}", _kb([
         *teacher_contacts.group_buttons(listed),
+        *add_rows,
         [_b("b_pay_confirm", lang, "hub:go:payment")],
         await _role_row(user_id, lang, "hub:go:role"),
     ])
@@ -770,9 +790,55 @@ async def cb_teacher_group(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     hub_nav.forget(callback.message)
     page = int(rest[0]) if rest and rest[0].isdigit() else 0
-    text, kb = await teacher_contacts.group_card(group, lang, page)
+    can_add = await _is_admin(user_id) or (
+        await join_requests.teacher_of_group(group) == user_id
+    )
+    text, kb = await teacher_contacts.group_card(group, lang, page, can_add)
     with observer_copies.browsing():
         await _edit(callback.message, text, kb)
+
+
+@router.callback_query((F.data == "tch_req") | F.data.startswith("tch_req:"))
+async def cb_teacher_requests(callback: CallbackQuery, state: FSMContext) -> None:
+    """🆕 So'rovlar of the Ustoz's own groups: the list, then one approval card."""
+    if not callback.message:
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _allowed(user_id, "teach"):
+        await callback.answer(teacher_contacts.tx("denied", lang), show_alert=True)
+        return
+    pending = await teacher_requests(user_id)
+    _, *rest = str(callback.data).split(":")
+    await state.clear()
+    hub_nav.forget(callback.message)
+    back = [_btn(teacher_contacts.tx("back", lang), teacher_contacts.BACK)]
+    if len(rest) == 2:
+        row = next((r for k, r in pending if k == rest[0] and str(r["id"]) == rest[1]), None)
+        if row is None:
+            await callback.answer(tx("gone", lang), show_alert=True)
+        else:
+            await callback.answer()
+            kb = join_requests.keyboard(rest[0], int(rest[1]), lang)
+            with observer_copies.browsing():
+                await _edit(
+                    callback.message, join_requests.card(rest[0], row, lang),
+                    _kb([*kb.inline_keyboard, [_btn(teacher_contacts.tx("to_requests", lang), "tch_req")]]),
+                )
+            return
+    else:
+        await callback.answer()
+    buttons = [
+        [_btn(
+            f"{'👨‍👩‍👧' if kind == 'pjoin' else '🎓'} "
+            f"{row.get('parent_name') or row.get('full_name')} · {row['group_name']}",
+            f"tch_req:{kind}:{row['id']}",
+        )]
+        for kind, row in pending[:40]
+    ]
+    title = teacher_contacts.tx("requests" if pending else "no_requests", lang, n=len(pending))
+    with observer_copies.browsing():
+        await _edit(callback.message, title, _kb([*buttons, back]))
 
 
 @router.callback_query(F.data.startswith("hub:"))

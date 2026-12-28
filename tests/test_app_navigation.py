@@ -331,6 +331,7 @@ def test_family_teacher_and_observer_tabs(app_env, monkeypatch):
     card = cards(bot)[-1]
     found = buttons(card.reply_markup)
     assert "Kids mishkat" in card.text and found.pop("💳 To‘lovni tasdiqlash") == "hub:go:payment"
+    assert found.pop("➕ Talaba qo'shish") == "tch_add"
     assert len(found) == 2 and all(d.startswith("tch_grp:") for d in found.values())  # one per group
     bot = ApiBot()
     say(bot, FakeState(), TEACHER, "📚 Vazifa")

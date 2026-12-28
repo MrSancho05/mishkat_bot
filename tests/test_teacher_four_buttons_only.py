@@ -278,10 +278,10 @@ def test_removed_buttons_are_blocked_for_teacher(world):
 @pytest.mark.parametrize(
     "data",
     [
-        "groups_info:view:all:0", "groups_info:modes", "stu_menu:add", "stu_add_grp:0",
-        "stu_inv:0", "stu_mng_grp:0", "stu_sel:1", "stu_act:edit", "stu_field:name",
+        "groups_info:view:all:0", "groups_info:modes", "stu_menu:add", "stu_new_grp:0",
+        "stu_start:0", "stu_mng_grp:0", "stu_sel:1", "stu_act:edit", "stu_field:name",
         "stu_del_confirm:1", "transfer_keep:1", "res_restore:1", "res_back:root",
-        "attach_stu_device:1", "legacy:add:1", "pb_type:father", "profile_edit:close",
+        "attach_stu_device:1", "legacy:add:1", "fam:start:1", "profile_edit:close",
         "profile_role:teacher", "req_role_change:student", "debt_view:x", "debt_remind_all",
         "debt_rep_toggle:x", "stu_pay_toggle:x", "set_lang:cyrl:switch",
     ],
@@ -295,7 +295,7 @@ def test_removed_callbacks_are_blocked_for_teacher(world, data):
 
 def test_half_finished_removed_form_is_closed(world):
     bot = FakeBot()
-    state = FakeState("StudentAddStates:entering_name")
+    state = FakeState("StudentManageStates:entering_new_value")
     assert _run_guard(_msg(bot, TEACHER, "Ali Valiyev"), state) == []
     assert state.state is None
     assert "Ustoz menyusida mavjud emas" in bot.texts()[-1]

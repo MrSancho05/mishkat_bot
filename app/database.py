@@ -432,6 +432,33 @@ async def init_db() -> None:
             );
             """
         )
+        # Delivered copies of a join approval card, and who decided it.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS join_request_messages (
+                kind TEXT NOT NULL,
+                request_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (kind, chat_id, message_id)
+            );
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS join_request_decisions (
+                kind TEXT NOT NULL,
+                request_id INTEGER NOT NULL,
+                actor_id INTEGER NOT NULL,
+                actor_name TEXT NOT NULL,
+                actor_role TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                decided_at TEXT NOT NULL,
+                PRIMARY KEY (kind, request_id)
+            );
+            """
+        )
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS attendance_reports (
@@ -2449,8 +2476,20 @@ async def get_join_request(request_id: int) -> Optional[dict[str, Any]]:
             return dict(row) if row else None
 
 
+async def record_join_decision(
+    db: aiosqlite.Connection, kind: str, request_id: int, status: str, actor: tuple[int, str, str]
+) -> None:
+    """Who decided, written in the same transaction as the claim itself."""
+    await db.execute(
+        "INSERT OR REPLACE INTO join_request_decisions "
+        "(kind, request_id, actor_id, actor_name, actor_role, decision, decided_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?);",
+        (kind, request_id, *actor, status, now_tashkent().isoformat()),
+    )
+
+
 async def resolve_join_request(
-    request_id: int, new_status: str
+    request_id: int, new_status: str, actor: Optional[tuple[int, str, str]] = None
 ) -> Optional[dict[str, Any]]:
     async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -2462,6 +2501,8 @@ async def resolve_join_request(
             """,
             (new_status, request_id),
         )
+        if cursor.rowcount == 1 and actor:
+            await record_join_decision(db, "join", request_id, new_status, actor)
         await db.commit()
         if cursor.rowcount == 0:
             return None

@@ -128,6 +128,11 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **👥 Guruhlarim (Ustoz):** har bir guruh uchun alohida tugma. Bosilganda shu xabarning o‘zida faqat o‘sha
   guruhning faol talabalari (telefon, Telegram, ota-ona kontaktlari) ko‘rinadi; uzun ro‘yxat sahifalanadi.
   Boshqa ustozning guruhi ochilmaydi; qarz va admin tugmalari ko‘rsatilmaydi.
+- **➕ Talaba qo‘shish (Ustoz):** `👥 Guruhlarim` ichida (barcha o‘z guruhlari) va bitta guruh kartasida
+  (shu guruhga). Taklif havolalari va telefoni yo‘q farzandlarni ota-ona orqali qo‘shish Admindagi bilan bir xil;
+  faqat o‘ziga biriktirilgan guruhlar. Qarindosh biriktirish va eski qarz — faqat Admin.
+- **🆕 Qo‘shilish so‘rovlari:** `ADMIN_IDS` va faqat shu guruhning ustoziga boradi. Birinchi bosgan hal qiladi;
+  qolgan nusxalarda tugmalar olib tashlanib, kim hal qilgani yoziladi.
 - **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:

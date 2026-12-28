@@ -20,7 +20,7 @@ from aiogram.types import (
 from app.handlers.undo import with_undo
 from app.services import undo
 from app.db_conn import connect as db_connect
-from app.services import group_start, money_input
+from app.services import group_start, hub_nav, join_requests, money_input, teacher_contacts
 from app.services.money_input import format_amount as _money_format_amount
 from app import database
 from app.scheduler import schedule_group_initial_notice
@@ -856,15 +856,22 @@ async def _get_role_and_groups(
                     groups.append({"Guruh_Nomi": stu_grp})
         return "admin", groups
 
-    raw_groups = await asyncio.to_thread(sheets.get_teacher_groups, user_id)
-    t_groups = [
-        g
-        for g in raw_groups
-        if str(g.get("Ustoz_Chat_ID") or "").strip() == str(user_id)
-    ]
+    t_groups = await join_requests.teacher_groups(user_id, sheets)
     if t_groups:
         return "teacher", t_groups
     return None, []
+
+
+async def _may_add_to(user_id: int, *group_names: str) -> bool:
+    """
+    Admin: any group. Ustoz: only while every named group is assigned to them
+    (checked again on each step: callback data and old forms are not trusted).
+    """
+    if await _is_admin(user_id):
+        return True
+    _role, groups = await _get_role_and_groups(user_id)
+    own = {str(g.get("Guruh_Nomi") or "").strip().lower() for g in groups}
+    return bool(own) and all(str(n or "").strip().lower() in own for n in group_names)
 
 
 async def _can_manage_student_device(user_id: int, student: dict[str, Any]) -> bool:
@@ -1602,6 +1609,44 @@ async def teacher_add_student_direct(message: Message, state: FSMContext) -> Non
     )
 
 
+@router.callback_query((F.data == "tch_add") | F.data.startswith("tch_add:"))
+async def cb_teacher_add_student(callback: CallbackQuery, state: FSMContext) -> None:
+    """👥 Guruhlarim → ➕ Talaba qo'shish (all own groups, or one preselected)."""
+    if not callback.from_user or not callback.message:
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    _role, groups = await _get_role_and_groups(user_id)
+    _, _, key = str(callback.data).partition(":")
+    group = teacher_contacts.find_group(groups, key) if key else None
+    if not groups or (key and group is None):
+        await state.clear()
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    hub_nav.forget(callback.message)
+    await state.update_data(stu_entry_role="teacher_hub")
+    if group is not None:
+        await state.update_data(group_name=str(group["Guruh_Nomi"]).strip())
+        await state.set_state(StudentAddStates.choosing_method)
+        await callback.message.edit_text(
+            f"📚 <b>{html.escape(str(group['Guruh_Nomi']).strip())}</b>\n\n"
+            + t("student_add_choose_method", lang),
+            reply_markup=student_add_method_kb(lang, back_cb="stu_add_method:back"),
+            parse_mode="HTML",
+        )
+        return
+    await state.set_state(StudentAddStates.selecting_group)
+    await callback.message.edit_text(
+        _st("select_group_add", lang),
+        reply_markup=groups_inline_kb(
+            groups, "stu_add_grp", lang, include_back=True, include_cancel=True
+        ),
+        parse_mode="HTML",
+    )
+
+
 @router.callback_query(F.data.startswith("stu_menu:"))
 async def student_root_menu_cb(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or not callback.message:
@@ -1882,10 +1927,16 @@ async def stu_add_group_selected(callback: CallbackQuery, state: FSMContext) -> 
         await callback.answer()
         return
 
-    is_admin = await _is_admin(user_id)
     if group_name == "__back__":
         await state.clear()
-        if is_admin and data.get("stu_entry_role") == "admin_menu":
+        if data.get("stu_entry_role") == "teacher_hub":
+            from app.handlers.hubs import render
+
+            await callback.answer()
+            text, kb = await render(user_id, "teach", lang)
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+            return
+        if await _is_admin(user_id) and data.get("stu_entry_role") == "admin_menu":
             await callback.message.edit_text(
                 _st("root_title", lang),
                 reply_markup=student_root_menu_kb(lang),
@@ -1896,26 +1947,9 @@ async def stu_add_group_selected(callback: CallbackQuery, state: FSMContext) -> 
         await callback.answer()
         return
 
-    if not is_admin:
-        _, t_groups = await _get_role_and_groups(user_id)
-        allowed = any(
-            str(g.get("Guruh_Nomi") or "").strip().lower()
-            == group_name.strip().lower()
-            for g in t_groups
-        )
-        if not allowed:
-            await state.clear()
-            await callback.answer(_st("no_permission", lang), show_alert=True)
-            return
-
+    if not await _may_add_to(user_id, group_name):
         await state.clear()
-        await callback.message.edit_text(
-            _st("teacher_invite_only_info", lang, group=html.escape(group_name)),
-            reply_markup=invite_kind_kb(group_name, lang),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
-        await callback.answer()
+        await callback.answer(_st("no_permission", lang), show_alert=True)
         return
 
     await state.update_data(group_name=group_name)
@@ -1945,7 +1979,8 @@ async def stu_add_method_selected(callback: CallbackQuery, state: FSMContext) ->
         await callback.answer()
         return
 
-    if not await _is_admin(user_id):
+    chosen = [data["group_name"]] if choice != "back" and data.get("group_name") else []
+    if not await _may_add_to(user_id, *chosen):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2023,14 +2058,9 @@ async def cb_invite_link_kind(callback: CallbackQuery) -> None:
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
     _, kind, group_name = (callback.data or "").split(":", 2)
-    if not await _is_admin(user_id):
-        _, t_groups = await _get_role_and_groups(user_id)
-        if not any(
-            str(g.get("Guruh_Nomi") or "").strip().lower() == group_name.strip().lower()
-            for g in t_groups
-        ):
-            await callback.message.answer(_st("no_permission", lang))
-            return
+    if not await _may_add_to(user_id, group_name):
+        await callback.message.answer(_st("no_permission", lang))
+        return
     bot_me = await callback.bot.get_me()
     if kind == "par":
         text = _st(
@@ -2055,11 +2085,11 @@ async def stu_add_invite_back(callback: CallbackQuery, state: FSMContext) -> Non
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    _, entry_role, group_name = (callback.data or "").split(":", 2)
+    if not await _may_add_to(user_id, group_name):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
-    _, entry_role, group_name = (callback.data or "").split(":", 2)
     await state.update_data(stu_entry_role=entry_role, group_name=group_name)
     await state.set_state(StudentAddStates.choosing_method)
     await callback.message.edit_text(
@@ -2106,7 +2136,7 @@ async def stu_add_step_back(callback: CallbackQuery, state: FSMContext) -> None:
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2167,7 +2197,7 @@ async def pb_parent_type_selected(callback: CallbackQuery, state: FSMContext) ->
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2194,7 +2224,7 @@ async def pb_parent_name_entered(message: Message, state: FSMContext) -> None:
         return
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await message.answer(_st("no_permission", lang), parse_mode="HTML")
         return
@@ -2233,7 +2263,7 @@ async def pb_parent_phone_entered(message: Message, state: FSMContext) -> None:
         return
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await message.answer(_st("no_permission", lang), parse_mode="HTML")
         return
@@ -2269,7 +2299,7 @@ async def pb_child_name_entered(message: Message, state: FSMContext) -> None:
         return
     user_id = message.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await message.answer(_st("no_permission", lang), parse_mode="HTML")
         return
@@ -2307,7 +2337,7 @@ async def pb_child_group_selected(callback: CallbackQuery, state: FSMContext) ->
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2335,6 +2365,11 @@ async def pb_child_group_selected(callback: CallbackQuery, state: FSMContext) ->
         await state.clear()
         await callback.message.edit_text(t("error_generic", lang))
         await callback.answer()
+        return
+
+    if not await _may_add_to(user_id, val):
+        await state.clear()
+        await callback.answer(_st("no_permission", lang), show_alert=True)
         return
 
     children = list(data.get("batch_children", []))
@@ -2374,7 +2409,7 @@ async def pb_add_more_or_finish(
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2404,6 +2439,13 @@ async def pb_add_more_or_finish(
             return
         await _pb_finish_creation(callback, state, lang)
         await callback.answer()
+
+
+async def _form_groups(state: FSMContext) -> list[str]:
+    """Every group the running add-student form is about to write into."""
+    data = await state.get_data()
+    names = [str(c.get("group_name") or "") for c in data.get("batch_children") or []]
+    return [n for n in [str(data.get("group_name") or ""), *names] if n]
 
 
 async def _pb_children_needing_choice(
@@ -2463,7 +2505,7 @@ async def pb_enroll_choice_selected(
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
-    if not await _is_admin(user_id):
+    if not await _may_add_to(user_id, *await _form_groups(state)):
         await state.clear()
         await callback.answer(_st("no_permission", lang), show_alert=True)
         return
@@ -2523,6 +2565,12 @@ async def _pb_finish_creation(
     parent_type = _pb_parent_type(data)
     is_mother = parent_type == "mother"
     sheets = get_sheets_manager()
+    user_id = callback.from_user.id
+    if not await _may_add_to(user_id, *[str(c.get("group_name") or "") for c in children]):
+        await state.clear()
+        await callback.message.edit_text(_st("no_permission", lang), parse_mode="HTML")
+        return
+    is_admin = await _is_admin(user_id)
 
     try:
         await asyncio.to_thread(_ensure_extended_student_headers_sync)
@@ -2612,11 +2660,16 @@ async def _pb_finish_creation(
             text,
             parse_mode="HTML",
             disable_web_page_preview=True,
+            # 🔗 family link and old debts stay Admin tools.
             reply_markup=_family_link_after_add_kb(
                 [(sid, str(children[i]["full_name"]) if i < len(children) else sid)
                  for i, sid in enumerate(created_ids)],
                 lang,
-            ),
+            ) if is_admin else InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text=teacher_contacts.tx("back", lang), callback_data=teacher_contacts.BACK
+                )
+            ]]),
         )
     except Exception:
         logger.exception("Error finishing parent_batch student creation")

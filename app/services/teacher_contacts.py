@@ -2,7 +2,7 @@
 👥 Guruhlarim -> one group's student contacts, for its Ustoz (or an Admin).
 
 Each student looks exactly like in the student's own «Mening guruhim» view.
-Contacts only: no debts, no admin controls. Data comes from the local SQLite
+Contacts and ➕ add-student only: no debts, no admin controls. Data comes from the local SQLite
 copy of the sheets.
 """
 
@@ -34,6 +34,11 @@ TEXTS = {
         "prev": "⬅️ Oldingi",
         "next": "Keyingi ➡️",
         "back": "⬅️ Guruhlarim",
+        "add": "➕ Talaba qo'shish",
+        "add_here": "➕ Shu guruhga talaba qo'shish",
+        "requests": "🆕 So'rovlar ({n})",
+        "no_requests": "Yangi so'rovlar yo'q.",
+        "to_requests": "⬅️ So'rovlar",
     },
     "cyrl": {
         "count": "{n} та талаба",
@@ -44,6 +49,11 @@ TEXTS = {
         "prev": "⬅️ Олдинги",
         "next": "Кейинги ➡️",
         "back": "⬅️ Гуруҳларим",
+        "add": "➕ Талаба қўшиш",
+        "add_here": "➕ Шу гуруҳга талаба қўшиш",
+        "requests": "🆕 Сўровлар ({n})",
+        "no_requests": "Янги сўровлар йўқ.",
+        "to_requests": "⬅️ Сўровлар",
     },
 }
 
@@ -105,7 +115,9 @@ def _short(student: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def group_card(group: dict[str, Any], lang: str, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+async def group_card(
+    group: dict[str, Any], lang: str, page: int = 0, can_add: bool = False
+) -> tuple[str, InlineKeyboardMarkup]:
     from app.handlers.groups_info import _format_days, _format_student_contact_block, format_lesson_time_display
 
     name = str(group.get("Guruh_Nomi") or "").strip()
@@ -134,6 +146,8 @@ async def group_card(group: dict[str, Any], lang: str, page: int = 0) -> tuple[s
         nav.append(InlineKeyboardButton(text=tx("next", lang), callback_data=f"{PREFIX}{key}:{page + 1}"))
     if nav:
         rows.append(nav)
+    if can_add:
+        rows.append([InlineKeyboardButton(text=tx("add_here", lang), callback_data=f"tch_add:{key}")])
     rows.append([InlineKeyboardButton(text=tx("back", lang), callback_data=BACK)])
     text = "\n\n".join([header, *pages[page]])
     if len(pages) > 1:

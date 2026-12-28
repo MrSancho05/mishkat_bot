@@ -77,7 +77,7 @@ def test_one_group_only_with_contacts_and_fallbacks(roster):
     assert "Kiritilmagan" in bekzod and "Ulanmagan" in bekzod and "Otasi" not in bekzod and "Onasi" not in bekzod
     assert "Onasi: <b>Onasi Opa</b> | 📞 Kiritilmagan" in text
     assert "so'm" not in text and "qarz" not in text.lower() and "Sentabr" not in text
-    assert [b.callback_data for b in buttons(msg)] == [C.BACK]
+    assert [b.callback_data for b in buttons(msg)] == [f"tch_add:{C.group_key(KIDS)}", C.BACK]
 
 
 def test_back_returns_to_the_group_list_in_place(roster):

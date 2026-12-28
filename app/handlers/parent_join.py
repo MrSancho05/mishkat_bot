@@ -33,15 +33,15 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from app import database
 from app.db_conn import connect as db_connect
-from app.config import ADMIN_IDS, DB_PATH
-from app.services import receipt_hint
+from app.config import DB_PATH
+from app.services import join_requests, receipt_hint
 from app.database import add_user_role, get_user_lang, get_user_roles, upsert_user
 from app.keyboards import enroll_choice_kb, join_share_phone_kb
 from app.locales import t
 from app.services import group_start
 from app.sheets import SheetsManager, get_sheets_manager
-from app.utils import format_clickable_person, format_clickable_phone
 from app.utils import make_group_join_slug, now_tashkent
 
 logger = logging.getLogger(__name__)
@@ -264,7 +264,9 @@ async def list_pending_parent_join_requests(limit: int = 30) -> list[dict[str, A
     return rows
 
 
-async def claim_parent_join_request(req_id: int, status: str) -> Optional[dict[str, Any]]:
+async def claim_parent_join_request(
+    req_id: int, status: str, actor: Optional[tuple[int, str, str]] = None
+) -> Optional[dict[str, Any]]:
     """Atomically pending -> status. None when already processed / missing."""
     await ensure_table()
     async with db_connect(DB_PATH) as db:
@@ -272,6 +274,8 @@ async def claim_parent_join_request(req_id: int, status: str) -> Optional[dict[s
             "UPDATE parent_join_requests SET status = ? WHERE id = ? AND status = 'pending';",
             (status, int(req_id)),
         )
+        if cur.rowcount == 1 and actor:
+            await database.record_join_decision(db, "pjoin", int(req_id), status, actor)
         await db.commit()
         if cur.rowcount != 1:
             return None
@@ -528,35 +532,15 @@ async def msg_pj_contact(message: Message, state: FSMContext) -> None:
         reply_markup=ReplyKeyboardRemove(),
         parse_mode="HTML",
     )
-    group = await get_sheets_manager().a_get_group(group_name)
-    recipients: list[int] = []
-    raw_tid = str((group or {}).get("Ustoz_Chat_ID") or "").strip()
-    if raw_tid.lstrip("-").isdigit():
-        recipients.append(int(raw_tid))
-    for admin_id in ADMIN_IDS:
-        if admin_id not in recipients:
-            recipients.append(admin_id)
-    tg = f"@{html.escape(message.from_user.username)}" if message.from_user.username else f"<code>{user_id}</code>"
-    for rec in recipients:
-        rec_lang = await get_user_lang(rec)
-        try:
-            await message.bot.send_message(
-                rec,
-                pt(
-                    "approval_card",
-                    rec_lang,
-                    group=html.escape(group_name),
-                    parent_role=pt("role_mother" if parent_type == "mother" else "role_father", rec_lang),
-                    parent=format_clickable_person(parent_name, message.from_user.id),
-                    phone=format_clickable_phone(phone, rec_lang, fallback="—"),
-                    tg=tg,
-                    children=_children_lines(children),
-                ),
-                reply_markup=approval_kb(req_id, rec_lang),
-                parse_mode="HTML",
-            )
-        except Exception:
-            logger.debug("parent join card not delivered to %s", rec, exc_info=True)
+    await join_requests.deliver(
+        message.bot, join_requests.PARENT, req_id,
+        {
+            "group_name": group_name, "parent_telegram_id": user_id,
+            "parent_username": message.from_user.username, "parent_name": parent_name,
+            "parent_type": parent_type, "phone": phone, "children": children,
+        },
+        get_sheets_manager(),
+    )
 
 
 @router.message(ParentJoinStates.sharing_phone, F.text)
@@ -570,15 +554,13 @@ async def msg_pj_phone_text(message: Message, state: FSMContext) -> None:
 
 
 async def _can_process(user_id: int, group_name: str) -> bool:
-    from app.handlers.start import _can_process_join_request
-
-    return await _can_process_join_request(user_id, group_name, get_sheets_manager())
+    return await join_requests.can_process(user_id, group_name, get_sheets_manager())
 
 
 @router.callback_query(F.data.startswith("pjoin_ok:") | F.data.startswith("pjoin_no:"))
 async def cb_pjoin_decision(callback: CallbackQuery) -> None:
-    await callback.answer()
     if not callback.from_user or not callback.message:
+        await callback.answer()
         return
     user_id = callback.from_user.id
     lang = await get_user_lang(user_id)
@@ -588,16 +570,30 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
     try:
         req_id = int(raw_id)
     except ValueError:
+        await callback.answer()
         return
     req = await get_parent_join_request(req_id)
     if not req:
-        await callback.message.answer(pt("already_processed", lang))
+        await callback.answer(pt("already_processed", lang), show_alert=True)
         return
     if not await _can_process(user_id, str(req["group_name"])):
-        await callback.message.answer(pt("no_permission", lang))
+        await callback.answer(pt("no_permission", lang), show_alert=True)
+        return
+
+    async def already_handled() -> None:
+        await callback.answer(
+            await join_requests.already_text(join_requests.PARENT, req_id, lang), show_alert=True
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("stale parent join card", exc_info=True)
+
+    if str(req.get("status") or "") != "pending":
+        await already_handled()
         return
     approve = kind == "pjoin_ok"
-    if approve and start_mode is None and str(req.get("status") or "") == "pending":
+    if approve and start_mode is None:
         # 📅 Oy boshidan / 🆕 Bugundan first; nothing is saved yet.
         info = await group_start.load_start_info(get_sheets_manager(), str(req["group_name"]))
         if group_start.needs_start_choice(info):
@@ -612,15 +608,21 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
                 ),
                 parse_mode="HTML",
             )
+            await callback.answer()
             return
-    claimed = await claim_parent_join_request(req_id, "approved" if approve else "rejected")
+    claimed = await claim_parent_join_request(
+        req_id, "approved" if approve else "rejected", await join_requests.actor_of(callback.from_user)
+    )
     if not claimed:
-        await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(pt("already_processed", lang))
+        await already_handled()
         return
+    await callback.answer()
     parent_id = int(claimed["parent_telegram_id"])
     parent_lang = str(claimed.get("lang") or "latn")
     if not approve:
+        await join_requests.sync_cards(
+            callback.bot, join_requests.PARENT, req_id, claimed, callback.message
+        )
         await callback.message.edit_text(pt("rejected_admin", lang))
         try:
             await callback.bot.send_message(parent_id, pt("rejected_parent", parent_lang))
@@ -633,13 +635,12 @@ async def cb_pjoin_decision(callback: CallbackQuery) -> None:
         )
     except Exception:
         logger.exception("Parent join approval failed for request %s", req_id)
-        async with db_connect(DB_PATH) as db:
-            await db.execute(
-                "UPDATE parent_join_requests SET status = 'pending' WHERE id = ?;", (req_id,)
-            )
-            await db.commit()
+        await join_requests.release(join_requests.PARENT, req_id)
         await callback.message.answer(t("error_friendly", lang))
         return
+    await join_requests.sync_cards(
+        callback.bot, join_requests.PARENT, req_id, claimed, callback.message
+    )
     names = _children_lines([c["F.I.O."] for c in created])
     await callback.message.edit_text(
         pt(
