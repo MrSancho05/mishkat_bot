@@ -102,7 +102,7 @@ def env(renv, monkeypatch):  # noqa: F811
 
     async def ocr(_bot, file_id, file_type, mime=""):
         renv.read = (file_id, file_type, mime)
-        return {"document_type": "receipt", "confidence": 0.97, "detected_amount": 425_000,
+        return {"document_type": "bank_transfer", "confidence": 0.97, "detected_amount": 425_000,
                 "detected_date": "22.12.2026", "is_old_date": False}
 
     monkeypatch.setattr("app.services.receipt_ocr.extract_receipt", ocr)

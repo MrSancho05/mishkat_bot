@@ -142,9 +142,17 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **📎 Chek biriktirish:** to‘lovni tasdiqlashning har bir qadamida; chek rasmi yoki
   PDF to‘g‘ridan-to‘g‘ri botga ham yuboriladi:
   hisobga ulangan har bir kishi (o‘zi, farzandlari, 🔗 Ota–Bola qarindoshlari) hisobga olinadi, ochiq rol muhim emas:
-  - avval fayl tekshiriladi (rasm; PDF — matni va 1-sahifa rasmi birga). To‘lov cheki bo‘lmasa (odamlar, bino, uy vazifasi,
-    boshqa PDF) shu yerda to‘xtaydi: summa so‘ralmaydi, hech narsa saqlanmaydi va yuborilmaydi. Xira chekda qayta rasm
-    so‘raladi; ikkinchisi ham xira bo‘lsa, summa qo‘lda yoziladi va karta egasiga "⚠️ Chek xira" belgisi bilan boradi.
+  - avval fayl tekshiriladi (rasm; PDF — matni va 1-sahifa rasmi birga). Bank to‘lov cheki bo‘lmasa (do‘kon cheki,
+    odamlar, bino, uy vazifasi, boshqa PDF) shu yerda to‘xtaydi: summa so‘ralmaydi, hech narsa saqlanmaydi va
+    yuborilmaydi;
+  - 🔐 AI faqat o‘qiydi, qarorni bot qiladi. Quyidagilar rad etiladi: muvaffaqiyatsiz yoki kutilayotgan to‘lov;
+    so‘m bo‘lmagan valyuta; boshqa kartaga (`PAYMENT_CARD_NUMBER` oxirgi 4 raqami) yoki boshqa qabul qiluvchiga
+    (`PAYMENT_CARD_OWNER`; Lotin/Kirill, bosh harflar va yashirilgan ismlar tushuniladi) o‘tkazilgan to‘lov; qabul
+    qiluvchisi ko‘rinmaydigan chek; `MAX_RECEIPT_AGE_DAYS` (standart 45) kundan eski chek. Karta va ism `.env`da
+    bo‘lmasa, qabul qiluvchi tekshirilmaydi. Ism bankda qanday chiqsa, `.env`da shunday yozilishi kerak;
+  - Xira chekda qayta rasm
+    so‘raladi; ikkinchisi ham xira bo‘lsa (va qabul qiluvchi tasdiqlansa), summa qo‘lda yoziladi va karta egasiga
+    "⚠️ Chek xira" belgisi bilan boradi.
     AI ishlamasa (yoki GEMINI_API_KEY bo‘lmasa) chek qabul qilinmaydi, birozdan keyin qayta yuborish so‘raladi; xatolik
     takrorlansa, Adminlarga lichkada xabar boradi. Ketma-ket 3 ta chek bo‘lmagan fayl — 5 daqiqalik tanaffus;
   - summa chekdan avtomatik o‘qiladi. Chek haqiqiy, lekin summa o‘qilmasa, bir marta so‘raladi. Qo‘lda yozilgan summa
@@ -489,6 +497,7 @@ PAYMENT_LOG_THREAD_ID=123            # "Cheklar" topic ID
 CARD_OWNER_ID=333333333              # "✅ Pul tushdi" bosadigan karta egasi
 CARD_OWNER_NAME=Karta egasi
 PAYMENT_LOG_AUTO_SEND=true
+MAX_RECEIPT_AGE_DAYS=45              # bundan eski chek qabul qilinmaydi (0 = cheklovsiz)
 
 # --- Dars davomiyligi (eskalatsiya hisobi uchun, daqiqa) ---
 LESSON_DURATION_MINUTES=90
@@ -523,11 +532,12 @@ CENTER_LONGITUDE=69.0000
 | `GEMINI_PRIMARY_MODEL` / `GEMINI_MODEL` | — | Asosiy model |
 | `GEMINI_FALLBACK_MODEL` | — | Zaxira model |
 | `GEMINI_TEXT_MODEL` | — | Yozma so‘rovlar uchun yengil, tez model (standart: zaxira model). Ovoz va cheklar doim asosiy modelda |
-| `PAYMENT_CARD_NUMBER` / `CARD_NUMBER` | — | Bo‘sh bo‘lsa karta qatori chiqmaydi |
-| `PAYMENT_CARD_OWNER` / `CARD_OWNER` | — | Karta egasi |
+| `PAYMENT_CARD_NUMBER` / `CARD_NUMBER` | — | Bo‘sh bo‘lsa karta qatori chiqmaydi va chekdagi karta tekshirilmaydi |
+| `PAYMENT_CARD_OWNER` / `CARD_OWNER` | — | Karta egasi: chekdagi qabul qiluvchi ismi shu bilan solishtiriladi |
 | `PAYMENT_LOG_CHAT_ID`, `PAYMENT_LOG_THREAD_ID` | — | Cheklar yuboriladigan guruh / topic (bo‘lmasa karta egasi yoki asosiy admin lichkasiga) |
 | `CARD_OWNER_ID`, `CARD_OWNER_NAME` | — | Chekda belgilanadigan va «✅ Pul tushdi / ❌ Pul tushmadi» bosa oladigan yagona odam (Adminlar bosa olmaydi; kiritilmasa hech kim tasdiqlay olmaydi) |
 | `PAYMENT_LOG_AUTO_SEND` | — | Standart: `true` |
+| `MAX_RECEIPT_AGE_DAYS` | — | Standart: `45`. Bundan eski chek rad etiladi; `0` — cheklovsiz |
 | `LESSON_DURATION_MINUTES` | — | Standart: 90 |
 | `BACKUP_CHAT_ID`, `BACKUP_THREAD_ID` | — | Arxiv hisobot manzili (bo‘lmasa birinchi admin) |
 | `SHEETS_MIRROR` | — | Standart: `1`. `0` — favqulodda holat: to‘g‘ridan-to‘g‘ri Google Sheets bilan ishlash |

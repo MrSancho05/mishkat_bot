@@ -41,11 +41,11 @@ from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app import database
+from app import config, database
 from app.keyboards import groups_inline_kb, students_list_kb
 from app.locales import button_texts, t
 from app.services import payment_receipts as R
-from app.services import receipt_gate, receipt_hint, receipt_ocr
+from app.services import receipt_gate, receipt_hint, receipt_ocr, receipt_verify
 from app.services.fin_texts import money
 from app.services.money_input import parse_money_exact
 from app.states import ReceiptStates
@@ -69,8 +69,31 @@ UI = {
         ),
         "bad_amount": "Summani raqam bilan yozing (masalan: <code>425000</code>).",
         "not_receipt": (
-            "⚠️ Bu rasm to'lov chekiga o'xshamaydi. Iltimos, faqat bank ilovasidagi to'lov chekini "
-            "(skrinshot yoki PDF) yuboring."
+            "⚠️ Bu to'lov cheki emas (oddiy rasm yoki do'kon cheki). Iltimos, faqat o'quv markaz kartasiga "
+            "qilingan bank to'lov chekini (skrinshot yoki PDF) yuboring."
+        ),
+        "unpaid": (
+            "⚠️ Bu to'lov muvaffaqiyatli yakunlanmagan. Faqat amalga oshirilgan (muvaffaqiyatli) to'lov "
+            "chekini yuboring."
+        ),
+        "currency": (
+            "⚠️ Chekdagi valyuta so'm (UZS) emas. Iltimos, so'mda amalga oshirilgan to'lov chekini yuboring."
+        ),
+        "wrong_card": (
+            "⚠️ Bu chek boshqa kartaga o'tkazilgan. Iltimos, o'quv markaz kartasiga qilingan to'lov chekini "
+            "yuboring."
+        ),
+        "wrong_name": (
+            "⚠️ Bu chek boshqa qabul qiluvchiga o'tkazilgan. Iltimos, o'quv markaz kartasiga qilingan to'lov "
+            "chekini yuboring."
+        ),
+        "no_recipient": (
+            "⚠️ Chekda qabul qiluvchining kartasi yoki ismi ko'rinmadi. Iltimos, qabul qiluvchi ma'lumotlari "
+            "aniq ko'rinadigan skrinshot yoki PDF yuboring."
+        ),
+        "too_old": (
+            "⚠️ Bu chek {days} kundan eski ({date}). Agar bu haqiqatan ham eski to'lov bo'lsa, iltimos, "
+            "administratorga murojaat qiling."
         ),
         "blurry": (
             "📸 Chek rasmi xira yoki kesilgan — iltimos, summa va sana aniq ko'rinadigan rasm yoki PDF yuboring."
@@ -141,8 +164,29 @@ UI = {
         ),
         "bad_amount": "Суммани рақам билан ёзинг (масалан: <code>425000</code>).",
         "not_receipt": (
-            "⚠️ Бу расм тўлов чекига ўхшамайди. Илтимос, фақат банк иловасидаги тўлов чекини "
-            "(скриншот ёки ПДФ) юборинг."
+            "⚠️ Бу тўлов чеки эмас (оддий расм ёки дўкон чеки). Илтимос, фақат ўқув марказ картасига "
+            "қилинган банк тўлов чекини (скриншот ёки ПДФ) юборинг."
+        ),
+        "unpaid": (
+            "⚠️ Бу тўлов муваффақиятли якунланмаган. Фақат амалга оширилган (муваффақиятли) тўлов "
+            "чекини юборинг."
+        ),
+        "currency": "⚠️ Чекдаги валюта сўм эмас. Илтимос, сўмда амалга оширилган тўлов чекини юборинг.",
+        "wrong_card": (
+            "⚠️ Бу чек бошқа картага ўтказилган. Илтимос, ўқув марказ картасига қилинган тўлов чекини "
+            "юборинг."
+        ),
+        "wrong_name": (
+            "⚠️ Бу чек бошқа қабул қилувчига ўтказилган. Илтимос, ўқув марказ картасига қилинган тўлов "
+            "чекини юборинг."
+        ),
+        "no_recipient": (
+            "⚠️ Чекда қабул қилувчининг картаси ёки исми кўринмади. Илтимос, қабул қилувчи маълумотлари "
+            "аниқ кўринадиган скриншот ёки ПДФ юборинг."
+        ),
+        "too_old": (
+            "⚠️ Бу чек {days} кундан эски ({date}). Агар бу ҳақиқатан ҳам эски тўлов бўлса, илтимос, "
+            "администраторга мурожаат қилинг."
         ),
         "blurry": (
             "📸 Чек расми хира ёки кесилган — илтимос, сумма ва сана аниқ кўринадиган расм ёки ПДФ юборинг."
@@ -505,22 +549,35 @@ async def _accept_file(view: Any, bot: Any, user: Any, lang: str, media: Receipt
         return None
     detected = await _read_receipt(bot, media)
     kind = receipt_ocr.verdict(detected)
-    if kind == receipt_ocr.BLURRY and receipt_gate.note_blurry(user.id, unique):
-        # The retake is unreadable too: the sum is typed, the card owner is warned.
-        # Nothing the AI made out of such a picture is trusted, the code included.
-        detected = {
-            **detected, "detected_amount": None, "detected_date": None, "payment_code": None,
-            "is_old_date": False, "needs_check": True,
-        }
-    elif kind != receipt_ocr.RECEIPT:
+    retake = kind == receipt_ocr.BLURRY and receipt_gate.note_blurry(user.id, unique)
+    if kind != receipt_ocr.RECEIPT and not retake:
         logger.info(
             "[RECEIPT] file of %s stopped: %s (%s, %s)",
             user.id, kind, detected.get("reason"), detected.get("confidence"),
         )
         await _refuse_file(view, bot, user, lang, kind, str(detected.get("reason") or ""))
         return None
-    else:
+    if not retake:
         receipt_gate.note_receipt(user.id)
+    # The AI only reads the file: status, currency, recipient and age are checked here.
+    problem = receipt_verify.problem(detected)
+    if problem:
+        logger.info("[RECEIPT] file of %s stopped: %s", user.id, problem)
+        if retake and problem in receipt_verify.UNRELIABLE_WHEN_BLURRY:
+            text = ui("blurry", lang)  # a misread name, card or date proves nothing
+        elif problem == "too_old":
+            text = ui(problem, lang, days=config.MAX_RECEIPT_AGE_DAYS, date=detected["detected_date"])
+        else:
+            text = ui(problem, lang)
+        await _edit_or_answer(view, text, None)
+        return None
+    if retake:
+        # The retake is unreadable too: the sum is typed, the card owner is warned.
+        # Nothing the AI made out of such a picture is trusted, the code included.
+        detected = {
+            **detected, "detected_amount": None, "detected_date": None, "payment_code": None,
+            "is_old_date": False, "needs_check": True,
+        }
     if unique:
         _READ_CACHE[unique] = dict(detected)
         while len(_READ_CACHE) > 300:

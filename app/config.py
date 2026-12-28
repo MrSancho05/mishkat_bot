@@ -99,6 +99,9 @@ PAYMENT_LOG_THREAD_ID: int | None = _optional_int("PAYMENT_LOG_THREAD_ID")
 # The person who sees the card balance and presses "✅ Pul tushdi".
 CARD_OWNER_ID: int | None = _optional_int("CARD_OWNER_ID")
 CARD_OWNER_NAME: str = os.getenv("CARD_OWNER_NAME", "").strip() or "Karta egasi"
+# A bank receipt dated more than this many days ago is not accepted (0 = no limit).
+_MAX_AGE = _optional_int("MAX_RECEIPT_AGE_DAYS")
+MAX_RECEIPT_AGE_DAYS: int = 45 if _MAX_AGE is None else max(0, _MAX_AGE)
 # Post every submitted / attached receipt to the topic automatically.
 PAYMENT_LOG_AUTO_SEND: bool = _env_bool("PAYMENT_LOG_AUTO_SEND", True)
 

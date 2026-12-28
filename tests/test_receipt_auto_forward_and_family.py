@@ -72,7 +72,7 @@ def fam(renv, monkeypatch):  # noqa: F811
 
     async def ocr(_bot, _fid, _kind, mime=""):
         out.reads += 1
-        return {"document_type": "receipt", "confidence": 0.97, "reason": "test", **out.read}
+        return {"document_type": "bank_transfer", "confidence": 0.97, "reason": "test", **out.read}
 
     async def wipe():
         async with aiosqlite.connect(database.DB_PATH) as db:

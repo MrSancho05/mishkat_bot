@@ -20,6 +20,11 @@ os.environ["DB_PATH"] = os.path.join(_TMP, "test.db")
 os.environ.setdefault("ADMIN_IDS", "1")
 os.environ.setdefault("ADMIN_ID", "1")
 os.environ.setdefault("GEMINI_API_KEY", "")
+# A developer's real card must never reach a test, and the fixed receipt dates of
+# the fakes must not expire. Tests of these checks set the values themselves.
+for _name in ("PAYMENT_CARD_NUMBER", "CARD_NUMBER", "PAYMENT_CARD_OWNER", "CARD_OWNER", "CARD_OWNER_NAME"):
+    os.environ[_name] = ""
+os.environ["MAX_RECEIPT_AGE_DAYS"] = "0"
 
 import gspread  # noqa: E402
 import pytest  # noqa: E402

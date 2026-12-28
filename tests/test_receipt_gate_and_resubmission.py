@@ -24,10 +24,10 @@ from tests.test_receipt_direct_and_cheklar_errors import NOW, ApiBot, datas, las
 JUNK = {"document_type": "not_receipt", "confidence": 0.98, "reason": "outdoor_people", "detected_amount": None}
 BLURRY = {"document_type": "blurry_receipt", "confidence": 0.9, "reason": "glare", "detected_amount": None}
 DOWN = {"document_type": "error", "confidence": 0.0, "reason": "ai_unavailable", "detected_amount": None}
-CLEAR = {"document_type": "receipt", "confidence": 0.95, "detected_amount": FEE, "detected_date": "22.12.2026",
+CLEAR = {"document_type": "bank_transfer", "confidence": 0.95, "detected_amount": FEE, "detected_date": "22.12.2026",
          "payment_code": None, "is_old_date": False}
 
-NOT_RECEIPT = "⚠️ Bu rasm to'lov chekiga o'xshamaydi."
+NOT_RECEIPT = "⚠️ Bu to'lov cheki emas"
 RETAKE = "📸 Chek rasmi xira yoki kesilgan"
 TEMPORARY = "⏳ Chekni avtomatik tekshirishda vaqtinchalik xatolik"
 NOTE = "♻️ Qayta yuborilgan (avval rad etilgan)"
@@ -82,7 +82,7 @@ def stored(bot, index=0):
 @pytest.mark.parametrize("read", [
     JUNK,
     {**JUNK, "detected_amount": 500_000},  # a price list with a sum on it
-    {"document_type": "receipt", "confidence": 0.4, "detected_amount": None},  # unsure and no sum
+    {"document_type": "bank_transfer", "confidence": 0.4, "detected_amount": None},  # unsure and no sum
     {"document_type": "blurry_receipt", "confidence": 0.3, "detected_amount": None},
 ])
 def test_a_file_that_is_not_a_receipt_stops_at_once(fam, pdf, read):  # noqa: F811
@@ -211,13 +211,13 @@ def test_wrong_files_far_apart_do_not_pause(monkeypatch):
 
 
 @pytest.mark.parametrize("reply,verdict,amount", [
-    ('{"document_type":"receipt","confidence":0.97,"reason":"click","amount_uzs":425000,"receipt_date":"20.12.2026",'
+    ('{"document_type":"bank_transfer","confidence":0.97,"reason":"click","amount_uzs":425000,"receipt_date":"20.12.2026",'
      '"transaction_id":"AB123456"}', O.RECEIPT, 425_000),
-    ('{"document_type":"receipt","confidence":0.9,"reason":"payme","amount_uzs":null}', O.RECEIPT, None),
+    ('{"document_type":"bank_transfer","confidence":0.9,"reason":"payme","amount_uzs":null}', O.RECEIPT, None),
     ('{"document_type":"blurry_receipt","confidence":0.8,"reason":"glare","amount_uzs":null}', O.BLURRY, None),
     ('{"document_type":"not_receipt","confidence":0.99,"reason":"mosque_people","amount_uzs":null}', O.NOT_RECEIPT, None),
-    ('{"document_type":"receipt","confidence":0.5,"amount_uzs":null}', O.NOT_RECEIPT, None),
-    ('{"document_type":"receipt","confidence":"x","amount_uzs":null}', O.NOT_RECEIPT, None),
+    ('{"document_type":"bank_transfer","confidence":0.5,"amount_uzs":null}', O.NOT_RECEIPT, None),
+    ('{"document_type":"bank_transfer","confidence":"x","amount_uzs":null}', O.NOT_RECEIPT, None),
     ('{"amount_uzs":425000}', O.ERROR, 425_000),  # no type: never assumed to be a receipt
     ('{"document_type":"photo","confidence":1}', O.ERROR, None),
     ("I cannot help with that", O.ERROR, None), ("", O.ERROR, None),
@@ -256,7 +256,7 @@ def ask_model(monkeypatch, answers):
     return run(O.extract_receipt(Bot(), "F", "photo")), calls
 
 
-GOOD = '{"document_type":"receipt","confidence":0.9,"reason":"click","amount_uzs":425000}'
+GOOD = '{"document_type":"bank_transfer","confidence":0.9,"reason":"click","amount_uzs":425000}'
 
 
 def test_model_failures_are_errors_not_verdicts(monkeypatch):

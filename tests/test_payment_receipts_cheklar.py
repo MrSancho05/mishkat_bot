@@ -415,7 +415,8 @@ def test_ocr_parse_amount_date_and_old_flag():
     r = parse_model_text('```json\n{"amount_uzs": "425 000", "receipt_date": "10.12.2026"}\n```', today=today)
     assert r == {"document_type": "error", "confidence": 0.0, "reason": "bad_reply",
                  "detected_amount": 425_000, "detected_date": "10.12.2026",
-                 "payment_code": None, "is_old_date": True}
+                 "payment_code": None, "is_old_date": True, "payment_status": "unknown",
+                 "currency": None, "recipient_card_last4": None, "recipient_name": None}
     r = parse_model_text('{"amount_uzs": 850000, "receipt_date": "2026-12-20"}', today=today)
     assert r["detected_amount"] == 850_000 and r["detected_date"] == "20.12.2026" and not r["is_old_date"]
     r = parse_model_text('{"amount_uzs": null, "receipt_date": "01.01.2030"}', today=today)
@@ -489,7 +490,7 @@ def test_parent_flow_attach_amount_and_send(renv, monkeypatch):
 
     async def fake_ocr(_bot, file_id, file_type, mime=""):
         assert file_id == "PH-BIG" and file_type == "photo"
-        return {"document_type": "receipt", "confidence": 0.9, "detected_amount": None, "detected_date": "19.12.2026", "is_old_date": False}
+        return {"document_type": "bank_transfer", "confidence": 0.9, "detected_amount": None, "detected_date": "19.12.2026", "is_old_date": False}
 
     monkeypatch.setattr("app.services.receipt_ocr.extract_receipt", fake_ocr)
     state = FakeState()
