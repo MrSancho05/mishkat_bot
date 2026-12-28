@@ -581,6 +581,18 @@ async def init_db() -> None:
         )
         await db.execute(
             """
+            CREATE TABLE IF NOT EXISTS debt_reminders (
+                reminder_id TEXT PRIMARY KEY,
+                recipient_chat_id INTEGER NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'latn',
+                short_text TEXT NOT NULL,
+                detailed_text TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        await db.execute(
+            """
             CREATE TABLE IF NOT EXISTS parent_batch_invites (
                 invite_code TEXT PRIMARY KEY,
                 parent_name TEXT NOT NULL DEFAULT '',
@@ -3894,6 +3906,30 @@ async def get_notification_details(notif_id: str) -> Optional[dict[str, Any]]:
             WHERE notif_id = ?;
             """,
             (notif_id.strip(),),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def save_debt_reminder(
+    reminder_id: str, recipient_chat_id: int, lang: str, short_text: str, detailed_text: str
+) -> None:
+    """Snapshot behind the 📄 Batafsil / 🔼 Qisqacha toggle of one reminder."""
+    async with db_connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO debt_reminders (reminder_id, recipient_chat_id, lang, "
+            "short_text, detailed_text, created_at) VALUES (?, ?, ?, ?, ?, ?);",
+            (reminder_id, int(recipient_chat_id), lang, short_text, detailed_text,
+             now_tashkent().isoformat()),
+        )
+        await db.commit()
+
+
+async def get_debt_reminder(reminder_id: str) -> Optional[dict[str, Any]]:
+    async with db_connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM debt_reminders WHERE reminder_id = ?;", (str(reminder_id).strip(),)
         ) as cursor:
             row = await cursor.fetchone()
             return dict(row) if row else None

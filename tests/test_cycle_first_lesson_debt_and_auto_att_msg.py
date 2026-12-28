@@ -187,7 +187,7 @@ def test_first_lesson_manual_attendance_charges_and_notifies_once(monkeypatch):
     s1 = env.bot.fee_notices(8001)
     assert len(s1) == 1
     assert "Hurmatli <b>Alisher Karimov</b>" in s1[0] and "425,000 so'm" in s1[0]
-    assert "Mishkat NTM Ma'muriyati" in s1[0] and "Dekabr 2026 (2-sikl)" in s1[0]
+    assert "Mishkat NTM Ma'muriyati" in s1[0] and "Dekabr 2026" in s1[0] and "sikl" not in s1[0].casefold()
     mother = env.bot.fee_notices(8101)
     assert len(mother) == 1
     # Names are shown exactly as stored in the sheet; everything else is Cyrillic.
@@ -311,14 +311,14 @@ def test_auto_attendance_first_lesson_is_neutral_and_still_charges(monkeypatch):
     assert len(group_msgs) == 1
     assert "📘 <b>Dars yakunlandi</b> | <b>Fee Auto</b>" in group_msgs[0]
     assert "📅 Sana: <b>14.12.2026</b>" in group_msgs[0]
-    assert "📊 Sikl holati: 1 / 4-dars o'tildi" in group_msgs[0]
+    assert "📊 Oy holati: 1 / 4-dars o'tildi" in group_msgs[0]
     assert "👨‍🏫 Guruh ustozi: Aziza Rahimova" in group_msgs[0]
     assert group_msgs[0].endswith("— Mishkat NTM Ma'muriyati")
     progress = {cid: [m for m in env.bot.to(cid) if "📘" in m] for cid in (8001, 8002, 8101, 8102)}
     assert all(len(v) == 1 for v in progress.values()), progress
     assert "1 / 4-dars o'tildi" in progress[8001][0]
     cyr = progress[8101][0]
-    assert "📊 Сикл ҳолати: 1 / 4-дарс ўтилди" in cyr and "— Мишкат НТМ Маъмурияти" in cyr
+    assert "📊 Ой ҳолати: 1 / 4-дарс ўтилди" in cyr and "— Мишкат НТМ Маъмурияти" in cyr
     assert "Гуруҳ устози: Aziza Rahimova" in cyr
     for cid in (GROUP_CHAT, 8001, 8002, 8101, 8102):
         attendance_like = [m for m in env.bot.to(cid) if "📘" in m or "qatnash" in m or "қатнаш" in m]
@@ -340,7 +340,7 @@ def test_auto_progress_text_is_pure_script():
     assert latn == (
         "📘 <b>Dars yakunlandi</b> | <b>Kids 2</b>\n"
         "📅 Sana: <b>16.12.2026</b>\n"
-        "📊 Sikl holati: 5 / 12-dars o'tildi\n"
+        "📊 Oy holati: 5 / 12-dars o'tildi\n"
         "👨‍🏫 Guruh ustozi: Aziza Rahimova\n"
         "— Mishkat NTM Ma'muriyati"
     )
@@ -348,7 +348,7 @@ def test_auto_progress_text_is_pure_script():
     assert cyrl == (
         "📘 <b>Дарс якунланди</b> | <b>Кидс 2</b>\n"
         "📅 Сана: <b>16.12.2026</b>\n"
-        "📊 Сикл ҳолати: 5 / 12-дарс ўтилди\n"
+        "📊 Ой ҳолати: 5 / 12-дарс ўтилди\n"
         "👨‍🏫 Гуруҳ устози: Азиза Раҳимова\n"
         "— Мишкат НТМ Маъмурияти"
     )

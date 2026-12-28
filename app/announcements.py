@@ -28,7 +28,6 @@ from app.database import (
 from app.locales import format_uz_date_long
 from app.sheets import get_group_daily_lessons, get_sheets_manager
 from app.utils import today_tashkent
-from app.notify_dedupe import send_once
 
 logger = logging.getLogger(__name__)
 
@@ -303,44 +302,6 @@ async def _announce(
     return {"groups": report, "delivered": _sum_counts(report), "skipped": skipped}
 
 
-async def _family_debt_reminder(
-    bot: Any, stu: dict[str, Any], child: dict[str, Any], exclude: list[Any]
-) -> int:
-    """🔗 Linked family bot users get their own titled debt reminder (once a day)."""
-    try:
-        from app.services import family_links
-
-        sid = str(stu.get("Talaba_ID") or "")
-        if not await family_links.links_for_student(sid):
-            return 0
-        return await family_links.notify_family_links(
-            bot,
-            sid,
-            "reminder",
-            student_name=str(stu.get("F.I.O.") or sid),
-            group=str(stu.get("Guruh") or ""),
-            amount=int(child.get("total_sum") or 0),
-            details=family_debt_details(child),
-            exclude=[c for c in exclude if c],
-        )
-    except Exception:
-        logger.exception("Family debt reminder failed for %s", stu.get("Talaba_ID"))
-        return 0
-
-
-def family_debt_details(child: dict[str, Any]) -> str:
-    """'🗓 Dekabr 2026; 1-eski oy: Sentyabr 2026' style one-liner (may be empty)."""
-    parts: list[str] = []
-    for row in child.get("legacy") or []:
-        parts.append(html.escape(str(row.get("label") or "")))
-    for cyc in child.get("cycles") or []:
-        parts.append(html.escape(str(cyc.get("title") or cyc.get("cycle_title") or "")))
-    for title in child.get("extra_titles") or []:
-        parts.append(html.escape(str(title)))
-    parts = [p for p in parts if p]
-    return ("🗓 " + "; ".join(parts[:6]) + "\n") if parts else ""
-
-
 async def send_targeted_debt_notices(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """_send_debt_notices + "failed": {chat_id: reason}."""
     with delivery.collect() as failed:
@@ -360,12 +321,9 @@ async def _send_debt_notices(
     (never to the group chat or other students). Students without debt are
     skipped. Returns {"students_notified", "parents_notified", "skipped_no_debt"}.
     """
-    from app.debt_view import build_debt_notice, compute_debt_details_map, send_expandable_notice
-    from app.scheduler import (
-        _collect_parent_chat_ids,
-        _get_payment_card_info,
-        _parse_int_chat_id,
-    )
+    from app.debt_view import compute_debt_details_map
+    from app.scheduler import _get_payment_card_info
+    from app.services import debt_reminders
 
     sheets = get_sheets_manager()
     students = []
@@ -376,44 +334,31 @@ async def _send_debt_notices(
     details = await compute_debt_details_map(sheets, students)
     card_number, card_owner = _get_payment_card_info()
     result = {"students_notified": 0, "parents_notified": 0, "skipped_no_debt": []}
-    parent_children: dict[int, list[dict[str, Any]]] = {}
+    scope: set[str] = set()
     for stu in students:
         sid = str(stu.get("Talaba_ID") or "")
         child = details.get(sid)
         if not child or int(child.get("total_sum") or 0) <= 0:
             result["skipped_no_debt"].append(str(stu.get("F.I.O.") or sid))
             continue
-        stu_cid = _parse_int_chat_id(stu.get("Talaba_Chat_ID"))
-        if stu_cid:
-            s_lang = await get_user_lang(stu_cid)
-            short, detailed = build_debt_notice(
-                [child], s_lang, "student", card_number, card_owner,
-                recipient_name=str(stu.get("F.I.O.") or ""), teacher_name=teacher_name,
-            )
-            if await send_once(
-                ("debt_notice", str(stu.get("Guruh") or ""), sid, today_tashkent().isoformat()),
-                stu_cid,
-                short,
-                lambda: send_expandable_notice(bot, stu_cid, short, detailed, s_lang),
-            ):
-                result["students_notified"] += 1
-        parent_ids = list(_collect_parent_chat_ids(stu, stu_cid))
-        for p_cid in parent_ids:
-            parent_children.setdefault(p_cid, []).append(child)
-        await _family_debt_reminder(bot, stu, child, [stu_cid, actor_id, *parent_ids])
-    for p_cid, children in parent_children.items():
-        p_lang = await get_user_lang(p_cid)
-        short, detailed = build_debt_notice(
-            children, p_lang, "parent", card_number, card_owner, teacher_name=teacher_name
+        scope.add(sid)
+    if scope:
+        # ONE message per connected chat, with everything that chat owes.
+        rows, child_map, everyone, legacy_map = await debt_reminders.load_state(sheets, students)
+        child_map.update(details)
+        recipients = await debt_reminders.collect(
+            rows, child_map, everyone, exclude_family=[actor_id]
         )
-        child_ids = ",".join(sorted(str(c.get("student_id") or "") for c in children))
-        if await send_once(
-            ("debt_notice", "", child_ids, today_tashkent().isoformat()),
-            p_cid,
-            short,
-            lambda: send_expandable_notice(bot, p_cid, short, detailed, p_lang),
-        ):
-            result["parents_notified"] += 1
+        send = debt_reminders.bot_sender(bot)
+        for chat_id, enrollments in recipients.items():
+            if not any(e.student_id in scope for e in enrollments):
+                continue
+            if not await debt_reminders.deliver(
+                send, chat_id, enrollments, legacy_map, card_number, card_owner, dedupe=True
+            ):
+                continue
+            own = any(e.relation == debt_reminders.SELF for e in enrollments)
+            result["students_notified" if own else "parents_notified"] += 1
     await log_audit_event(
         actor_id=actor_id,
         action=AUDIT_DEBT_NOTICE,

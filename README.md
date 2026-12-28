@@ -125,6 +125,12 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **To‘lovlar va qarzlar:** to‘liq va qisman to‘lov, qisman to‘lovni tahrirlash, bekor qilish,
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
+- **🔔 Bitta chatga bitta qarz eslatmasi:** o‘zi ham o‘qiydigan ota-ona yoki bog‘langan yaqin kishiga barcha
+  qarzlar bitta xabarda, umumiy jami bilan boradi (haftalik, "Eslatma yuborish", AI va Mini App). Eslatmada
+  faqat oy nomlari va sanalar ko‘rsatiladi. "📄 Batafsil" / "🔼 Qisqacha" tugmasi xabarning o‘zini o‘zgartiradi;
+  uni oluvchi, Admin va 👁 Kuzatuvchi bosa oladi (Kuzatuvchi nusxasida ham tugma bor).
+- **💳 Guruhga oylik to‘lov eslatmasi** guruhning oylik to‘lov summasini ko‘rsatadi; summa bo‘sh yoki 0 bo‘lsa,
+  qator chiqmaydi va Adminga ogohlantirish boradi.
 - **👥 Guruhlarim (Ustoz):** har bir guruh uchun alohida tugma. Bosilganda shu xabarning o‘zida faqat o‘sha
   guruhning faol talabalari (telefon, Telegram, ota-ona kontaktlari) ko‘rinadi; uzun ro‘yxat sahifalanadi.
   Boshqa ustozning guruhi ochilmaydi; qarz va admin tugmalari ko‘rsatilmaydi.
@@ -202,7 +208,7 @@ Pastda 3 ta tugma: `💳 To'lov & Chek` · `📊 Davomat & Dars` (jadval va guru
 Talaba bilan bir xil 3 ta tugma: `💳 To'lov & Chek` · `📊 Davomat & Dars` · `👤 Profil`.
 
 - Har bir farzand bo‘yicha jadval, to‘lovlar, qarzlar va to‘lanmagan dars sanalari.
-- Davomat, dars mavzusi, uyga vazifa, sikl to‘lovi va haftalik qarz eslatmalari avtomatik keladi.
+- Davomat, dars mavzusi, uyga vazifa, yangi oy to‘lovi va haftalik qarz eslatmalari avtomatik keladi.
 - AI orqali: kurslar va markaz ma'lumoti (narx, manzil, telefon), profil, til, rol almashtirish.
 
 ### 👁 Kuzatuvchi
@@ -251,7 +257,7 @@ oraliqdagi tugash vaqti, masalan `14:00 - 15:30`).
 3-bosqichda:
 - Yo‘qlama Sheets va SQLite'ga oddiy yo‘qlama kabi yoziladi, guruh chatiga "📋 Dars yakunlandi"
   xulosasi (haqiqiy ustoz nomi bilan) yuboriladi.
-- Talaba va ota-onalarga **neytral** sikl holati xabari boradi: `X / Y-dars o‘tildi`
+- Talaba va ota-onalarga **neytral** oy holati xabari boradi: `X / Y-dars o‘tildi`
   ("keldi / kelmadi" deb yozilmaydi). Har bir chatga bitta xabar.
 - Ustozga vaqt tugagani, adminlarga "🤖 Avtomatik yo‘qlama bajarildi" xabari.
 

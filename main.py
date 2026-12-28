@@ -41,6 +41,7 @@ from app.middlewares import (
     CallbackDataShortenerRequestMiddleware,
     CallbackTokenResolverMiddleware,
     InFlightLockMiddleware,
+    LearnerLabelsRequestMiddleware,
     LoadingFeedbackMiddleware,
     LoadingTouchTrackerRequestMiddleware,
     ObserverMirrorRequestMiddleware,
@@ -136,7 +137,9 @@ async def main() -> None:
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    # Outermost: after a message is delivered, private messages of Ustoz /
+    # Outermost: cycle numbers never reach students / parents.
+    bot.session.middleware(LearnerLabelsRequestMiddleware())
+    # After a message is delivered, private messages of Ustoz /
     # Talaba / Ota-ona are mirrored once to every 👁 Kuzatuvchi (background).
     bot.session.middleware(ObserverMirrorRequestMiddleware())
     # 🚫 Final outcome of every send: blocked / unknown chats are remembered.

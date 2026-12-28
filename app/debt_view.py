@@ -68,7 +68,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "fee_line": "💵 Oylik to‘lov: <b>{fee} so'm</b>",
         "legacy_title": "📜 <b>Avvalgi (tizimdan oldingi) qarzlar:</b>",
         "legacy_item": "   • <b>{label}</b> — {months} oy, <b>{amount} so'm</b>",
-        "current_title": "🗓 <b>Joriy to‘lanmagan sikllar:</b>",
+        "current_title": "🗓 <b>Joriy to‘lanmagan o‘quv oylari:</b>",
         "current_item": "   • <b>{title}</b> — {count} ta dars, <b>{fee} so'm</b>",
         "dates_line": "      📅 {dates}",
         "extra_item": "   • <b>{title}</b> — <b>{fee} so'm</b>",
@@ -113,7 +113,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "fee_line": "💵 Ойлик тўлов: <b>{fee} сўм</b>",
         "legacy_title": "📜 <b>Аввалги (тизимдан олдинги) қарзлар:</b>",
         "legacy_item": "   • <b>{label}</b> — {months} ой, <b>{amount} сўм</b>",
-        "current_title": "🗓 <b>Жорий тўланмаган цикллар:</b>",
+        "current_title": "🗓 <b>Жорий тўланмаган ўқув ойлари:</b>",
         "current_item": "   • <b>{title}</b> — {count} та дарс, <b>{fee} сўм</b>",
         "dates_line": "      📅 {dates}",
         "extra_item": "   • <b>{title}</b> — <b>{fee} сўм</b>",
@@ -252,14 +252,14 @@ def format_legacy_dates(raw: str, lang: str) -> str:
 
 
 def format_cycle_title(title: str, lang: str) -> str:
-    """'NOYABR 2026 (Sikl #3)' -> 'Noyabr 2026 (3-sikl)' / Cyrillic variant."""
+    """'NOYABR 2026 (Sikl #3)' -> 'Noyabr 2026' / Cyrillic variant (the cycle
+    number is bookkeeping and is never shown)."""
     clean = str(title or "").strip()
     match = re.match(r"^([A-ZʻʼO'‘]+)\s+(\d{4})\s*\(Sikl\s*#(\d+)\)$", clean, re.IGNORECASE)
     if not match:
         return html.escape(clean)
     month_word = match.group(1).upper()
     year_val = match.group(2)
-    num = match.group(3)
     month_idx: Optional[int] = None
     for idx, name in MONTHS_UZ["latn"].items():
         if name.upper() == month_word:
@@ -267,8 +267,7 @@ def format_cycle_title(title: str, lang: str) -> str:
             break
     safe_lang = lang if lang in MONTHS_UZ else "latn"
     month_name = MONTHS_UZ[safe_lang].get(month_idx, month_word.title()) if month_idx else month_word.title()
-    cycle_word = "цикл" if safe_lang == "cyrl" else "sikl"
-    return html.escape(f"{month_name} {year_val} ({num}-{cycle_word})")
+    return html.escape(f"{month_name} {year_val}")
 
 
 def build_child_debt(

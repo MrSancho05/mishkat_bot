@@ -1423,7 +1423,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "auto_lesson_progress": (
             "📘 <b>Dars yakunlandi</b> | <b>{group_name}</b>\n"
             "📅 Sana: <b>{date_str}</b>\n"
-            "📊 Sikl holati: {lesson_num} / {total_lessons}-dars o'tildi\n"
+            "📊 Oy holati: {lesson_num} / {total_lessons}-dars o'tildi\n"
             "👨‍🏫 Guruh ustozi: {teacher_name}\n"
             "— Mishkat NTM Ma'muriyati"
         ),
@@ -1937,10 +1937,15 @@ TEXTS: dict[str, dict[str, str]] = {
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
             "Mishkat NTM Ma'muriyati"
         ),
+        "group_initial_fee_line": "💵 Oylik to‘lov: <b>{fee} so'm</b>",
+        "group_fee_missing_admin": (
+            "⚠️ «{group}» guruhiga oylik to‘lov summasi belgilanmagan. "
+            "Guruh sozlamalaridan summani kiriting."
+        ),
         "group_initial_notice": (
             "💳 <b>Oylik to‘lov eslatmasi</b>\n\n"
             "📚 Guruh: <b>{canonical_group}</b>\n\n"
-            "Yangi o‘quv oyi boshlandi.\n\n"
+            "Yangi o‘quv oyi boshlandi.{fee_line}\n\n"
             "💳 To‘lov uchun karta: <code>{card_esc}</code>\n"
             "👤 Karta egasi: <b>{owner_esc}</b>\n\n"
             "To‘lovlarni o‘z vaqtida amalga oshirishingiz so‘raladi.\n\n"
@@ -3187,7 +3192,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "auto_lesson_progress": (
             "📘 <b>Дарс якунланди</b> | <b>{group_name}</b>\n"
             "📅 Сана: <b>{date_str}</b>\n"
-            "📊 Сикл ҳолати: {lesson_num} / {total_lessons}-дарс ўтилди\n"
+            "📊 Ой ҳолати: {lesson_num} / {total_lessons}-дарс ўтилди\n"
             "👨‍🏫 Гуруҳ устози: {teacher_name}\n"
             "— Мишкат НТМ Маъмурияти"
         ),
@@ -3700,10 +3705,15 @@ TEXTS: dict[str, dict[str, str]] = {
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"
             "Мишкат НТМ Маъмурияти"
         ),
+        "group_initial_fee_line": "💵 Ойлик тўлов: <b>{fee} сўм</b>",
+        "group_fee_missing_admin": (
+            "⚠️ «{group}» гуруҳига ойлик тўлов суммаси белгиланмаган. "
+            "Гуруҳ созламаларидан суммани киритинг."
+        ),
         "group_initial_notice": (
             "💳 <b>Ойлик тўлов эслатмаси</b>\n\n"
             "📚 Гуруҳ: <b>{canonical_group}</b>\n\n"
-            "Янги ўқув ойи бошланди.\n\n"
+            "Янги ўқув ойи бошланди.{fee_line}\n\n"
             "💳 Тўлов учун карта: <code>{card_esc}</code>\n"
             "👤 Карта эгаси: <b>{owner_esc}</b>\n\n"
             "Тўловларни ўз вақтида амалга оширишингиз сўралади.\n\n"

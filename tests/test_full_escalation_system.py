@@ -231,7 +231,7 @@ def test_scenario1_three_stages_end_to_end(monkeypatch):
     assert len(group_msgs) == 1
     assert "📘 <b>Dars yakunlandi</b> | <b>Esc Full 1</b>" in group_msgs[0].text
     assert "📅 Sana: <b>09.12.2026</b>" in group_msgs[0].text
-    assert "📊 Sikl holati: 3 / 8-dars o'tildi" in group_msgs[0].text
+    assert "📊 Oy holati: 3 / 8-dars o'tildi" in group_msgs[0].text
     assert "👨‍🏫 Guruh ustozi: Aziza Karimova" in group_msgs[0].text
     assert "Hurmat bilan" not in group_msgs[0].text
     assert "Mishkat tizimi" not in group_msgs[0].text

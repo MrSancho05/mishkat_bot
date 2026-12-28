@@ -411,6 +411,17 @@ def browsing(mode: str = "once") -> Any:
         _BROWSING.reset(token)
 
 
+@contextlib.contextmanager
+def silent() -> Any:
+    """Requests made inside are not copied to observers (a reminder's
+    Batafsil / Qisqacha toggle edits a message they already have)."""
+    token = _IN_MIRROR.set(True)
+    try:
+        yield
+    finally:
+        _IN_MIRROR.reset(token)
+
+
 def _already_browsed(chat_id: int, text: str) -> bool:
     mode = _BROWSING.get()
     if not mode:
@@ -512,8 +523,14 @@ async def _deliver_one(
             html_mode = (pm or "").upper() == "HTML"
             if kind in {"SendMessage", "EditMessageText"}:
                 text = compose_copy(role, name, chat_id, str(getattr(method, "text", "") or ""), lang, html_mode, edited)
+                from app.services.debt_reminders import observer_keyboard
+
+                extra: dict[str, Any] = {}
+                toggle = observer_keyboard(getattr(method, "reply_markup", None), lang)
+                if toggle is not None:
+                    extra["reply_markup"] = toggle
                 await bot.send_message(
-                    chat_id=obs_id, text=text, parse_mode=pm, disable_web_page_preview=True
+                    chat_id=obs_id, text=text, parse_mode=pm, disable_web_page_preview=True, **extra
                 )
             else:
                 await _deliver_media(bot, obs_id, method, result, chat_id, kind, role, name, lang, pm, html_mode)

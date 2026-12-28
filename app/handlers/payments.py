@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 import aiosqlite
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -24,7 +25,9 @@ from aiogram.types import (
 from app.handlers.undo import with_undo
 from app.services import undo
 from app.db_conn import connect as db_connect
-from app.services import debtors_report
+from app import database
+from app.services import debt_reminders, debtors_report, observers, receipt_hint
+from app.services.uz_script import enforce_script
 from app.services import delivery
 from app.services import money_input
 from app.services import debt_queue, family_links, payment_history, payment_notice, remaining_payments
@@ -74,7 +77,6 @@ from app.debt_view import (
     format_admin_extra_lines,
     format_total_debt_lines,
     load_group_fees,
-    send_expandable_notice,
 )
 from app.debt_view import _dt as debt_text
 from app.debt_view import format_uzs as debt_format_uzs
@@ -89,7 +91,6 @@ from app.keyboards import (
     with_receipt_button,
 )
 from app.locales import (
-    debt_closing,
     strip_empty_card_lines,
     button_texts,
     format_human_cycle_title,
@@ -121,7 +122,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "cycle_fee_line": "💰 To‘lov summasi: <b>{fee} so'm</b>",
         "debt_summary_line": (
             "⚠️ Jami qarzdorlik: <b>{months} oy × {fee} = {total} so'm</b>\n"
-            "🗓 Qarzdor sikllar: <i>{cycles}</i>"
+            "🗓 Qarzdor oylar: <i>{cycles}</i>"
         ),
         "debtor_amount_part": "💰 <b>{months} oy × {fee} = {total} so'm</b>",
         "debtors_grand_total": (
@@ -237,7 +238,7 @@ LOCAL_TEXTS: dict[str, dict[str, str]] = {
         "cycle_fee_line": "💰 Тўлов суммаси: <b>{fee} сўм</b>",
         "debt_summary_line": (
             "⚠️ Жами қарздорлик: <b>{months} ой × {fee} = {total} сўм</b>\n"
-            "🗓 Қарздор сикллар: <i>{cycles}</i>"
+            "🗓 Қарздор ойлар: <i>{cycles}</i>"
         ),
         "debtor_amount_part": "💰 <b>{months} ой × {fee} = {total} сўм</b>",
         "debtors_grand_total": (
@@ -4252,93 +4253,6 @@ def _debt_amount_lines(items: list[dict[str, Any]], lang: str) -> str:
     )
 
 
-def _format_parent_debt_reminder_text(
-    grouped_by_group: dict[str, list[dict[str, Any]]],
-    target_lang: str,
-    card_number: str,
-    card_owner: str,
-) -> str:
-    if len(grouped_by_group) == 1:
-        items = next(iter(grouped_by_group.values()))
-        group_name = items[0]["group_name"]
-        fee = items[0]["fee"]
-        if len(items) == 1:
-            it = items[0]
-            return (
-                t(
-                    "reminder_weekly_debt_parent",
-                    target_lang,
-                    student_name=html.escape(it["student_name"]),
-                    group=html.escape(group_name),
-                    debts=html.escape(it["debts_raw"]),
-                    card_number=html.escape(card_number),
-                    card_owner=html.escape(card_owner),
-                )
-                + "\n\n"
-                + _debt_amount_lines([it], target_lang)
-                + "\n\n"
-                + debt_closing(target_lang)
-            )
-
-        child_lines = "\n".join(
-            f"{idx}. <b>{html.escape(it['student_name'])}</b> — "
-            f"<i>{html.escape(it['debts_raw'])}</i> "
-            f"({it['months']} {'ой' if target_lang == 'cyrl' else 'oy'} = "
-            f"<b>{_format_uzs(it['total'])} {_money_currency(target_lang)}</b>)"
-            for idx, it in enumerate(items, start=1)
-        )
-        return _lt(
-            "reminder_parent_same_group",
-            target_lang,
-            group=html.escape(group_name),
-            fee=_format_uzs(fee),
-            child_count=len(items),
-            children_lines=child_lines,
-            amount_lines=_debt_amount_lines(items, target_lang),
-            card_number=html.escape(card_number),
-            card_owner=html.escape(card_owner),
-        )
-
-    group_blocks: list[str] = []
-    all_items: list[dict[str, Any]] = []
-    for items in grouped_by_group.values():
-        all_items.extend(items)
-        group_name = items[0]["group_name"]
-        fee = items[0]["fee"]
-        group_sum = sum(it["total"] for it in items)
-        child_lines = "\n".join(
-            f"   • <b>{html.escape(it['student_name'])}</b> — "
-            f"<i>{html.escape(it['debts_raw'])}</i> "
-            f"({it['months']} {'ой' if target_lang == 'cyrl' else 'oy'} = "
-            f"<b>{_format_uzs(it['total'])} {_money_currency(target_lang)}</b>)"
-            for it in items
-        )
-        if target_lang == "cyrl":
-            block = (
-                f"📚 <b>{html.escape(group_name)}</b> "
-                f"(Ойлик тўлов: <b>{_format_uzs(fee)} сўм</b>)\n"
-                f"{child_lines}\n"
-                f"   💰 Гуруҳ жами: <b>{_format_uzs(group_sum)} сўм</b>"
-            )
-        else:
-            block = (
-                f"📚 <b>{html.escape(group_name)}</b> "
-                f"(Oylik to‘lov: <b>{_format_uzs(fee)} so'm</b>)\n"
-                f"{child_lines}\n"
-                f"   💰 Guruh jami: <b>{_format_uzs(group_sum)} so'm</b>"
-            )
-        group_blocks.append(block)
-
-    return _lt(
-        "reminder_parent_multi_group",
-        target_lang,
-        groups_blocks="\n\n".join(group_blocks),
-        amount_lines=_debt_amount_lines(all_items, target_lang),
-        card_number=html.escape(card_number),
-        card_owner=html.escape(card_owner),
-    )
-
-
 @router.callback_query(F.data.startswith("debt_remind_all"))
 @delivery.reports_to_actor
 async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
@@ -4363,31 +4277,9 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
         return
 
     sheets = get_sheets_manager()
-    all_students = await sheets.a_get_all_students()
     default_fee = _get_default_monthly_fee()
     card_number, card_owner = _get_payment_card_info()
-    # Teacher-initiated reminders are signed by the teacher; admin ones officially.
-    actor_teacher_name = (
-        "" if await _is_admin(user_id) else await _resolve_actor_teacher_name(user_id, None)
-    )
-
-    # Map normalized parent phone -> known parent chat IDs across all students
-    phone_to_parent_cids: dict[str, set[int]] = {}
-    for row in all_students:
-        for chat_col, tel_col in (
-            ("Otasi_Chat_ID", "Otasi_Tel"),
-            ("Onasi_Chat_ID", "Onasi_Tel"),
-            ("OtaOna_Chat_ID", "OtaOna_Tel"),
-        ):
-            c_id = _parse_chat_id(row.get(chat_col))
-            p_key = _normalize_phone_key(row.get(tel_col))
-            if c_id is not None and p_key:
-                phone_to_parent_cids.setdefault(p_key, set()).add(c_id)
-
-    parent_buckets: dict[int, dict[str, list[dict[str, Any]]]] = {}
-    parent_meta: dict[int, dict[str, Any]] = {}
-    parent_cids_by_student: dict[str, set[int]] = {}
-    student_entries: dict[int, list[dict[str, Any]]] = {}
+    items_by_sid: dict[str, dict[str, Any]] = {}
 
     legacy_map_local = {
         str(d.get("Talaba_ID", "")).strip(): list(d.get("_legacy_rows") or [])
@@ -4443,246 +4335,76 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
             "missed_lessons": stats["missed_lessons"],
         }
 
-        stu_cid = _parse_chat_id(d.get("Talaba_Chat_ID"))
+        items_by_sid[stu_id] = item
 
-        seen_parents_for_student: set[int] = set()
-        seen_item_keys_for_parent: set[tuple[int, str, str]] = set()
-        for col, role_latn, role_cyrl, tel_col, name_col in (
-            ("Otasi_Chat_ID", "Otasi", "Отаси", "Otasi_Tel", "Otasi_FIO"),
-            ("Onasi_Chat_ID", "Onasi", "Онаси", "Onasi_Tel", "Onasi_FIO"),
-            ("OtaOna_Chat_ID", "Ota-ona", "Ота-она", "OtaOna_Tel", "Otasi_FIO"),
-        ):
-            candidate_cids: list[int] = []
-            direct_cid = _parse_chat_id(d.get(col))
-            if direct_cid is not None:
-                candidate_cids.append(direct_cid)
-            else:
-                p_key = _normalize_phone_key(d.get(tel_col))
-                if p_key and p_key in phone_to_parent_cids:
-                    candidate_cids.extend(sorted(phone_to_parent_cids[p_key]))
-
-            for p_cid in candidate_cids:
-                if p_cid in seen_parents_for_student:
-                    continue
-                seen_parents_for_student.add(p_cid)
-                parent_cids_by_student.setdefault(stu_id, set()).add(p_cid)
-
-                dedup_item_key = (p_cid, stu_id, group_name.lower())
-                if dedup_item_key in seen_item_keys_for_parent:
-                    continue
-                seen_item_keys_for_parent.add(dedup_item_key)
-
-                grp_map = parent_buckets.setdefault(p_cid, {})
-                grp_map.setdefault(group_name.lower(), []).append(item)
-
-                meta = parent_meta.setdefault(
-                    p_cid,
-                    {
-                        "chat_id": p_cid,
-                        "role_latn": role_latn,
-                        "role_cyrl": role_cyrl,
-                        "name": str(d.get(name_col, "")).strip(),
-                        "phone": str(d.get(tel_col, "")).strip(),
-                        "children": [],
-                    },
-                )
-                if not meta["phone"]:
-                    meta["phone"] = str(d.get(tel_col, "")).strip()
-                if not meta["name"]:
-                    meta["name"] = str(d.get(name_col, "")).strip()
-                meta["children"].append(f"{stu_name} ({group_name})")
-
-        if stu_cid is not None and stu_cid not in parent_cids_by_student.get(stu_id, set()):
-            student_entries.setdefault(stu_cid, []).append(item)
-
-        # 🔗 Linked family bot users: separate, clearly titled debt reminder.
-        try:
-            from app.announcements import family_debt_details
-
-            if await family_links.links_for_student(stu_id):
-                await family_links.notify_family_links(
-                    callback.bot,
-                    stu_id,
-                    "reminder",
-                    student_name=stu_name,
-                    group=group_name,
-                    amount=int(total),
-                    details=family_debt_details(child_by_sid.get(stu_id) or {}),
-                    exclude=[stu_cid, user_id, *parent_cids_by_student.get(stu_id, set())],
-                )
-        except Exception:
-            logger.exception("Family debt reminder failed for %s", stu_id)
+    # Exactly ONE message per chat: own studies + children + linked relatives,
+    # including debts outside this list (the report below shows only the list).
+    rows, child_map, students, legacy_map = await debt_reminders.load_state(sheets, debtors)
+    child_map.update(child_by_sid)
+    legacy_map.update({sid: found for sid, found in legacy_map_local.items() if found})
+    recipients = await debt_reminders.collect(
+        rows, child_map, students, exclude_family=[user_id]
+    )
+    send = debt_reminders.bot_sender(callback.bot)
 
     notified_students_lines: list[str] = []
     notified_parents_lines: list[str] = []
     stu_sent = 0
     par_sent = 0
 
-    # 1. Send private reminders to Students (skipping any chat_id already handled as parent for same student)
-    for stu_cid, s_items in student_entries.items():
-        if stu_cid in parent_buckets:
-            s_items = [
-                it
-                for it in s_items
-                if stu_cid not in parent_cids_by_student.get(it["student_id"], set())
-            ]
-            if not s_items:
-                continue
-
-        s_lang = await get_user_lang(stu_cid)
-        s_prefix = (
-            dual_role_header("student", s_lang)
-            if await has_dual_student_parent_role(stu_cid)
-            else ""
+    def _stats(it: dict[str, Any]) -> str:
+        return _format_lesson_attendance_stats(
+            it["total_held_lessons"], it["attended_lessons"], it["missed_lessons"], lang
         )
-        s_children = [
-            child_by_sid[it["student_id"]]
-            for it in s_items
-            if it["student_id"] in child_by_sid
-        ]
-        if s_children:
-            s_short, s_detailed = build_debt_notice(
-                s_children,
-                s_lang,
-                audience="student",
-                card_number=card_number,
-                card_owner=card_owner,
-                recipient_name=s_items[0]["student_name"],
-                prefix=s_prefix,
-                teacher_name=actor_teacher_name,
-            )
-        else:
-            grouped_stu: dict[str, list[dict[str, Any]]] = {}
-            for it in s_items:
-                grouped_stu.setdefault(it["group_name"].lower(), []).append(it)
-            s_short = s_detailed = f"{s_prefix}" + _format_parent_debt_reminder_text(
-                grouped_stu, s_lang, card_number, card_owner
-            )
 
-        try:
-            delivered = await send_expandable_notice(
-                callback.bot, stu_cid, s_short, s_detailed, s_lang
-            )
-            if not delivered:
-                raise RuntimeError("Telegram delivery failed")
+    for chat_id, enrollments in recipients.items():
+        scoped = [e for e in enrollments if e.student_id in items_by_sid]
+        if not scoped:
+            continue
+        if not await debt_reminders.deliver(
+            send, chat_id, enrollments, legacy_map, card_number, card_owner
+        ):
+            continue
+        items = [items_by_sid[e.student_id] for e in scoped]
+        if any(e.relation == debt_reminders.SELF for e in enrollments):
             stu_sent += 1
-            first = s_items[0]
-            tel_link = _format_tel_link(first["stu_tel"])
-            tg_link = _format_tg_link(
-                first["stu_tg"],
-                stu_cid,
-                fallback_label="Telegram",
-            )
-            for x in s_items:
-                stats_str = _format_lesson_attendance_stats(
-                    x["total_held_lessons"],
-                    x["attended_lessons"],
-                    x["missed_lessons"],
-                    lang,
-                )
+            tel_link = _format_tel_link(items[0]["stu_tel"])
+            tg_link = _format_tg_link(items[0]["stu_tg"], chat_id, fallback_label="Telegram")
+            for x in items:
                 notified_students_lines.append(
                     f"• <b>{html.escape(x['student_name'])}</b> ({html.escape(x['group_name'])}) — "
                     f"<i>{html.escape(x['debts_raw'])}</i> | "
                     f"<b>{_format_uzs(x['total'])} {_money_currency(lang)}</b>\n"
-                    f"  {stats_str}\n"
+                    f"  {_stats(x)}\n"
                     f"  📞 {tel_link} | 💬 {tg_link}"
                 )
-        except Exception:
-            logger.exception(
-                "Failed to send debt reminder to student chat_id=%s", stu_cid
-            )
+            continue
 
-    # 2. Send strictly ONE combined private reminder per parent_chat_id
-    for p_cid, grouped_by_group in parent_buckets.items():
-        p_lang = await get_user_lang(p_cid)
-        p_children = [
-            child_by_sid[it["student_id"]]
-            for grp_items in grouped_by_group.values()
-            for it in grp_items
-            if it["student_id"] in child_by_sid
-        ]
-        p_prefix = (
-            dual_role_header(
-                "parent",
-                p_lang,
-                [
-                    str(it.get("student_name") or "")
-                    for grp_items in grouped_by_group.values()
-                    for it in grp_items
-                ],
-            )
-            if await has_dual_student_parent_role(p_cid)
-            else ""
+        par_sent += 1
+        p_name = await debt_reminders.recipient_name(chat_id, enrollments, lang)
+        row = scoped[0].student
+        role = "Ота-она" if lang == "cyrl" else "Ota-ona"
+        for column, role_latn, role_cyrl in (
+            ("Otasi_Chat_ID", "Otasi", "Отаси"),
+            ("Onasi_Chat_ID", "Onasi", "Онаси"),
+        ):
+            if _parse_chat_id(row.get(column)) == chat_id:
+                role = role_cyrl if lang == "cyrl" else role_latn
+                break
+        phone = next((e.parent_phone for e in scoped if e.parent_phone), "")
+        details = "\n".join(
+            f"  ↳ <b>{html.escape(x['student_name'])}</b> ({html.escape(x['group_name'])}) — "
+            f"<i>{html.escape(x['debts_raw'])}</i> | "
+            f"<b>{_format_uzs(x['total'])} {_money_currency(lang)}</b>\n"
+            f"     {_stats(x)}"
+            for x in items
         )
-        if p_children:
-            p_short, p_detailed = build_debt_notice(
-                p_children,
-                p_lang,
-                audience="parent",
-                card_number=card_number,
-                card_owner=card_owner,
-                prefix=p_prefix,
-                teacher_name=actor_teacher_name,
-            )
-        else:
-            msg_text = _format_parent_debt_reminder_text(
-                grouped_by_group, p_lang, card_number, card_owner
-            )
-            p_short = p_detailed = _safe_truncate_html_lines(
-                f"{p_prefix}{msg_text}", limit=4085
-            )
-
-        try:
-            delivered = await send_expandable_notice(
-                callback.bot, p_cid, p_short, p_detailed, p_lang
-            )
-            if not delivered:
-                raise RuntimeError("Telegram delivery failed")
-            par_sent += 1
-            meta = parent_meta[p_cid]
-            p_name = meta.get("name", "")
-            if not p_name:
-                db_p = await get_user(p_cid)
-                if db_p and db_p.get("full_name"):
-                    p_name = str(db_p["full_name"]).strip()
-            role_lbl = meta["role_cyrl"] if p_lang == "cyrl" else meta["role_latn"]
-            if not p_name:
-                p_name = meta["role_cyrl"] if lang == "cyrl" else meta["role_latn"]
-            else:
-                p_name = f"{p_name} ({role_lbl})"
-
-            grand_p = sum(
-                it["total"]
-                for grp_items in grouped_by_group.values()
-                for it in grp_items
-            )
-            tel_link = _format_tel_link(meta.get("phone", ""))
-            tg_link = _format_tg_link("", p_cid, fallback_label="Telegram")
-            child_detail_lines: list[str] = []
-            for grp_items in grouped_by_group.values():
-                for it in grp_items:
-                    stats_str = _format_lesson_attendance_stats(
-                        it["total_held_lessons"],
-                        it["attended_lessons"],
-                        it["missed_lessons"],
-                        lang,
-                    )
-                    child_detail_lines.append(
-                        f"  ↳ <b>{html.escape(it['student_name'])}</b> ({html.escape(it['group_name'])}) — "
-                        f"<i>{html.escape(it['debts_raw'])}</i> | "
-                        f"<b>{_format_uzs(it['total'])} {_money_currency(lang)}</b>\n"
-                        f"     {stats_str}"
-                    )
-            notified_parents_lines.append(
-                f"• <b>{html.escape(p_name)}</b> "
-                f"(<b>{_format_uzs(grand_p)} {_money_currency(lang)}</b>)\n"
-                + "\n".join(child_detail_lines)
-                + f"\n  📞 {tel_link} | 💬 {tg_link}"
-            )
-        except Exception:
-            logger.exception(
-                "Failed to send debt reminder to parent chat_id=%s", p_cid
-            )
+        notified_parents_lines.append(
+            f"• <b>{html.escape(p_name)}</b> ({role}) "
+            f"(<b>{_format_uzs(sum(x['total'] for x in items))} {_money_currency(lang)}</b>)\n"
+            f"{details}\n  📞 {_format_tel_link(phone)} | "
+            f"💬 {_format_tg_link('', chat_id, fallback_label='Telegram')}"
+        )
 
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
@@ -4714,6 +4436,51 @@ async def cb_remind_all_debtors(callback: CallbackQuery) -> None:
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith(debt_reminders.CALLBACK_PREFIX))
+async def cb_debt_reminder_view(callback: CallbackQuery) -> None:
+    """📄 Batafsil / 🔼 Qisqacha of one debt reminder, edited in place. For its
+    recipient, Admins and Kuzatuvchi; on an observer's copy the "👁 Kuzatuvchi
+    nusxasi | ..." header stays on top."""
+    if not callback.from_user or not callback.message or not callback.data:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    _, reminder_id, mode = (callback.data.split(":", 2) + ["", ""])[:3]
+    record = await database.get_debt_reminder(reminder_id)
+    if not record:
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    observer = await database.is_observer(user_id)
+    if not (observer or user_id == int(record["recipient_chat_id"]) or await _is_admin(user_id)):
+        await callback.answer(t("link_group_no_permission", lang), show_alert=True)
+        return
+
+    expanded = mode == "full"
+    body = record["detailed_text"] if expanded else record["short_text"]
+    shown = str(getattr(callback.message, "text", "") or "")
+    if shown.startswith("👁"):
+        first, *rest = shown.split("\n\n", 1)[0].split("\n")
+        header = "\n".join([f"<b>{html.escape(first)}</b>", *[html.escape(x) for x in rest]])
+        text = f"{header}\n\n{enforce_script(body, lang)}"
+        markup = debt_reminders.keyboard(reminder_id, lang, expanded, receipt=False)
+    else:
+        text = body
+        markup = debt_reminders.keyboard(
+            reminder_id, record["lang"], expanded,
+            receipt=receipt_hint.has_button(getattr(callback.message, "reply_markup", None)),
+        )
+    try:
+        with observers.silent():  # a screen being read, not a new message to copy
+            await callback.message.edit_text(
+                text, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True
+            )
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc).lower():
+            logger.warning("Debt reminder toggle failed for %s: %s", reminder_id, exc)
     await callback.answer()
 
 

@@ -3950,14 +3950,16 @@ def _system_prompt(ctx: ToolContext) -> str:
             "STUDENT: may only see their OWN data through open_menu_section "
             "(my_group, schedule, payments, profile, switch_role), edit their own profile "
             "(prepare_edit_own_profile), see courses / prices / address (get_courses_info) "
-            "and switch_language. Never show other students' data."
+            "and switch_language. Never show other students' data. Never say 'sikl' / "
+            "'tsikl' / 'цикл': name the months and dates instead."
         )
     else:
         scope = (
             "PARENT: may only see their OWN children's data through open_menu_section "
             "(schedule, payments, profile, switch_role), edit their own profile "
             "(prepare_edit_own_profile), see courses / prices / address (get_courses_info) "
-            "and switch_language."
+            "and switch_language. Never say 'sikl' / 'tsikl' / 'цикл': name the months "
+            "and dates instead."
         )
     if ctx.lang == "cyrl":
         script_rule = (

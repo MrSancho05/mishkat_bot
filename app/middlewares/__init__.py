@@ -174,6 +174,7 @@ AUTO_ANSWER_DELAY = 0.15
 # ("already handled by ...") must stay an alert.
 TOAST_ONLY_PREFIXES: tuple[str, ...] = (
     "pay_ok:", "pay_no:", "tch_grp:", "join_approve:", "join_reject:", "pjoin_ok:", "pjoin_no:",
+    "debt_rem_view:",
 )
 _ANSWERED_TTL = 600.0
 # callback_query_id -> (answered_at_monotonic | None, chat_id)
@@ -702,6 +703,7 @@ _OBSERVER_ALLOWED_TEXTS: set[str] = button_texts(
 # "pay_ok:" / "pay_no:" accept the card owner only (checked in their handlers).
 _OBSERVER_ALLOWED_CALLBACKS: tuple[str, ...] = (
     "set_lang:", "global_cancel_fsm", "rcpt:", "pay_ok:", "pay_no:", "hub:obs",
+    "debt_rem_view:",  # 📄 Batafsil / 🔼 Qisqacha of a copied debt reminder
 )
 
 
@@ -847,6 +849,46 @@ class TeacherScopeMiddleware(BaseMiddleware):
             return None
 
         return await handler(event, data)
+
+
+class LearnerLabelsRequestMiddleware(BaseRequestMiddleware):
+    """
+    Students, parents and linked relatives never see cycle numbers: stored
+    labels ("DEKABR 2026 (Sikl #2)", "(2-sikl)") leave as month names. Admin
+    chats keep them. Registered before the observer mirror, so copies match.
+    """
+
+    async def __call__(
+        self,
+        make_request: NextRequestMiddlewareType,
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        try:
+            method = await self._cleaned(method)
+        except Exception:
+            _mw_logger.debug("cycle label cleanup failed", exc_info=True)
+        return await make_request(bot, method)
+
+    @staticmethod
+    async def _cleaned(method: Any) -> Any:
+        from app.services.learner_text import clean_cycle_labels
+        from app.services.observers import is_admin_account
+
+        try:
+            chat_id = int(str(getattr(method, "chat_id", None)))
+        except (TypeError, ValueError):
+            return method  # inline edits / "@channel" usernames
+        changes: dict[str, str] = {}
+        for attr in ("text", "caption"):
+            value = getattr(method, attr, None)
+            if isinstance(value, str):
+                cleaned = clean_cycle_labels(value)
+                if cleaned != value:
+                    changes[attr] = cleaned
+        if not changes or (chat_id > 0 and await is_admin_account(chat_id)):
+            return method
+        return method.model_copy(update=changes)
 
 
 class ObserverMirrorRequestMiddleware(BaseRequestMiddleware):

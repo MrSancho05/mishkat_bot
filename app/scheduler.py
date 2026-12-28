@@ -23,7 +23,7 @@ from app.db_conn import connect as db_connect
 from app.services import backup, idempotency
 from app.services import delivery
 from app.services import receipt_hint
-from app.services import group_freeze, observers, remaining_payments
+from app.services import debt_reminders, group_freeze, observers
 from app.services.money_input import format_amount as _money_format_amount
 from app import config
 from app.utils import (
@@ -68,7 +68,6 @@ from app.database import (
 )
 from app.debt_view import (
     compute_children_debts,
-    format_cycle_title,
 )
 from app.locales import (
     MONTHS_UZ,
@@ -1855,87 +1854,6 @@ def _format_weekly_debt_parent_message(
     )
 
 
-def _weekly_debt_period_text(
-    child_debt: Optional[dict[str, Any]], raw_debts: str, lang: str
-) -> str:
-    """HTML-safe list of unpaid periods (current cycles + legacy labels)."""
-    parts: list[str] = []
-    if child_debt:
-        overrides = child_debt.get("overrides") or {}
-
-        def _period(raw_title: str) -> str:
-            label = format_cycle_title(raw_title, lang)
-            ov = overrides.get(raw_title)
-            if not ov:
-                return label
-            remaining = int(ov.get("remaining_lessons") or 0)
-            if lang == "cyrl":
-                return f"{label} — қолган {remaining} та дарс"
-            return f"{label} — qolgan {remaining} ta dars"
-
-        for cyc in child_debt.get("cycles") or []:
-            title = str(cyc.get("title") or "").strip()
-            if title:
-                parts.append(_period(title))
-        for title in child_debt.get("extra_titles") or []:
-            parts.append(_period(str(title).strip()))
-        for leg in child_debt.get("legacy") or []:
-            label = str(leg.get("label") or "").strip()
-            if label and label != "—":
-                parts.append(html.escape(label))
-    if not parts:
-        cleaned = str(raw_debts or "").strip()
-        if cleaned and not cleaned.isdigit():
-            parts = [
-                format_cycle_title(x.strip(), lang)
-                for x in cleaned.split(";")
-                if x.strip() and x.strip() != "0"
-            ]
-    seen: list[str] = []
-    for part in parts:
-        if part not in seen:
-            seen.append(part)
-    return ", ".join(seen) if seen else "—"
-
-
-async def _resolve_weekly_parent_name(
-    par_chat_id: int,
-    items: list[dict[str, Any]],
-    students_by_id: dict[str, dict[str, Any]],
-    lang: str,
-) -> str:
-    for it in items:
-        stu = students_by_id.get(str(it.get("student_id") or "").strip()) or {}
-        for cid_col, name_col in (
-            ("Otasi_Chat_ID", "Otasi_FIO"),
-            ("Onasi_Chat_ID", "Onasi_FIO"),
-            ("OtaOna_Chat_ID", "Otasi_FIO"),
-        ):
-            if _parse_int_chat_id(stu.get(cid_col)) == par_chat_id:
-                name = str(stu.get(name_col) or "").strip()
-                if name:
-                    return name
-    db_user = await get_user(par_chat_id)
-    if db_user and str(db_user.get("full_name") or "").strip():
-        return str(db_user["full_name"]).strip()
-    return "ota-ona" if lang != "cyrl" else "ота-она"
-
-
-_SIGNATURE_LINES = ("Mishkat NTM Ma'muriyati", "Мишкат НТМ Маъмурияти")
-
-
-def insert_before_signature(text: str, block: str) -> str:
-    """Puts ``block`` above the official signature line (or at the end)."""
-    if not block:
-        return text
-    lines = text.rstrip().split("\n")
-    for idx in range(len(lines) - 1, -1, -1):
-        if any(sig in lines[idx] for sig in _SIGNATURE_LINES):
-            head = "\n".join(lines[:idx]).rstrip()
-            return f"{head}\n\n{block}\n\n" + "\n".join(lines[idx:])
-    return f"{text.rstrip()}\n\n{block}"
-
-
 @delivery.reports_to_admins
 async def weekly_debt_reminder(bot: Bot) -> None:
     sheets = get_sheets_manager()
@@ -1955,8 +1873,6 @@ async def weekly_debt_reminder(bot: Bot) -> None:
     ]
 
     card_number, card_owner = _get_payment_card_info()
-    card_esc = html.escape(card_number)
-    owner_esc = html.escape(card_owner)
 
     groups_by_lower = {
         g.get("Guruh_Nomi", "").strip().lower(): g
@@ -1967,7 +1883,6 @@ async def weekly_debt_reminder(bot: Bot) -> None:
     group_fees = {
         k: _parse_group_fee(g) for k, g in groups_by_lower.items()
     }
-    phone_map = _build_phone_parent_map(all_students)
 
     # Merge pre-system (legacy) debts: students owing ONLY legacy cycles are
     # reminded too, and every total combines legacy + current unpaid cycles.
@@ -1991,188 +1906,29 @@ async def weekly_debt_reminder(bot: Bot) -> None:
         child_debts = []
     child_by_sid = {c["student_id"]: c for c in child_debts}
 
-    student_payloads: dict[int, list[dict[str, Any]]] = {}
-    parent_payloads: dict[int, list[dict[str, Any]]] = {}
+    for student in debtors:  # debts that could not be computed: count x fee
+        sid = str(student.get("Talaba_ID", "")).strip()
+        months = _count_debt_months(str(student.get("Qarzdor_Oylar", "")).strip())
+        if sid not in child_by_sid and months > 0:
+            fee = group_fees.get(str(student.get("Guruh", "")).strip().lower(), default_fee)
+            child_by_sid[sid] = {
+                "student_id": sid, "group": student.get("Guruh", ""), "fee": fee,
+                "total_sum": months * fee, "total_months": months,
+            }
 
-    for student in debtors:
-        debts = student.get("Qarzdor_Oylar", "").strip()
-        child_debt = child_by_sid.get(str(student.get("Talaba_ID", "")).strip())
-        months = (
-            child_debt["total_months"] if child_debt else _count_debt_months(debts)
+    # 1) Private DMs: exactly ONE message per chat (own studies + children +
+    #    linked relatives together).
+    async def _send(chat_id: int, text: str, markup: InlineKeyboardMarkup) -> bool:
+        return await _safe_send_message(bot, chat_id, text, reply_markup=markup)
+
+    recipients = await debt_reminders.collect(debtors, child_by_sid, all_students)
+    for chat_id, enrollments in recipients.items():
+        await debt_reminders.deliver(
+            _send, chat_id, enrollments, legacy_map, card_number, card_owner
         )
-        if months <= 0:
-            continue
-
-        stu_id = str(student.get("Talaba_ID", "")).strip()
-        group_raw = student.get("Guruh", "").strip()
-        student_name = student.get("F.I.O.", "").strip() or stu_id
-        fee = group_fees.get(group_raw.lower(), default_fee)
-        total = child_debt["total_sum"] if child_debt else months * fee
-        paid = int(child_debt.get("paid_sum") or 0) if child_debt else 0
-        gross = int(child_debt.get("gross_sum") or 0) if child_debt else total
-        if total <= 0:
-            continue
-
-        item = {
-            "student_id": stu_id,
-            "student_name": student_name,
-            "group_name": group_raw,
-            "debts": debts,
-            "months": months,
-            "fee": fee,
-            "total": total,
-            "paid": paid,
-            "gross": max(gross, total + paid),
-        }
-
-        stu_chat_id = _parse_int_chat_id(student.get("Talaba_Chat_ID"))
-        parent_cids = _collect_parent_chat_ids(
-            student, exclude_chat_id=stu_chat_id, phone_to_parent_cids=phone_map
-        )
-
-        if stu_chat_id and stu_chat_id not in parent_cids:
-            s_bucket = student_payloads.setdefault(stu_chat_id, [])
-            if not any(
-                x["student_id"] == stu_id and x["group_name"].lower() == group_raw.lower()
-                for x in s_bucket
-            ):
-                s_bucket.append(item)
-
-        for par_chat_id in parent_cids:
-            p_bucket = parent_payloads.setdefault(par_chat_id, [])
-            if not any(
-                x["student_id"] == stu_id and x["group_name"].lower() == group_raw.lower()
-                for x in p_bucket
-            ):
-                p_bucket.append(item)
-
-        # 🔗 Linked family bot users: separate, clearly titled weekly reminder.
-        try:
-            from app.announcements import family_debt_details
-            from app.services import family_links
-
-            if await family_links.links_for_student(stu_id):
-                await family_links.notify_family_links(
-                    bot,
-                    stu_id,
-                    "reminder",
-                    student_name=student_name,
-                    group=group_raw,
-                    amount=int(total),
-                    details=family_debt_details(child_debt or {}),
-                    exclude=[stu_chat_id, *parent_cids],
-                )
-        except Exception:
-            logger.exception("Family weekly reminder failed for %s", stu_id)
-
-    # ⚠️ "Qolgan to'lovlar" (exact DD.MM.YYYY – DD.MM.YYYY ranges) per child.
-    remaining_cache: dict[str, list[dict[str, Any]]] = {}
-
-    async def _remaining_entries(it: dict[str, Any]) -> list[dict[str, Any]]:
-        sid = str(it.get("student_id") or "")
-        if sid not in remaining_cache:
-            stu_row = dict(students_by_id.get(sid) or {"Talaba_ID": sid, "F.I.O.": it.get("student_name")})
-            remaining_cache[sid] = await remaining_payments.student_entries(
-                stu_row, str(it.get("group_name") or ""), sheets
-            )
-        return remaining_cache[sid]
-
-    # 1) Student DMs (one reminder per unpaid group, upfront Lesson-1 wording)
-    for stu_cid, s_items in student_payloads.items():
-        s_lang = await get_user_lang(stu_cid)
-        s_prefix = (
-            dual_role_header("student", s_lang)
-            if await has_dual_student_parent_role(stu_cid)
-            else ""
-        )
-        for it in s_items:
-            s_msg = t(
-                "weekly_debt_student_dm",
-                s_lang,
-                student_name=html.escape(it["student_name"]),
-                group_name=html.escape(it["group_name"]),
-                debts=_weekly_debt_period_text(
-                    child_by_sid.get(it["student_id"]), it["debts"], s_lang
-                ),
-                amount=_format_uzs(int(it["total"])),
-                total_fee=_format_uzs(int(it["gross"])),
-                paid=_format_uzs(int(it["paid"])),
-                card_number=card_esc,
-                card_owner=owner_esc,
-            )
-            s_block = remaining_payments.render_block(
-                [(it["student_name"], await _remaining_entries(it))], s_lang
-            )
-            s_msg = insert_before_signature(s_msg, s_block)
-            await _send_fee_reminder(bot, stu_cid, f"{s_prefix}{s_msg}", s_lang)
-            await asyncio.sleep(0.05)
-
-    # 2) Parent DMs (strictly 1 message per parent chat: single or combined)
-    for par_chat_id, p_items in parent_payloads.items():
-        p_lang = await get_user_lang(par_chat_id)
-        is_dual = await has_dual_student_parent_role(par_chat_id)
-        p_name = await _resolve_weekly_parent_name(
-            par_chat_id, p_items, students_by_id, p_lang
-        )
-        p_prefix = (
-            dual_role_header(
-                "parent", p_lang, [str(it.get("student_name") or "") for it in p_items]
-            )
-            if is_dual
-            else ""
-        )
-        if len(p_items) == 1:
-            it = p_items[0]
-            p_msg = t(
-                "weekly_debt_parent_single_dm",
-                p_lang,
-                parent_name=html.escape(p_name),
-                student_name=html.escape(it["student_name"]),
-                group_name=html.escape(it["group_name"]),
-                debts=_weekly_debt_period_text(
-                    child_by_sid.get(it["student_id"]), it["debts"], p_lang
-                ),
-                amount=_format_uzs(int(it["total"])),
-                total_fee=_format_uzs(int(it["gross"])),
-                paid=_format_uzs(int(it["paid"])),
-                card_number=card_esc,
-                card_owner=owner_esc,
-            )
-        else:
-            child_blocks = [
-                t(
-                    "weekly_debt_child_block",
-                    p_lang,
-                    student_name=html.escape(it["student_name"]),
-                    group_name=html.escape(it["group_name"]),
-                    debts=_weekly_debt_period_text(
-                        child_by_sid.get(it["student_id"]), it["debts"], p_lang
-                    ),
-                    amount=_format_uzs(int(it["total"])),
-                    total_fee=_format_uzs(int(it["gross"])),
-                    paid=_format_uzs(int(it["paid"])),
-                )
-                for it in p_items
-            ]
-            p_msg = t(
-                "weekly_debt_parent_multi_dm",
-                p_lang,
-                parent_name=html.escape(p_name),
-                children_blocks="\n\n──────────────────\n\n".join(child_blocks),
-                grand_total=_format_uzs(sum(int(it["total"]) for it in p_items)),
-                grand_fee=_format_uzs(sum(int(it["gross"]) for it in p_items)),
-                grand_paid=_format_uzs(sum(int(it["paid"]) for it in p_items)),
-                card_number=card_esc,
-                card_owner=owner_esc,
-            )
-        p_block = remaining_payments.render_block(
-            [(it["student_name"], await _remaining_entries(it)) for it in p_items], p_lang
-        )
-        p_msg = insert_before_signature(p_msg, p_block)
-        await _send_fee_reminder(bot, par_chat_id, f"{p_prefix}{p_msg}", p_lang)
         await asyncio.sleep(0.05)
 
-    # 3) Stage 2 - Group Telegram Chat reminder: COUNT ONLY (no names / personal
+    # 2) Stage 2 - Group Telegram Chat reminder: COUNT ONLY (no names / personal
     #    data). Only groups whose initial notice was already sent and that were
     #    not yet reminded this ISO week; nothing is sent once everyone has paid.
     for grp in groups:
@@ -2267,6 +2023,21 @@ async def maybe_send_group_weekly_reminder(
         return False
 
 
+def _configured_group_fee(group: dict[str, Any]) -> int:
+    """The fee actually recorded for the group (0 when empty / 0 / not a number)."""
+    digits = re.sub(r"\D", "", str(group.get("Oylik_Tolov_Summa") or ""))
+    return int(digits) if digits else 0
+
+
+async def _warn_admins_missing_fee(bot: Bot, group_name: str) -> None:
+    logger.warning("[INITIAL_NOTICE] %r has no monthly fee configured", group_name)
+    for admin_id in ADMIN_IDS:
+        lang = await get_user_lang(admin_id)
+        await _safe_send_message(
+            bot, admin_id, t("group_fee_missing_admin", lang, group=html.escape(group_name))
+        )
+
+
 async def send_group_initial_notice(
     bot: Bot,
     group_name: str,
@@ -2312,9 +2083,14 @@ async def send_group_initial_notice(
             return False
 
         card_number, card_owner = _get_payment_card_info()
+        fee = _configured_group_fee(group)
+        fee_line = ""
+        if fee > 0:
+            fee_line = "\n\n" + t("group_initial_fee_line", "latn", fee=_format_uzs(fee))
         msg = t(
             "group_initial_notice",
             "latn",
+            fee_line=fee_line,
             canonical_group=html.escape(canonical_group),
             card_esc=html.escape(card_number),
             owner_esc=html.escape(card_owner),
@@ -2329,6 +2105,8 @@ async def send_group_initial_notice(
                 group.get("Guruh_TG_Chat_ID"),
                 unpaid,
             )
+            if fee <= 0:
+                await _warn_admins_missing_fee(bot, canonical_group)
         else:
             await release_group_initial_notice(canonical_group)
         return delivered

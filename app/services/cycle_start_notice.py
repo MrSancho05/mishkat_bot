@@ -242,10 +242,10 @@ async def announce_cycle_start(
                         "cycle_start",
                         student_name=name,
                         group=group_name,
-                        period=f"{spanned_months_label(period['start'], period['end'], 'latn')} (Sikl #{num})",
+                        period=spanned_months_label(period['start'], period['end'], 'latn'),
                         period_by_lang={
-                            "latn": f"{spanned_months_label(period['start'], period['end'], 'latn')} (Sikl #{num})",
-                            "cyrl": f"{spanned_months_label(period['start'], period['end'], 'cyrl')} (Сикл #{num})",
+                            "latn": spanned_months_label(period['start'], period['end'], 'latn'),
+                            "cyrl": spanned_months_label(period['start'], period['end'], 'cyrl'),
                         },
                         exclude=list(notified),
                         details_by_lang=out["period_lines"],
