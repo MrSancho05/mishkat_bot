@@ -14,6 +14,7 @@ from app.handlers.ai import media_router as ai_media_router
 from app.handlers.hubs import router as hubs_router, search_router
 from app.handlers.student_start import router as student_start_router
 from app.handlers.blocked_users import router as blocked_users_router
+from app.handlers.demo import DemoModeMiddleware
 from app.handlers.receipt_announce import router as receipt_announce_router
 from app.handlers.receipts import router as receipts_router
 from app.handlers.sync_admin import alert_admins as sync_alert, router as sync_admin_router
@@ -164,6 +165,10 @@ async def main() -> None:
     # 👥 users.last_active_at (Admin «Foydalanuvchilar holati»), every role.
     activity_touch = ActivityTouchMiddleware()
     reachability = ReachabilityMiddleware()
+    # 🧪 FIRST: an Admin in demo mode never reaches a real handler or a write.
+    demo_mode = DemoModeMiddleware()
+    dp.message.outer_middleware(demo_mode)
+    dp.callback_query.outer_middleware(demo_mode)
     dp.message.outer_middleware(reachability)
     dp.callback_query.outer_middleware(reachability)
     dp.message.outer_middleware(activity_touch)

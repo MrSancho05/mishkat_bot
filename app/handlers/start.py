@@ -34,7 +34,7 @@ from app.utils import (
     make_group_join_slug,
     now_tashkent,
 )
-from app.services import group_start, join_requests, role_switch
+from app.services import demo_mode, group_start, join_requests, role_switch
 from app.config import ADMIN_IDS, DB_PATH, STUDENT_SHEET_NAME, TZ
 from app.database import (
     get_group_name_by_tg_chat_id,
@@ -3125,12 +3125,20 @@ async def cb_main_admin_role_switch(
             t("role_switch_done", lang, role=html.escape(role_label)),
             parse_mode="HTML",
         )
-        greeting = await _welcome_menu_text(user_id, display_name, db_role, lang, sheets_mgr)
-        await callback.message.answer(
-            _with_signature(greeting, lang),
-            reply_markup=build_main_menu(role, lang),
-            parse_mode="HTML",
-        )
+        viewer = await demo_mode.get_effective_viewer_context(user_id)
+        if viewer.demo:  # an Admin with no student of their own: sample data
+            await callback.message.answer(
+                demo_mode.home(viewer),
+                reply_markup=demo_mode.keyboard(viewer.role, viewer.lang),
+                parse_mode="HTML",
+            )
+        else:
+            greeting = await _welcome_menu_text(user_id, display_name, db_role, lang, sheets_mgr)
+            await callback.message.answer(
+                _with_signature(greeting, lang),
+                reply_markup=build_main_menu(role, lang),
+                parse_mode="HTML",
+            )
     await callback.answer()
 
 

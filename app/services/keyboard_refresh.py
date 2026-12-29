@@ -103,6 +103,12 @@ async def expected_keyboard(user_id: int) -> Optional[tuple[str, ReplyKeyboardMa
         except Exception:
             dual = False
     markup = get_main_menu_kb(role, lang, has_dual_role=dual)
+    if role in {"student", "parent"}:
+        from app.services import demo_mode
+
+        viewer = await demo_mode.get_effective_viewer_context(int(user_id))
+        if viewer.demo:  # keep «🔙 Adminga qaytish» on the Admin's keyboard
+            markup = demo_mode.keyboard(role, viewer.lang)
     return role, markup, compute_keyboard_signature(role, markup)
 
 

@@ -125,6 +125,9 @@ ochadi; qolgan hammasi shu kartaning ichida almashadi (`⚙️ Boshqaruv › �
 - **To‘lovlar va qarzlar:** to‘liq va qisman to‘lov, qisman to‘lovni tahrirlash, bekor qilish,
   qarzdorlar ro‘yxati (qisqacha / batafsil, nusxalanadigan dars sanalari bilan), bitta talabaga yoki
   hammaga qarz eslatmasi.
+- **🧪 Demo rejim (faqat Admin):** "Rolni almashtirish" → Talaba / Ota-ona tanlanganda Adminning hisobi birorta
+  talabaga ulanmagan bo‘lsa, bot faqat xotiradagi namunaviy ma’lumotlarni ko‘rsatadi (bazaga, Google Sheets’ga va
+  «Cheklar»ga hech narsa yozilmaydi). Chiqish: `/admin` yoki "🔙 Adminga qaytish".
 - **🔔 Bitta chatga bitta qarz eslatmasi:** o‘zi ham o‘qiydigan ota-ona yoki bog‘langan yaqin kishiga barcha
   qarzlar bitta xabarda, umumiy jami bilan boradi (haftalik, "Eslatma yuborish", AI va Mini App). Eslatmada
   faqat oy nomlari va sanalar ko‘rsatiladi. "📄 Batafsil" / "🔼 Qisqacha" tugmasi xabarning o‘zini o‘zgartiradi;
