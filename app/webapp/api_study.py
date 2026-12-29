@@ -170,6 +170,7 @@ async def student(ctx: Ctx) -> dict[str, Any]:
             {"when": p["confirmed_at"], "amount": int(p["amount"] or 0),
              "months": p.get("spanned_months_label") or p["target_period_label"]}
             for p in reversed(await database.list_payment_history(sid))
+            if p.get("kind") not in ("waive", "waive_revert")  # closed without money
         ][:30],
         "start": None if is_reserve(row) else _start_view(await start_date.load(sheets(), row)),
         "invite": {

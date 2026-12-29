@@ -1030,6 +1030,9 @@ AUDIT_TOPIC_DELETED = "🗑 Dars mavzusi o'chirildi"
 AUDIT_HOLIDAY = "🎉 Bayram / dars qoldirildi"
 AUDIT_ANNOUNCEMENT = "📢 E'lon yuborildi"
 AUDIT_DEBT_NOTICE = "🔔 Qarz eslatmasi yuborildi"
+# Not money: an Admin closed a debt (or took that closing back).
+AUDIT_DEBT_CLOSED = "✅ Qarz yopildi (to'lovsiz)"
+AUDIT_DEBT_CLOSE_REVERTED = "↩️ Qarz yopish bekor qilindi"
 
 
 async def resolve_audit_actor(
@@ -4883,6 +4886,15 @@ async def reconcile_all_student_debts(sheets: Any = None) -> dict[str, Any]:
 
 _PERIOD_COLUMNS = ("period_start_date", "period_end_date", "spanned_months_label")
 _PERIOD_SCHEMA_READY: set[str] = set()
+_LEDGER_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("kind", "TEXT NOT NULL DEFAULT ''"),  # "" payment/revert, waive, waive_revert, revert
+    ("cycle_title", "TEXT NOT NULL DEFAULT ''"),
+    ("due_amount", "INTEGER NOT NULL DEFAULT 0"),  # the month's full price when paid
+    ("op_id", "TEXT NOT NULL DEFAULT ''"),  # rows of one payment share it
+    ("receipt_id", "INTEGER NOT NULL DEFAULT 0"),
+    ("reverted_at", "TEXT NOT NULL DEFAULT ''"),
+    ("reverted_by", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 async def _migrate_period_span_schema(db: aiosqlite.Connection) -> None:
@@ -4907,6 +4919,11 @@ async def _migrate_period_span_schema(db: aiosqlite.Connection) -> None:
             await db.execute(
                 "ALTER TABLE payment_history ADD COLUMN legacy_debt_id INTEGER NOT NULL DEFAULT 0;"
             )
+        if table == "payment_history":
+            # ↩️ What the row paid, so it can be cancelled on its own.
+            for col, spec in _LEDGER_COLUMNS:
+                if col not in cols:
+                    await db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {spec};")
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS cycle_periods (
@@ -5131,6 +5148,11 @@ async def add_payment_history(
     period_end_date: str = "",
     spanned_months_label: str = "",
     legacy_debt_id: int = 0,
+    kind: str = "",
+    cycle_title: str = "",
+    due_amount: int = 0,
+    op_id: str = "",
+    receipt_id: int = 0,
 ) -> dict[str, Any]:
     """Appends one ledger row; confirmed_at is DD.MM.YYYY HH:MM (Asia/Tashkent).
     period_* = the exact lesson range (DD.MM.YYYY) the payment covers;
@@ -5145,8 +5167,9 @@ async def add_payment_history(
             INSERT INTO payment_history (
                 student_id, student_name, group_name, amount, target_period_label,
                 confirmed_at, confirmed_by_name, confirmed_by_role, created_ts,
-                period_start_date, period_end_date, spanned_months_label, legacy_debt_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                period_start_date, period_end_date, spanned_months_label, legacy_debt_id,
+                kind, cycle_title, due_amount, op_id, receipt_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 str(student_id).strip(),
@@ -5162,6 +5185,11 @@ async def add_payment_history(
                 (period_end_date or "").strip(),
                 (spanned_months_label or "").strip(),
                 int(legacy_debt_id or 0),
+                str(kind or ""),
+                str(cycle_title or "").strip(),
+                int(due_amount or 0),
+                str(op_id or ""),
+                int(receipt_id or 0),
             ),
         )
         await db.commit()
@@ -5187,12 +5215,92 @@ async def list_payment_history(
             return [dict(r) for r in await cur.fetchall()]
 
 
-async def list_recent_payments(limit: int = 5000) -> list[dict[str, Any]]:
-    """The newest ledger rows of everybody (newest first)."""
+async def mark_payment_rows_reverted(
+    student_id: str,
+    actor_name: str,
+    *,
+    row_ids: Optional[list[int]] = None,
+    cycle_title: str = "",
+    legacy_debt_id: int = 0,
+) -> int:
+    """Stamps who cancelled the payment rows and when (nothing is deleted):
+    the given rows, or every row of one month / one old-debt row. Returns how
+    much of them was a closed debt, not money."""
+    if row_ids is not None:
+        if not row_ids:
+            return 0
+        where = "id IN (%s)" % ",".join("?" for _ in row_ids)
+        args: list[Any] = [int(i) for i in row_ids]
+    elif cycle_title:
+        where, args = "cycle_title = ?", [str(cycle_title).strip()]
+    elif legacy_debt_id:
+        where, args = "legacy_debt_id = ?", [int(legacy_debt_id)]
+    else:
+        return 0
+    where = f"student_id = ? AND reverted_at = '' AND amount > 0 AND {where}"
+    args = [str(student_id).strip(), *args]
+    async with db_connect(DB_PATH) as db:
+        await _migrate_period_span_schema(db)
+        async with db.execute(
+            f"SELECT COALESCE(SUM(amount), 0) FROM payment_history WHERE kind = 'waive' AND {where};", args
+        ) as cur:
+            waived = int((await cur.fetchone())[0])
+        await db.execute(
+            f"UPDATE payment_history SET reverted_at = ?, reverted_by = ? WHERE {where};",
+            [now_tashkent().isoformat(), (actor_name or "").strip(), *args],
+        )
+        await db.commit()
+    return waived
+
+
+async def reverse_legacy_debt_payment(debt_id: int, amount: int) -> Optional[dict[str, Any]]:
+    """Gives ``amount`` of a paid / partly paid old month back to the debt."""
     async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE;")
+        async with db.execute("SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)) as cur:
+            row = await cur.fetchone()
+        if not row:
+            await db.rollback()
+            return None
+        is_paid = bool(int(row["is_paid"] or 0))
+        original = int(row["original_amount"] or 0) or int(row["amount"] or 0)
+        paid = int(row["paid_amount"] or 0) or (original if is_paid else 0)
+        back = min(max(0, int(amount or 0)), paid)
+        remaining = (0 if is_paid else int(row["amount"] or 0)) + back
+        await db.execute(
+            "UPDATE legacy_debts SET is_paid = 0, paid_at = '', amount = ?, original_amount = ?, "
+            "paid_amount = ? WHERE id = ?;",
+            (remaining, original, paid - back, int(debt_id)),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM legacy_debts WHERE id = ?;", (int(debt_id),)) as cur:
+            return dict(await cur.fetchone())
+
+
+async def list_confirmed_receipts(student_id: str) -> list[dict[str, Any]]:
+    """Confirmed receipts that paid (or credited advance to) this student."""
+    sid = str(student_id or "").strip()
+    async with db_connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _ensure_receipt_tables(db)
         async with db.execute(
-            "SELECT * FROM payment_history ORDER BY created_ts DESC, id DESC LIMIT ?;", (int(limit),)
+            "SELECT * FROM payment_receipts WHERE status = 'confirmed' AND "
+            "(student_id = ? OR instr(COALESCE(children, ''), ?) > 0) ORDER BY id;",
+            (sid, f'"{sid}"'),
+        ) as cur:
+            return [row for r in await cur.fetchall() if (row := _receipt_row(r))]
+
+
+async def list_recent_payments(limit: int = 5000) -> list[dict[str, Any]]:
+    """The newest money rows of everybody (newest first); debts an Admin closed
+    without money (kind "waive") are not payments."""
+    async with db_connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _migrate_period_span_schema(db)
+        async with db.execute(
+            "SELECT * FROM payment_history WHERE kind NOT IN ('waive', 'waive_revert') "
+            "ORDER BY created_ts DESC, id DESC LIMIT ?;", (int(limit),)
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
@@ -6187,6 +6295,18 @@ async def record_cycle_fee_charge(
         )
         await db.commit()
         return cursor.rowcount == 1
+
+
+async def get_cycle_fee_charge(group_name: str, cycle_title: str, student_id: str) -> int:
+    """What the student was charged for this cycle; 0 when not recorded."""
+    async with db_connect(DB_PATH) as db:
+        await _ensure_cycle_fee_tables(db)
+        async with db.execute(
+            "SELECT amount FROM cycle_fee_charges WHERE group_key = ? AND cycle_title = ? AND student_id = ?;",
+            (_lesson_key(group_name), str(cycle_title or "").strip(), str(student_id or "").strip()),
+        ) as cursor:
+            row = await cursor.fetchone()
+    return int(row[0] or 0) if row else 0
 
 
 async def has_cycle_fee_charge(group_name: str, cycle_title: str, student_id: str) -> bool:

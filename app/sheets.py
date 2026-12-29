@@ -9362,6 +9362,25 @@ class SheetsManager:
             self._cycle_snapshot_cache.clear()
             return True
 
+    def clear_partial_payment_cell(self, student_id: str, group_name: str, cycle_title: str) -> bool:
+        """A cancelled partial payment: the To'lov cell reads unpaid again."""
+        with self._lock:
+            located = self._locate_student_cycle(
+                student_id, group_name, cycle_title=cycle_title, prefer_paid=False
+            )
+            if not located:
+                return False
+            target_ws, target_cycle, student_row, _ = located
+            cell = f"{_col_letter(target_cycle['tolov_col_idx'])}{student_row['row_idx'] + 1}"
+            self._retry_sheets_op(target_ws.update, cell, [["To'lanmagan"]], value_input_option="RAW")
+            self._cycle_snapshot_cache.clear()
+            return True
+
+    async def a_clear_partial_payment(self, student_id: str, group_name: str, cycle_title: str) -> bool:
+        return await asyncio.to_thread(
+            self.clear_partial_payment_cell, student_id, group_name, cycle_title
+        )
+
     PAYMENT_HISTORY_SHEET = "Tolov_Tarixi"
     PAYMENT_HISTORY_HEADERS = [
         "ID", "Talaba_ID", "F.I.O.", "Guruh", "Summa", "Davr",

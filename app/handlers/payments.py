@@ -55,6 +55,7 @@ from app.database import (
     AUDIT_PAYMENT_PARTIAL,
     AUDIT_PAYMENT_REVERTED,
     clear_partial_payment,
+    mark_payment_rows_reverted,
     set_partial_payment,
     get_partial_payment,
     get_legacy_debts,
@@ -1710,6 +1711,9 @@ async def _record_history(
     amount: int,
     period_label: str,
     span: Optional[dict[str, Any]] = None,
+    cycle_title: str = "",
+    due: int = 0,
+    kind: str = "",
 ) -> None:
     """📜 To'lov tarixi row (SQLite + Tolov_Tarixi sheet); never raises.
     span = {"start", "end"}: the exact lesson range the payment covers."""
@@ -1735,6 +1739,9 @@ async def _record_history(
         sheets=get_sheets_manager(),
         period_start=(span or {}).get("start"),
         period_end=(span or {}).get("end"),
+        cycle_title=cycle_title,
+        due_amount=due,
+        kind=kind,
     )
 
 
@@ -1835,6 +1842,10 @@ async def execute_payment_confirmation(
     if not ok:
         return {"ok": False, "reason": "sheets_failed", "amount": 0}
     await clear_partial_payment(student_id, cycle_title)
+    waived = 0  # part of the month that was closed without money
+    if revert:
+        waived = await mark_payment_rows_reverted(student_id, actor_name, cycle_title=cycle_title)
+        amount = max(0, amount - waived)
     if not revert and already_paid:
         # Earlier installments were already logged as AUDIT_PAYMENT_PARTIAL.
         amount = max(0, amount - already_paid)
@@ -1857,7 +1868,16 @@ async def execute_payment_confirmation(
         -amount if revert else amount,
         fin_ft("hist_revert_label", "latn", period=history_label) if revert else history_label,
         span=span,
+        cycle_title=cycle_title,
+        due=_cycle_due_amount(cycle, monthly_fee),
+        kind="revert" if revert else "",
     )
+    if waived:
+        await _record_history(
+            actor_id, actor_name, student_id, student_name, group_name, -waived,
+            fin_ft("hist_revert_label", "latn", period=history_label),
+            span=span, cycle_title=cycle_title, kind="waive_revert",
+        )
     await sync_student_debt_everywhere(
         student_id, sheets=sheets, reason="payment reverted" if revert else "payment confirmed"
     )
@@ -1968,6 +1988,8 @@ async def cb_payment_confirm(callback: CallbackQuery, state: FSMContext) -> None
             confirmed_amount,
             history_label,
             span=span,
+            cycle_title=cycle_title,
+            due=_cycle_due_amount(cycle, monthly_fee),
         )
 
         await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment confirmed")
@@ -2252,7 +2274,7 @@ async def execute_partial_payment(
     span = await _resolve_cycle_span(group_name, ctx["cycle"])
     await _record_history(
         actor_id, actor_name, student_id, student_name, group_name, amount, history_label,
-        span=span,
+        span=span, cycle_title=cycle_title, due=due,
     )
     await _notify_partial_payment(
         bot,
@@ -2348,6 +2370,8 @@ async def execute_partial_payment_edit(
         group_name,
         new_paid - old_paid,
         f"{_format_cycle_display_title(ctx['cycle'], 'latn')} (tuzatish)",
+        cycle_title=cycle_title,
+        due=due,
     )
     await _notify_partial_payment(
         bot,
@@ -2934,23 +2958,23 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer(t("error_generic", lang), show_alert=True)
         return
     await clear_partial_payment(student_id, cycle_title)
-
-    await log_audit_event(
-        actor_id=user_id,
-        action=AUDIT_PAYMENT_REVERTED,
-        target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
-        amount=(
-            int(cycle["prorated_amount"])
-            if cycle.get("prorated_amount")
-            else (int(monthly_fee) if monthly_fee is not None else _get_default_monthly_fee())
-        ),
-        details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
-        actor_name=callback.from_user.full_name or "",
+    waived = await mark_payment_rows_reverted(
+        student_id, callback.from_user.full_name or "", cycle_title=cycle_title
     )
     reverted_amount = (
         int(cycle["prorated_amount"])
         if cycle.get("prorated_amount")
         else (int(monthly_fee) if monthly_fee is not None else _get_default_monthly_fee())
+    )
+    reverted_amount = max(0, reverted_amount - waived)
+
+    await log_audit_event(
+        actor_id=user_id,
+        action=AUDIT_PAYMENT_REVERTED,
+        target=f"{student_name} ({student_id}) | {group_name} | {cycle_title}",
+        amount=reverted_amount,
+        details=f"Talaba: {student_name}; Guruh: {group_name}; Sikl: {cycle_title}",
+        actor_name=callback.from_user.full_name or "",
     )
     span = await _resolve_cycle_span(group_name, cycle)
     await _record_history(
@@ -2962,7 +2986,15 @@ async def cb_payment_revert(callback: CallbackQuery, state: FSMContext) -> None:
         -reverted_amount,
         fin_ft("hist_revert_label", "latn", period=_format_cycle_display_title(cycle, "latn")),
         span=span,
+        cycle_title=cycle_title,
+        kind="revert",
     )
+    if waived:
+        await _record_history(
+            user_id, callback.from_user.full_name or "", student_id, student_name, group_name, -waived,
+            fin_ft("hist_revert_label", "latn", period=_format_cycle_display_title(cycle, "latn")),
+            span=span, cycle_title=cycle_title, kind="waive_revert",
+        )
 
     await sync_student_debt_everywhere(student_id, sheets=sheets, reason="payment reverted")
     student = await sheets.a_get_student_by_id(student_id)
@@ -3140,6 +3172,11 @@ async def deliver_revert_notice(bot: Any, actor_id: int, payload: dict[str, Any]
     if not student:
         return
     span = payload.get("span") or {}
+    if kind == "payment":
+        from app.services import payment_ops
+
+        await payment_ops.send_revert_notice(bot, student, payload, actor_id)
+        return
     if kind == "legacy":
         await debt_queue.send_old_debt_revert_notice(
             bot, student, str(payload.get("group_name") or student.get("Guruh") or ""),

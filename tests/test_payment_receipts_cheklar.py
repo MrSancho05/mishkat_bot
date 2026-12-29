@@ -425,9 +425,9 @@ def test_ocr_parse_amount_date_and_old_flag():
 
 
 def test_admin_card_and_family_view_have_receipt_button():
-    from app.keyboards import student_actions_kb
+    from app.keyboards import student_payments_menu_kb
 
-    kb = student_actions_kb("RC-KB", "O'qiyapti", "latn", has_device=True)
+    kb = student_payments_menu_kb("RC-KB", "latn")
     datas = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "rcpt:start:RC-KB" in datas
     entry = H.entry_kb([{"Talaba_ID": "A1", "F.I.O.": "Ali"}, {"Talaba_ID": "B2", "F.I.O.": "Vali"}])

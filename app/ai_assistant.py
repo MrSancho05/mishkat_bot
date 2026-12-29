@@ -170,7 +170,6 @@ TEXTS: dict[str, dict[str, str]] = {
             "✅ <b>{group}</b> — {date} mavzusi saqlandi. U 30 daqiqadan so‘ng "
             "avtomatik e’lon qilinadi."
         ),
-        "done_payment_revert": "↩️ <b>{student}</b> ({group}) — <b>{cycle}</b> to‘lovi bekor qilindi.",
         "done_topic_published": "✅ <b>{group}</b> — {date} mavzusi saqlandi va e’lon qilindi (yuborildi: {sent}).",
         "done_student_edit": "✅ <b>{student}</b>: {field} → <b>{value}</b>",
         "done_device_link": "📱 <b>{student}</b> uchun qurilmaga ulash havolasi:\n<code>{link}</code>",
@@ -253,7 +252,6 @@ TEXTS: dict[str, dict[str, str]] = {
             "✅ <b>{group}</b> — {date} мавзуси сақланди. У 30 дақиқадан сўнг "
             "автоматик эълон қилинади."
         ),
-        "done_payment_revert": "↩️ <b>{student}</b> ({group}) — <b>{cycle}</b> тўлови бекор қилинди.",
         "done_topic_published": "✅ <b>{group}</b> — {date} мавзуси сақланди ва эълон қилинди (юборилди: {sent}).",
         "done_student_edit": "✅ <b>{student}</b>: {field} → <b>{value}</b>",
         "done_device_link": "📱 <b>{student}</b> учун қурилмага улаш ҳаволаси:\n<code>{link}</code>",
@@ -490,6 +488,23 @@ _last_group: dict[int, tuple[float, str]] = {}
 def remember_group(user_id: int, group_name: str) -> None:
     if group_name:
         _last_group[user_id] = (_time.monotonic(), str(group_name))
+
+
+# user_id -> (monotonic ts, student id): the student just talked about, for
+# "qolganini yopib qo'y" / "shu to'lovni bekor qil".
+_last_student: dict[int, tuple[float, str]] = {}
+
+
+def remember_student(user_id: int, student_id: str) -> None:
+    if student_id:
+        _last_student[user_id] = (_time.monotonic(), str(student_id))
+
+
+def last_student(user_id: int) -> str:
+    entry = _last_student.get(user_id)
+    if not entry or _time.monotonic() - entry[0] > MEMORY_TTL_SECONDS:
+        return ""
+    return entry[1]
 
 
 def last_group(user_id: int) -> str:
@@ -865,7 +880,10 @@ async def _match_student(
             or str(s.get("Sobiq_Guruh") or "").strip().lower() == g_key
         ]
         students = scoped or students
-    return _fuzzy_pick(query, students)
+    student, err = _fuzzy_pick(query, students)
+    if student:
+        remember_student(ctx.user_id, str(student.get("Talaba_ID") or ""))
+    return student, err
 
 
 def _parse_lesson_date(raw: str) -> Optional[date]:
@@ -1939,7 +1957,9 @@ async def tool_prepare_attendance(
 async def tool_prepare_payment_revert(
     ctx: ToolContext, student: str = "", group: str = "", cycle: str = ""
 ) -> dict[str, Any]:
-    from app.handlers.payments import _fetch_full_cycle_history_sync
+    """Draft cancelling the latest payment still in force (partial or full,
+    receipt, manual or a closed debt); ``cycle`` picks an older one by month."""
+    from app.services import payment_ops
 
     grp_name = ""
     if group:
@@ -1947,32 +1967,78 @@ async def tool_prepare_payment_revert(
         if not grp:
             return err
         grp_name = grp["Guruh_Nomi"]
-    stu, err = await _match_student(ctx, student, grp_name)
+    stu, err = await _match_student(ctx, student or last_student(ctx.user_id), grp_name)
     if not stu:
         return err
-    grp_name = grp_name or str(stu.get("Guruh") or "").strip()
-    if grp_name.strip().lower() not in await ctx.group_names_lower():
+    allowed = await ctx.group_names_lower()
+    own_group = str(stu.get("Guruh") or "").strip()
+    if ctx.role != "admin" and (grp_name or own_group).strip().lower() not in allowed:
         return {"error": "group_not_allowed"}
-    cycles = await asyncio.to_thread(_fetch_full_cycle_history_sync, grp_name, str(stu["Talaba_ID"]))
-    paid = [c for c in cycles if c.get("is_paid")]
-    if not paid:
-        return {"error": "no_paid_cycle", "student": stu.get("F.I.O.")}
+    sid = str(stu["Talaba_ID"])
+    payments = await payment_ops.visible_payments(ctx.user_id, sid)
     if cycle:
         q = _norm(cycle)
-        chosen = next((c for c in paid if q in _norm(c.get("cycle_title"))), None)
-        if chosen is None:
-            return {"error": "cycle_not_found", "paid_cycles": [c["cycle_title"] for c in paid]}
-    else:
-        paid.sort(key=lambda c: int(c.get("cycle_number") or 0))
-        chosen = paid[-1]
+        payments = [
+            p for p in payments
+            if q in _norm(p.period("latn"))
+            or any(q in _norm(part.title) for part in p.parts)
+        ]
+    if not payments:
+        return {
+            "error": "no_active_payment",
+            "student": stu.get("F.I.O."),
+            "say": payment_ops.tx("no_payment", ctx.lang, name=str(stu.get("F.I.O.") or "")),
+        }
+    chosen = payments[0]
     payload = {
-        "student_id": str(stu["Talaba_ID"]),
+        "student_id": sid,
         "student_name": str(stu.get("F.I.O.") or ""),
-        "group": grp_name,
-        "cycle_title": chosen["cycle_title"],
-        "amount": int(chosen.get("prorated_amount") or 0),
+        "group": own_group if own_group.lower() in allowed else "",
+        "key": chosen.key,
+        "amount": chosen.amount,
+        "period": {lang: chosen.period(lang) for lang in payment_ops.LANGS},
+        "when": chosen.when,
+        "waive": chosen.waive,
     }
     return await _make_draft(ctx, "payment_revert", payload)
+
+
+async def tool_prepare_debt_close(
+    ctx: ToolContext, student: str = "", group: str = ""
+) -> dict[str, Any]:
+    """Admin only: draft marking the whole remaining debt as fully paid."""
+    from app.handlers.payments import _is_admin
+    from app.services import payment_ops
+
+    if ctx.role != "admin" or not await _is_admin(ctx.user_id):
+        return {"error": "admin_only", "say": payment_ops.tx("no_permission", ctx.lang)}
+    grp_name = ""
+    if group:
+        grp, err = await _match_group(ctx, group)
+        if not grp:
+            return err
+        grp_name = grp["Guruh_Nomi"]
+    stu, err = await _match_student(ctx, student or last_student(ctx.user_id), grp_name)
+    if not stu:
+        return err
+    sid = str(stu["Talaba_ID"])
+    account, parts = await payment_ops.close_plan(sid)
+    total = sum(p.amount for p in parts)
+    if total <= 0:
+        return {
+            "error": "no_debt",
+            "student": account.name,
+            "say": payment_ops.tx("no_debt", ctx.lang, name=account.name),
+        }
+    own_group = str(stu.get("Guruh") or "").strip()
+    payload = {
+        "student_id": sid,
+        "student_name": account.name,
+        "group": own_group if own_group.lower() in await ctx.group_names_lower() else "",
+        "amount": total,
+        "period": {lang: payment_ops.parts_period(parts, lang) for lang in payment_ops.LANGS},
+    }
+    return await _make_draft(ctx, "debt_close", payload)
 
 
 async def tool_prepare_student_edit(
@@ -3103,14 +3169,17 @@ async def tool_get_student_payment_history(
                 {
                     "date_time": r.get("confirmed_at"),
                     "amount": f"{_fmt_money(abs(int(r.get('amount') or 0)))} so'm"
-                    + (" (bekor qilindi)" if int(r.get("amount") or 0) < 0 else ""),
+                    + (" (bekor qilindi)" if int(r.get("amount") or 0) < 0 else "")
+                    + (" (to‘lovsiz yopilgan)" if r.get("kind") in payment_history.WAIVE_KINDS else ""),
                     "settled": r.get("target_period_label"),
                     "period": _history_period_text(r, ctx.lang),
                     "confirmed_by": f"{r.get('confirmed_by_name') or ''} ({r.get('confirmed_by_role') or ''})",
                 }
                 for r in rows
             ],
-            "total_paid": f"{_fmt_money(max(0, sum(int(r.get('amount') or 0) for r in all_rows)))} so'm",
+            "total_paid": _fmt_money(max(0, sum(
+                int(r.get("amount") or 0) for r in all_rows if r.get("kind") not in payment_history.WAIVE_KINDS
+            ))) + " so'm",
             "records": len(all_rows),
         })
     if not result:
@@ -3782,7 +3851,8 @@ TOOLS: dict[str, tuple[set[str], str, dict[str, Any], ToolFn]] = {
     ),
     "prepare_payment_confirmation": (_BOTH, "DRAFT recording a student's payment for an unpaid cycle (oldest if omitted). FIFO: when the student has old unpaid months (legacy / earlier cycles) the payment ALWAYS closes the oldest month first ('1-eski oy') and the current month stays locked until old debt is 0 — the tool then returns a payment_fifo draft. amount = the sum actually paid in UZS when the user names one ('Ali 300 ming to'ladi' -> amount '300 ming'): less than the remaining debt = PARTIAL payment (Qisman to'lov), otherwise full payment. Omit amount for a full payment.", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student"]), tool_prepare_payment_confirmation),
     "prepare_partial_payment_edit": (_BOTH, "DRAFT CORRECTING (overwriting) an existing partial payment ('Alining qisman to'lovini 350 mingga o'zgartir', 'Alining to'lovini 350 qilib o'zgartir'): amount = the NEW total paid sum exactly as said; remaining = monthly fee - amount (fully paid when nothing remains).", _schema({"student": _S, "group": _S, "cycle": _S, "amount": _S}, ["student", "amount"]), tool_prepare_partial_payment_edit),
-    "prepare_payment_revert": (_BOTH, "DRAFT reverting (cancelling) a confirmed payment of a paid cycle (latest if omitted).", _schema({"student": _S, "group": _S, "cycle": _S}, ["student"]), tool_prepare_payment_revert),
+    "prepare_payment_revert": (_BOTH, "DRAFT cancelling a student's latest payment: PARTIAL or full, receipt, manual or a debt the admin closed (\"to'lovini bekor qil\", \"oxirgi to'lovini qaytar\", \"отмени оплату\"). Always call it, never judge yourself whether a payment exists. `cycle` = month name, only when the user names an older month; `student` may be omitted for the student just discussed.", _schema({"student": _S, "group": _S, "cycle": _S}), tool_prepare_payment_revert),
+    "prepare_debt_close": (_ADMIN, "DRAFT closing the student's WHOLE remaining debt as fully paid without money (\"qolgan qarzini ham yopib yubor\", \"qarzini to'liq yop\", \"qolganini yopib qo'y\", \"закрой остаток долга\"). Not for money actually received (use the payment tools). `student` may be omitted for the student just discussed.", _schema({"student": _S, "group": _S}), tool_prepare_debt_close),
     "send_lesson_topic": (_BOTH, "DRAFT saving AND publishing a LESSON TOPIC with optional plan (broadcast with '📝 Mavzu:'). Homework goes to send_homework separately. Date DD.MM, 'bugun', 'kecha'.", _schema({"group": _S, "date": _S, "topic": _S, "plan": _S}, ["topic"]), tool_prepare_lesson_topic),
     "prepare_student_status": (_ADMIN, "DRAFT: action 'to_zaxira' (O'qimayapti) or 'restore' (O'qiyapti, target_group default former group).", _schema({"student": _S, "action": {"type": "string", "enum": ["to_zaxira", "restore"]}, "target_group": _S, "enroll_mode": {"type": "string", "enum": ["full", "new"]}}, ["student", "action"]), tool_prepare_student_status),
     "prepare_student_edit": (_ADMIN, "DRAFT editing one student field: F.I.O., Talaba_Tel, Talaba_TG, Otasi_FIO, Otasi_Tel, Onasi_FIO, Onasi_Tel.", _schema({"student": _S, "field": _S, "value": _S}, ["student", "field", "value"]), tool_prepare_student_edit),
@@ -3921,6 +3991,39 @@ def _get_client() -> Any:
     return _client
 
 
+# "Baxtiyorov Yusuf to'lovini bekor qil" / "...ning qolgan qarzini yopib yubor":
+# the two money commands are recognised without the model, so they always work.
+_APOS = "['‘’ʻʼ`´]?"
+_REVERT_COMMAND = re.compile(
+    r"^(?P<who>.*?)\s*(?:\b(?:oxirgi|охирги|shu|шу|qisman|қисман)\s+)*"
+    r"\b(?:to" + _APOS + r"lov|тўлов)(?:i|и)?(?:ni|ни)\s+(?:(?:ham|ҳам)\s+)?"
+    r"(?:bekor\s+qil(?:ing|in|ib\s+(?:yubor|ber)(?:ing)?)?|qaytar(?:ing|ib\s+(?:yubor|ber)(?:ing)?)?"
+    r"|бекор\s+қил(?:инг|ин|иб\s+(?:юбор|бер)(?:инг)?)?|қайтар(?:инг|иб\s+(?:юбор|бер)(?:инг)?)?)$",
+    re.IGNORECASE,
+)
+_CLOSE_VERB = (
+    r"(?:yop(?:ing|vor(?:ing)?|ib\s+(?:yubor|qo" + _APOS + r"y|ber|tashla)(?:ing|in)?)?"
+    r"|ёп(?:инг|вор(?:инг)?|иб\s+(?:юбор|қўй|бер|ташла)(?:инг|ин)?)?)"
+)
+_CLOSE_COMMAND = re.compile(
+    r"^(?P<who>.*?)\s*(?:\b(?:qolgan|қолган)\s+)?\b(?:qarz(?:i|lari)?(?:ni)?|қарз(?:и|лари)?(?:ни)?"
+    r"|qolganini|қолганини)\s+(?:(?:ham|ҳам|to" + _APOS + r"liq|тўлиқ)\s+)*" + _CLOSE_VERB + r"$",
+    re.IGNORECASE,
+)
+
+
+def parse_money_command(text: str) -> Optional[tuple[str, str]]:
+    """("revert" | "close", student name or "") for the two commands above."""
+    clean = " ".join(str(text or "").split()).strip(" .!")
+    clean = re.sub(r"^(?:iltimos|илтимос)[,\s]+|[,\s]+(?:iltimos|илтимос)$", "", clean, flags=re.IGNORECASE)
+    for kind, pattern in (("revert", _REVERT_COMMAND), ("close", _CLOSE_COMMAND)):
+        match = pattern.match(clean)
+        if match:
+            who = re.sub(r"(?:ning|нинг)$", "", match.group("who").strip(" ,"), flags=re.IGNORECASE)
+            return kind, who.strip()
+    return None
+
+
 def _system_prompt(ctx: ToolContext) -> str:
     now = now_tashkent()
     if ctx.role == "admin":
@@ -3928,7 +4031,8 @@ def _system_prompt(ctx: ToolContext) -> str:
             "ADMIN: full read access to the whole center; write actions only as drafts. "
             "👁 Kuzatuvchi (observer) management: list_observers, prepare_observer_invite "
             "('Kuzatuvchi havolasi'), prepare_observer_assign ('Alini kuzatuvchi qil'), "
-            "prepare_observer_remove."
+            "prepare_observer_remove. Cancel a payment (partial ones too): "
+            "prepare_payment_revert. 'Qolgan qarzini yopib yubor': prepare_debt_close."
         )
     elif ctx.role == "teacher":
         scope = (
@@ -3973,6 +4077,8 @@ def _system_prompt(ctx: ToolContext) -> str:
         )
     remembered = last_group(ctx.user_id)
     memory_line = f"Last group in this conversation: {remembered}.\n" if remembered else ""
+    if ctx.role in _BOTH and last_student(ctx.user_id):
+        memory_line += f"Last student in this conversation (ID): {last_student(ctx.user_id)}.\n"
     return (
         "You are the internal work assistant of Mishkat NTM "
         "(an education center in Uzbekistan) inside its Telegram bot.\n"
@@ -4419,6 +4525,7 @@ _CARD_TITLES: dict[str, tuple[str, str]] = {
     "payment_partial_edit": ("✏️ <b>Qisman to‘lovni o‘zgartirish</b>", "✏️ <b>Қисман тўловни ўзгартириш</b>"),
     "money_choice": ("💬 <b>Summani aniqlang</b>", "💬 <b>Суммани аниқланг</b>"),
     "payment_revert": ("↩️ <b>To‘lovni bekor qilish</b>", "↩️ <b>Тўловни бекор қилиш</b>"),
+    "debt_close": ("✅ <b>Qarzni to‘liq yopish</b>", "✅ <b>Қарзни тўлиқ ёпиш</b>"),
     "to_zaxira": ("⏸ <b>Talabani Zaxiraga o‘tkazish</b>", "⏸ <b>Талабани Захирага ўтказиш</b>"),
     "restore": ("▶️ <b>Talabani darsga tiklash</b>", "▶️ <b>Талабани дарсга тиклаш</b>"),
     "lead": ("📞 <b>Lid bilan bog‘lanildi</b>", "📞 <b>Лид билан боғланилди</b>"),
@@ -4520,7 +4627,21 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
     if action == "schedule":
         lines += [group_line, *_schedule_change_lines(payload["old"], payload["new"], lang)]
         lines += _schedule_plan_lines(payload.get("plan") or {}, lang)
-    elif action in {"payment", "payment_revert"}:
+    elif action in {"payment_revert", "debt_close"}:
+        from app.services import payment_ops
+        from app.services.fin_texts import money as fin_money
+
+        script = "cyrl" if cy else "latn"
+        period = (payload.get("period") or {}).get(script) or payload.get("cycle_title") or "—"
+        lines += [student_line, group_line, payment_ops.tx("line_period", lang, period=esc(str(period)))]
+        if action == "debt_close":
+            lines.append(payment_ops.tx("closed_amount", lang, amount=fin_money(payload.get("amount"), lang)))
+        else:
+            lines.append(payment_ops.tx("line_amount", lang, amount=fin_money(payload.get("amount"), lang)))
+            lines.append(payment_ops.tx("line_date", lang, when=esc(str(payload.get("when") or "—"))))
+            if payload.get("waive"):
+                lines.append(payment_ops.tx("line_waive", lang))
+    elif action == "payment":
         lines += [student_line, group_line, f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>"]
         if int(payload.get("amount") or 0) > 0:
             lines.append(f"{tr('lbl_amount', lang)}: <b>{_fmt_money(payload['amount'])} so'm</b>")
@@ -4956,6 +5077,7 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "payment_partial_edit": _BOTH,
     "money_choice": _BOTH,
     "payment_revert": _BOTH,
+    "debt_close": _ADMIN,
     "topic": _BOTH,
     "to_zaxira": _BOTH,
     "restore": _BOTH,
@@ -5017,7 +5139,7 @@ _EXTRA_EXECUTORS: dict[str, str] = {
 
 _STUDENT_ACTIONS = {
     "payment_fifo", "family_link",
-    "payment", "payment_partial", "payment_partial_edit", "payment_revert", "to_zaxira", "student_edit", "device_link",
+    "payment", "payment_partial", "payment_partial_edit", "payment_revert", "debt_close", "to_zaxira", "student_edit", "device_link",
     "student_transfer", "student_delete",
 }
 
@@ -5176,7 +5298,20 @@ async def _execute_draft_inner(
         )
         return tr("done_schedule", lang, group=esc(group_name), sent=sent)
 
-    if action in {"payment", "payment_revert"}:
+    if action in {"payment_revert", "debt_close"}:
+        from app.services import payment_ops
+
+        sid = str(payload.get("student_id") or "")
+        remember_student(actor_id, sid)
+        if action == "debt_close":
+            result = await payment_ops.close_debt(actor_id, actor_name, sid, payload.get("amount"))
+            return payment_ops.close_text(result, lang)
+        result = await payment_ops.revert_payment(
+            bot, actor_id, actor_name, sid, str(payload.get("key") or ""), payload.get("amount")
+        )
+        return payment_ops.revert_text(result, lang)
+
+    if action == "payment":
         from app.handlers.payments import execute_payment_confirmation
 
         result = await execute_payment_confirmation(
@@ -5186,15 +5321,13 @@ async def _execute_draft_inner(
             group_name,
             str(payload["student_id"]),
             str(payload["cycle_title"]),
-            revert=action == "payment_revert",
         )
         if not result["ok"]:
             if result.get("notice"):
                 return str(result["notice"])
             return tr("exec_failed", lang, reason=esc(result["reason"]))
-        key = "done_payment_revert" if action == "payment_revert" else "done_payment"
         return tr(
-            key,
+            "done_payment",
             lang,
             student=esc(str(payload["student_name"])),
             group=esc(group_name),

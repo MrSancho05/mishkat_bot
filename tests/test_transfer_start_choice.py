@@ -77,7 +77,7 @@ class Env:
         monkeypatch.setattr(H, "get_user_lang", AsyncMock(return_value="latn"))
         monkeypatch.setattr(H, "schedule_group_initial_notice", lambda *_a: None)
         monkeypatch.setattr(H, "_format_student_card", lambda *_a, **_k: "CARD")
-        monkeypatch.setattr(H, "_student_actions_kb_async", AsyncMock(return_value=None))
+        monkeypatch.setattr(H, "student_actions_kb", lambda *_a: None)
         self.shown = []
 
         async def edit_text(text, reply_markup=None, **_kw):

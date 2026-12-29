@@ -7,9 +7,12 @@ SQLite (payment_history) and mirrored best-effort to the Tolov_Tarixi sheet.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import html
 import logging
-from typing import Any, Optional
+import secrets
+from typing import Any, Iterator, Optional
 
 from app import database
 from app.services.fin_texts import ft, money, role_name
@@ -17,6 +20,26 @@ from app.services.fin_texts import ft, money, role_name
 logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 10
+WAIVE_KINDS = ("waive", "waive_revert")
+
+# (op_id, receipt_id): every row written inside belongs to one payment.
+_OPERATION: contextvars.ContextVar[tuple[str, int]] = contextvars.ContextVar("payment_op", default=("", 0))
+
+
+@contextlib.contextmanager
+def operation(op_id: str = "", receipt_id: int = 0) -> Iterator[str]:
+    """Groups the rows of one payment (several months) so that it is cancelled
+    as one. A nested block keeps the outer group."""
+    outer = _OPERATION.get()[0]
+    if outer:
+        yield outer
+        return
+    current = op_id or secrets.token_hex(6)
+    token = _OPERATION.set((current, int(receipt_id or 0)))
+    try:
+        yield current
+    finally:
+        _OPERATION.reset(token)
 
 
 async def actor_role_label(actor_id: Optional[int]) -> str:
@@ -49,6 +72,9 @@ async def record_payment(
     period_start: Any = None,
     period_end: Any = None,
     legacy_debt_id: int = 0,
+    kind: str = "",
+    cycle_title: str = "",
+    due_amount: int = 0,
 ) -> dict[str, Any]:
     """Appends the ledger row (SQLite first, then the Sheets mirror). Never raises.
     period_start / period_end: the exact lesson range the payment covers;
@@ -70,6 +96,11 @@ async def record_payment(
             period_end_date=fmt_date(p_end or p_start),
             spanned_months_label=spanned_months_label(p_start, p_end, "latn") if p_start else "",
             legacy_debt_id=int(legacy_debt_id or 0),
+            kind=kind,
+            cycle_title=cycle_title,
+            due_amount=int(due_amount or 0),
+            op_id=_OPERATION.get()[0],
+            receipt_id=_OPERATION.get()[1],
         )
     except Exception:
         logger.exception("payment_history write failed for %s", student_id)
@@ -138,7 +169,7 @@ async def render_history(
             )
         lines.append(line)
     all_rows = await database.list_payment_history(student_id)
-    total = sum(int(r.get("amount") or 0) for r in all_rows)
+    total = sum(int(r.get("amount") or 0) for r in all_rows if r.get("kind") not in WAIVE_KINDS)
     lines += ["", ft("hist_total", lang, total=money(max(0, total), lang))]
     if pages > 1:
         lines.append(ft("hist_page", lang, page=page + 1, pages=pages))

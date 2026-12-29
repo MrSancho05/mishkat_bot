@@ -1666,9 +1666,61 @@ def students_list_kb(
     return builder.as_markup()
 
 
+_CARD_MENU = {
+    # key: (latn, cyrl)
+    "payments": ("💳 To‘lovlar", "💳 Тўловлар"),
+    "links": ("🔗 Bog‘lash", "🔗 Боғлаш"),
+    "card": ("⬅️ Talaba kartasi", "⬅️ Талаба картаси"),
+}
+
+
+def _card_label(key: str, lang: str) -> str:
+    return _CARD_MENU[key][1 if lang == "cyrl" else 0]
+
+
 def student_actions_kb(
     student_id: str,
     current_status: str,
+    lang: str = "latn",
+) -> InlineKeyboardMarkup:
+    """👤 Talaba kartasi: 3 rows; the rest lives in 💳 To‘lovlar / 🔗 Bog‘lash."""
+    toggle_label = (
+        _lbl("toggle_status_to_inactive", lang)
+        if current_status == "O'qiyapti"
+        else _lbl("toggle_status_to_active", lang)
+    )
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        _btn(_card_label("payments", lang), f"stu_card:pay:{student_id}"),
+        _btn(_lbl("edit_info", lang), f"stu_act:edit:{student_id}"),
+    )
+    builder.row(
+        _btn(_card_label("links", lang), f"stu_card:link:{student_id}"),
+        _btn(toggle_label, f"stu_act:status:{student_id}"),
+    )
+    builder.row(
+        _btn(_lbl("delete_student", lang), f"stu_act:delete:{student_id}"),
+        _btn(t("btn_back", lang), "stu_act:back"),
+    )
+    return builder.as_markup()
+
+
+def student_payments_menu_kb(student_id: str, lang: str = "latn") -> InlineKeyboardMarkup:
+    from app.services.fin_texts import ft as fin_ft
+
+    builder = InlineKeyboardBuilder()
+    builder.row(_btn(fin_ft("hist_btn_admin", lang), f"phist:{student_id}:0:c"))
+    builder.row(_btn(t("btn_attach_receipt", lang), f"rcpt:start:{student_id}"))
+    builder.row(
+        _btn(_lbl("legacy_add", lang), f"stu_act:legacy_add:{student_id}"),
+        _btn(_lbl("legacy_list", lang), f"stu_act:legacy_list:{student_id}"),
+    )
+    builder.row(_btn(_card_label("card", lang), f"legacy:card:{student_id}"))
+    return builder.as_markup()
+
+
+def student_links_menu_kb(
+    student_id: str,
     lang: str = "latn",
     has_device: bool = False,
     has_family_links: bool = False,
@@ -1676,37 +1728,14 @@ def student_actions_kb(
     from app.services.fin_texts import ft as fin_ft
 
     builder = InlineKeyboardBuilder()
-    toggle_label = (
-        _lbl("toggle_status_to_inactive", lang)
-        if current_status == "O'qiyapti"
-        else _lbl("toggle_status_to_active", lang)
-    )
-    builder.row(
-        _btn(toggle_label, f"stu_act:status:{student_id}"),
-        _btn(_lbl("edit_info", lang), f"stu_act:edit:{student_id}"),
-    )
-    builder.row(
-        _btn(_lbl("legacy_add", lang), f"stu_act:legacy_add:{student_id}"),
-        _btn(_lbl("legacy_list", lang), f"stu_act:legacy_list:{student_id}"),
-    )
-    builder.row(
-        _btn(fin_ft("hist_btn_admin", lang), f"phist:{student_id}:0:c"),
-        _btn(fin_ft("fam_btn_link", lang), f"fam:start:{student_id}"),
-    )
+    top = [_btn(_lbl("show_links", lang), f"stu_act:links:{student_id}")]
+    if not has_device:
+        top.append(_btn(_lbl("attach_stu_device", lang), f"attach_stu_device:{student_id}"))
+    builder.row(*top)
+    builder.row(_btn(fin_ft("fam_btn_link", lang), f"fam:start:{student_id}"))
     if has_family_links:
         builder.row(_btn(fin_ft("fam_btn_manage", lang), f"fam:manage:{student_id}"))
-    builder.row(
-        _btn(t("btn_attach_receipt", lang), f"rcpt:start:{student_id}")
-    )
-    tail = [_btn(_lbl("show_links", lang), f"stu_act:links:{student_id}")]
-    if not has_device:
-        tail.append(
-            _btn(_lbl("attach_stu_device", lang), f"attach_stu_device:{student_id}")
-        )
-    tail.append(_btn(_lbl("delete_student", lang), f"stu_act:delete:{student_id}"))
-    for row in pair_buttons(tail):
-        builder.row(*row)
-    _nav_row(builder, lang=lang, back_cb="stu_act:back", cancel_cb="stu_act:cancel")
+    builder.row(_btn(_card_label("card", lang), f"legacy:card:{student_id}"))
     return builder.as_markup()
 
 

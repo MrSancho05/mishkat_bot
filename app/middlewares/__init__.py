@@ -334,6 +334,7 @@ SLOW_CALLBACK_PREFIXES: tuple[str, ...] = (
     "pay_confirm:",
     "pay_partial:",
     "pay_revert:",
+    "prev:yes:",
     "pay_pending_cancel:",
     "pay_fifo:",
     "phist:",

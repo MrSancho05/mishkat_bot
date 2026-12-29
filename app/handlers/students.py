@@ -58,6 +58,8 @@ from app.keyboards import (
     parent_batch_type_kb,
     step_nav_inline_kb,
     student_actions_kb,
+    student_links_menu_kb,
+    student_payments_menu_kb,
     student_add_method_kb,
     student_edit_fields_kb,
     student_root_menu_kb,
@@ -67,7 +69,7 @@ from app.keyboards import (
 from app.debt_view import format_total_debt_from_summary, format_uzs, get_group_monthly_fee
 from app.services.debt_queue import legacy_fifo_head
 from app.services.legacy_dates import analysis_block as legacy_analysis_block
-from app.services.period_span import span_from_row
+from app.services.period_span import span_from_row, spanned_months_label, to_date
 from app.locales import button_texts, format_full_weekdays, t
 from app.sheets import (
     COLOR_HEADER_GRAY,
@@ -1267,6 +1269,10 @@ async def _format_student_card_full(
         summary = await compute_student_debt_summary(
             str(student.get("Talaba_ID") or ""), student=student
         )
+        if not int(summary.get("total_debt_amount") or 0):
+            summary["fully_paid"] = bool(
+                await database.count_payment_history(str(student.get("Talaba_ID") or ""))
+            )
     except Exception:
         logger.exception("Debt summary failed for student card")
         summary = None
@@ -1291,8 +1297,21 @@ async def _format_student_card_full(
 
 
 def _summary_debt_labels(summary: dict[str, Any], lang: str) -> str:
-    """'NOYABR 2026 (Sikl #1); Avvalgi qarz: 2 oy' from the debt engine."""
-    parts = [str(x) for x in summary.get("unpaid_cycle_labels") or [] if str(x).strip()]
+    """'Noyabr 2026 (01.11 – 28.11); Avvalgi qarz: 2 oy' from the debt engine."""
+    from app.debt_view import format_cycle_title
+
+    spans = {}
+    for cycle in (summary.get("child") or {}).get("cycles") or []:
+        days = sorted(d for d in map(to_date, cycle.get("dates") or []) if d)
+        if days:
+            start, end = days[0], days[-1]
+            spans[str(cycle.get("title") or "").strip()] = (
+                f"{spanned_months_label(start, end, lang)} ({start:%d.%m} – {end:%d.%m})"
+            )
+    parts = [
+        spans.get(str(x).strip()) or html.unescape(format_cycle_title(str(x), lang))
+        for x in summary.get("unpaid_cycle_labels") or [] if str(x).strip()
+    ]
     cycle_months = int(summary.get("cycle_unpaid_months") or 0)
     if not parts and cycle_months > 0:
         parts.append(str(cycle_months))
@@ -1303,7 +1322,11 @@ def _summary_debt_labels(summary: dict[str, Any], lang: str) -> str:
             if lang == "cyrl"
             else f"Avvalgi qarz: {legacy_months} oy"
         )
-    return "; ".join(parts) if parts else "0"
+    if parts:
+        return "; ".join(parts)
+    if summary.get("fully_paid"):
+        return "✅ Тўлиқ тўланган" if lang == "cyrl" else "✅ To‘liq to‘langan"
+    return "0"
 
 
 def _format_student_card(
@@ -2753,11 +2776,10 @@ async def cb_attach_student_device_back(
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         await _format_student_card_full(student, lang, viewer_user_id=user_id),
-        reply_markup=await _student_actions_kb_async(
+        reply_markup=student_actions_kb(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
-            has_device=_student_has_device(student),
         ),
         parse_mode="HTML",
         disable_web_page_preview=True,
@@ -3417,11 +3439,10 @@ async def stu_mng_student_selected(
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         await _format_student_card_full(student, lang, viewer_user_id=user_id),
-        reply_markup=await _student_actions_kb_async(
+        reply_markup=student_actions_kb(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
-            has_device=_student_has_device(student),
         ),
         parse_mode="HTML",
         disable_web_page_preview=True,
@@ -3570,11 +3591,10 @@ async def stu_mng_action_clicked(callback: CallbackQuery, state: FSMContext) -> 
         ) if cap is not None else None
         await callback.message.edit_text(
             card_text,
-            reply_markup=with_undo(await _student_actions_kb_async(
+            reply_markup=with_undo(student_actions_kb(
                 sid,
                 new_status,
                 lang,
-                has_device=_student_has_device(student),
             ), token, lang),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -3687,11 +3707,10 @@ async def stu_edit_field_back(callback: CallbackQuery, state: FSMContext) -> Non
     await state.set_state(StudentManageStates.viewing_student)
     await callback.message.edit_text(
         _format_student_card(student, lang, viewer_user_id=user_id),
-        reply_markup=await _student_actions_kb_async(
+        reply_markup=student_actions_kb(
             sid,
             student.get("Status", "O'qiyapti"),
             lang,
-            has_device=_student_has_device(student),
         ),
         parse_mode="HTML",
         disable_web_page_preview=True,
@@ -3809,11 +3828,10 @@ async def stu_edit_new_group_selected(
         await state.set_state(StudentManageStates.viewing_student)
         await callback.message.edit_text(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=await _student_actions_kb_async(
+            reply_markup=student_actions_kb(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
-                has_device=_student_has_device(student),
             ),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -3911,11 +3929,10 @@ async def _finish_transfer(
     card_text = _format_student_card(updated_student, lang, viewer_user_id=user_id)
     await callback.message.edit_text(
         f"{admin_notice}\n\n{card_text}",
-        reply_markup=await _student_actions_kb_async(
+        reply_markup=student_actions_kb(
             new_student_id,
             updated_student.get("Status", "O'qiyapti"),
             lang,
-            has_device=_student_has_device(updated_student),
         ),
         parse_mode="HTML",
         disable_web_page_preview=True,
@@ -3945,11 +3962,10 @@ async def stu_edit_new_value_entered(message: Message, state: FSMContext) -> Non
     if student:
         await message.answer(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=await _student_actions_kb_async(
+            reply_markup=student_actions_kb(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
-                has_device=_student_has_device(student),
             ),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -3975,11 +3991,10 @@ async def stu_delete_cancelled(callback: CallbackQuery, state: FSMContext) -> No
     if student:
         await callback.message.edit_text(
             _format_student_card(student, lang, viewer_user_id=user_id),
-            reply_markup=await _student_actions_kb_async(
+            reply_markup=student_actions_kb(
                 sid,
                 student.get("Status", "O'qiyapti"),
                 lang,
-                has_device=_student_has_device(student),
             ),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -4104,6 +4119,46 @@ async def _resolve_student_fee(student_group: str, sobiq_group: str) -> int:
     return default_monthly_fee()
 
 
+async def _remember_card(state: FSMContext, sid: str, student: dict[str, Any]) -> None:
+    """The card's buttons work from here (⬅️ Orqaga returns to the group list)."""
+    await state.set_state(StudentManageStates.viewing_student)
+    await state.update_data(student_id=sid)
+    if not (await state.get_data()).get("group_name"):
+        await state.update_data(group_name=str(student.get("Guruh") or ""))
+
+
+@router.callback_query(F.data.startswith("stu_card:"))
+async def cb_student_card_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    """💳 To‘lovlar / 🔗 Bog‘lash: the card stays, only its buttons change."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await _is_admin(user_id):
+        await callback.answer(_st("no_permission", lang), show_alert=True)
+        return
+    _, section, sid = (callback.data or "").split(":", 2)
+    student = await get_sheets_manager().a_get_student_by_id(sid)
+    if not student:
+        await callback.answer(t("error_generic", lang), show_alert=True)
+        return
+    await _remember_card(state, sid, student)
+    if section == "link":
+        from app.services import family_links
+
+        keyboard = student_links_menu_kb(
+            sid,
+            lang,
+            has_device=_student_has_device(student),
+            has_family_links=bool(await family_links.links_for_student(sid)),
+        )
+    else:
+        keyboard = student_payments_menu_kb(sid, lang)
+    await callback.message.edit_reply_markup(reply_markup=keyboard)
+    await callback.answer()
+
+
 async def _show_student_card_after_legacy(
     message: Message,
     state: FSMContext,
@@ -4118,15 +4173,13 @@ async def _show_student_card_after_legacy(
         await state.clear()
         await (message.edit_text if edit else message.answer)(t("error_generic", lang))
         return
-    await state.set_state(StudentManageStates.viewing_student)
-    await state.update_data(student_id=sid)
+    await _remember_card(state, sid, student)
     card = await _format_student_card_full(student, lang, viewer_user_id=viewer_user_id)
     text = f"{notice}\n\n{card}" if notice else card
-    kb = await _student_actions_kb_async(
+    kb = student_actions_kb(
         sid,
         student.get("Status", "O'qiyapti"),
         lang,
-        has_device=_student_has_device(student),
     )
     try:
         await (message.edit_text if edit else message.answer)(
@@ -4136,15 +4189,6 @@ async def _show_student_card_after_legacy(
         await message.answer(
             text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True
         )
-
-
-async def _student_actions_kb_async(student_id: str, *args: Any, **kwargs: Any):
-    """student_actions_kb + the "✏️ Qarindoshlik rolini o‘zgartirish / Uzish"
-    row when the student is already linked to a family bot user."""
-    from app.services import family_links
-
-    links = await family_links.links_for_student(str(student_id))
-    return student_actions_kb(student_id, *args, has_family_links=bool(links), **kwargs)
 
 
 def render_legacy_list(
@@ -5139,19 +5183,26 @@ async def _legacy_unpaid_history(
     span = span_from_row(debt)
     from app.services.debt_queue import legacy_source
 
-    await payment_history.record_payment(
-        str(debt.get("student_id") or ""),
-        -amount,
-        fin_ft("hist_revert_label", "latn", period=legacy_source(debt, "latn")),
-        actor_id=actor_id,
-        actor_name=actor_name,
-        actor_role="Admin",
-        student_name=str(debt.get("student_name") or ""),
-        group_name=str(debt.get("group_name") or ""),
-        period_start=span.get("start"),
-        period_end=span.get("end"),
-        legacy_debt_id=int(debt.get("id") or 0),
-    )
+    waived = await database.mark_payment_rows_reverted(sid, actor_name, legacy_debt_id=int(debt.get("id") or 0))
+    amount = max(0, amount - waived)
+
+    for part, kind in ((amount, "revert"), (waived, "waive_revert")):
+        if not part:
+            continue
+        await payment_history.record_payment(
+            str(debt.get("student_id") or ""),
+            -part,
+            fin_ft("hist_revert_label", "latn", period=legacy_source(debt, "latn")),
+            actor_id=actor_id,
+            actor_name=actor_name,
+            actor_role="Admin",
+            student_name=str(debt.get("student_name") or ""),
+            group_name=str(debt.get("group_name") or ""),
+            period_start=span.get("start"),
+            period_end=span.get("end"),
+            legacy_debt_id=int(debt.get("id") or 0),
+            kind=kind,
+        )
     await sync_student_debt_everywhere(sid, reason="old month reverted")
     if bot is not None:
         from app.handlers.payments import _span_payload, send_revert_notify_prompt

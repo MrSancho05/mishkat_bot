@@ -601,6 +601,25 @@ async def settle_fifo(
     Returns {"ok", "reason", "settlements", "leftover", "applied",
     "old_before", "old_after_count", "old_after_sum"}.
     """
+    from app.services import payment_history
+
+    # One payment, however many months it closes: cancelled as one.
+    with payment_history.operation():
+        return await _settle_fifo(
+            bot, actor_id, actor_name, group_name, student_id, amount, max_items, actor_role
+        )
+
+
+async def _settle_fifo(
+    bot: Any,
+    actor_id: int,
+    actor_name: str,
+    group_name: str,
+    student_id: str,
+    amount: Optional[int],
+    max_items: Optional[int],
+    actor_role: Optional[str],
+) -> dict[str, Any]:
     from app.handlers import payments as P
     from app.services import payment_history
 

@@ -1057,7 +1057,7 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
     press continues with the remaining ones.
     """
     from app.handlers import payments as P
-    from app.services import debt_queue
+    from app.services import debt_queue, payment_history
 
     if not can_decide(actor_id):
         return {"ok": False, "reason": "denied"}
@@ -1083,7 +1083,9 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
                 max_items, due, _undated = await _current_targets(child)
                 to_apply = min(amount, due)
                 if max_items and to_apply > 0:
-                    with P.trusted_payment_actor(actor_id, role):
+                    with P.trusted_payment_actor(actor_id, role), payment_history.operation(
+                        f"r{receipt_id}:{sid}", receipt_id
+                    ):
                         settlement = await debt_queue.settle_fifo(
                             bot, actor_id, actor_name, str(child["group_name"]), sid, to_apply,
                             max_items=max_items, actor_role=role,

@@ -16,7 +16,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app import database
 from app.database import get_user, get_user_lang
-from app.services import family_links, payment_history
+from app.handlers import payments as P
+from app.services import family_links, payment_history, payment_ops
 from app.services.fin_texts import (
     RELATION_ORDER,
     ft,
@@ -71,14 +72,22 @@ async def can_view_history(user_id: int, student_id: str) -> bool:
 
 
 def _history_kb(
-    student_id: str, page: int, pages: int, ctx: str, lang: str
+    student_id: str, page: int, pages: int, ctx: str, lang: str, payments: tuple = ()
 ) -> Optional[InlineKeyboardMarkup]:
     nav: list[InlineKeyboardButton] = []
     if page > 0:
         nav.append(InlineKeyboardButton(text=ft("hist_prev", lang), callback_data=f"phist:{student_id}:{page - 1}:{ctx}:e"))
     if page < pages - 1:
         nav.append(InlineKeyboardButton(text=ft("hist_next", lang), callback_data=f"phist:{student_id}:{page + 1}:{ctx}:e"))
-    rows = [nav] if nav else []
+    # ↩️ One button per payment still in force (newest first).
+    rows = [
+        [InlineKeyboardButton(
+            text=_revert_label(payment, lang), callback_data=f"prev:ask:{student_id}:{payment.key}"
+        )]
+        for payment in payments[:REVERT_BUTTONS]
+    ]
+    if nav:
+        rows.append(nav)
     if ctx == "c":
         rows.append([InlineKeyboardButton(text=ft("hist_back", lang), callback_data=f"legacy:card:{student_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
@@ -102,7 +111,67 @@ async def history_view(
     text, page, pages = await payment_history.render_history(
         student_id, name, lang, page=page, group_name=group
     )
-    return text, _history_kb(student_id, page, pages, ctx, lang)
+    payments: list = []
+    if ctx == "c" and await P._is_admin(viewer_id):
+        try:
+            payments = await payment_ops.visible_payments(viewer_id, student_id)
+        except Exception:
+            logger.exception("Could not list the cancellable payments of %s", student_id)
+    return text, _history_kb(student_id, page, pages, ctx, lang, tuple(payments))
+
+
+REVERT_BUTTONS = 6
+
+
+def _revert_label(payment: "payment_ops.Payment", lang: str) -> str:
+    word = "Бекор қилиш" if lang == "cyrl" else "Bekor qilish"
+    return f"↩️ {word}: {money(payment.amount, lang)} · {payment.when[:10] or payment.period(lang)}"
+
+
+@router.callback_query(F.data.startswith("prev:"))
+async def cb_payment_revert_one(callback: CallbackQuery) -> None:
+    """↩️ in 📜 To‘lov tarixi: ask (amount + date), then cancel that payment."""
+    if not callback.from_user or not callback.message:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    lang = await get_user_lang(user_id)
+    if not await P._is_admin(user_id):
+        await callback.answer(payment_ops.tx("no_permission", lang), show_alert=True)
+        return
+    _, step, sid, key = (callback.data or "").split(":", 3)
+    back = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=ft("hist_back", lang), callback_data=f"legacy:card:{sid}")
+    ]])
+    if step == "ask":
+        account = await payment_ops.load_account(sid)
+        payment = next((p for p in await payment_ops.active_payments(sid, account) if p.key == key), None)
+        if payment is None:
+            await callback.answer(payment_ops.tx("gone", lang), show_alert=True)
+            return
+        cy = lang == "cyrl"
+        await callback.message.edit_text(
+            payment_ops.confirm_text(account.name, payment, lang),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="✅ Ҳа, бекор қилиш" if cy else "✅ Ha, bekor qilish",
+                    callback_data=f"prev:yes:{sid}:{key}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Йўқ" if cy else "❌ Yo‘q", callback_data=f"phist:{sid}:0:c"
+                ),
+            ]]),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
+    await callback.answer("⏳")
+    result = await payment_ops.revert_payment(
+        callback.bot, user_id, callback.from_user.full_name or str(user_id), sid, key
+    )
+    await callback.message.edit_text(
+        payment_ops.revert_text(result, lang), reply_markup=back, parse_mode="HTML"
+    )
 
 
 @router.callback_query(F.data.startswith("phist:"))

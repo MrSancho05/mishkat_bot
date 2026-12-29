@@ -123,6 +123,8 @@ TEACHER_BLOCKED_CALLBACK_PREFIXES: tuple[str, ...] = (
     # 🔗 Ota–Bola family links and the 📜 To'lov tarixi viewer (admin / family only)
     "fam:",
     "phist:",
+    "prev:",
+    "stu_card:",
 )
 
 # Half-finished forms of the removed features.

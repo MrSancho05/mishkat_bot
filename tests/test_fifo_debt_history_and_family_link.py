@@ -564,13 +564,15 @@ def test_history_access_admin_student_parent_family_and_denied(env, monkeypatch)
 
 
 def test_admin_card_has_history_and_family_buttons():
-    from app.keyboards import TEACHER_MENU_KEYS, student_actions_kb
+    from app.keyboards import TEACHER_MENU_KEYS, student_links_menu_kb, student_payments_menu_kb
 
-    datas = [b.callback_data for row in student_actions_kb("S9", "O'qiyapti", "latn").inline_keyboard for b in row]
+    pay = student_payments_menu_kb("S9", "latn")
+    links = student_links_menu_kb("S9", "latn")
+    datas = [b.callback_data for kb in (pay, links) for row in kb.inline_keyboard for b in row]
     assert "phist:S9:0:c" in datas and "fam:start:S9" in datas and "fam:manage:S9" not in datas
-    linked = student_actions_kb("S9", "O'qiyapti", "latn", has_family_links=True)
+    linked = student_links_menu_kb("S9", "latn", has_family_links=True)
     assert "fam:manage:S9" in [b.callback_data for row in linked.inline_keyboard for b in row]
-    labels = [b.text for row in linked.inline_keyboard for b in row]
+    labels = [b.text for kb in (pay, linked) for row in kb.inline_keyboard for b in row]
     assert "📜 To‘lov tarixi" in labels and "✏️ Qarindoshlik rolini o‘zgartirish / Uzish" in labels
     assert len(TEACHER_MENU_KEYS) == 3  # non-regression: Ustoz keeps exactly 3 tabs
 

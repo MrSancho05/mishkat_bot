@@ -50,7 +50,7 @@ from app.database import (
     set_ai_drafts_batch,
     set_user_lang,
 )
-from app.services import money_input
+from app.services import money_input, payment_ops
 
 logger = logging.getLogger(__name__)
 
@@ -161,19 +161,59 @@ def _money_choice_kb(draft_id: str, short: int, lang: str) -> InlineKeyboardMark
     return kb
 
 
-def _draft_kb(draft_id: str, lang: str) -> InlineKeyboardMarkup:
+_DRAFT_BUTTONS = {
+    # action: (confirm, cancel) as (latn, cyrl)
+    "payment_revert": (("✅ Ha, bekor qilish", "✅ Ҳа, бекор қилиш"), ("❌ Yo‘q", "❌ Йўқ")),
+    "debt_close": (("✅ Ha, to‘liq yopish", "✅ Ҳа, тўлиқ ёпиш"), ("❌ Bekor qilish", "❌ Бекор қилиш")),
+}
+
+
+def _draft_kb(draft_id: str, lang: str, action: str = "") -> InlineKeyboardMarkup:
+    labels = _DRAFT_BUTTONS.get(action)
+    cy = 1 if lang == "cyrl" else 0
+    confirm, cancel = (
+        (labels[0][cy], labels[1][cy]) if labels
+        else (ai.tr("btn_confirm", lang), ai.tr("btn_cancel", lang))
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(
-                    text=ai.tr("btn_confirm", lang), callback_data=f"ai_mk_confirm:{draft_id}"
-                ),
-                InlineKeyboardButton(
-                    text=ai.tr("btn_cancel", lang), callback_data=f"ai_mk_cancel:{draft_id}"
-                ),
+                InlineKeyboardButton(text=confirm, callback_data=f"ai_mk_confirm:{draft_id}"),
+                InlineKeyboardButton(text=cancel, callback_data=f"ai_mk_cancel:{draft_id}"),
             ]
         ]
     )
+
+
+async def handle_money_command(message: Message, role: str, lang: str, text: str) -> bool:
+    """"{talaba} to'lovini bekor qil" / "...qolgan qarzini yopib yubor": the
+    confirmation card without the model. False -> the model takes the text."""
+    command = ai.parse_money_command(text)
+    if command is None:
+        return False
+    kind, who = command
+    user_id = message.from_user.id
+    if kind == "close" and role != "admin":
+        await message.answer(payment_ops.tx("no_permission", lang))
+        return True
+    if role not in {"admin", "teacher"} or not (who or ai.last_student(user_id)):
+        return False
+    ctx = ai.ToolContext(user_id, role, lang, message.from_user.full_name or str(user_id), message.bot)
+    tool = ai.tool_prepare_debt_close if kind == "close" else ai.tool_prepare_payment_revert
+    result = await tool(ctx, student=who)
+    if not ctx.drafts:
+        if not result.get("say"):
+            return False
+        await message.answer(html.escape(str(result["say"])))
+        return True
+    for draft in ctx.drafts:
+        sent = await message.answer(
+            ai.render_draft_card(draft["action"], draft["payload"], lang),
+            reply_markup=_draft_kb(draft["draft_id"], lang, draft["action"]),
+        )
+        if getattr(sent, "message_id", None):
+            await set_ai_draft_card(draft["draft_id"], int(sent.message_id))
+    return True
 
 
 def batch_kb(batch_id: str, count: int, lang: str) -> InlineKeyboardMarkup:
@@ -268,6 +308,8 @@ async def ai_fallback_message(message: Message, state: FSMContext) -> None:
         return
     lang = await _saved_lang(user_id)
     if await handle_quick_command(message, state, role, lang, text):
+        return
+    if await handle_money_command(message, role, lang, text):
         return
     if ai.is_trivial(text):
         logger.info("[AI] skip user=%s role=%s reason=trivial_message", user_id, role)
@@ -468,7 +510,7 @@ async def deliver_reply(
         if draft["action"] == "money_choice":
             markup = _money_choice_kb(draft["draft_id"], int(draft["payload"]["short"]), reply.lang)
         else:
-            markup = _draft_kb(draft["draft_id"], reply.lang)
+            markup = _draft_kb(draft["draft_id"], reply.lang, draft["action"])
             batchable.append(draft["draft_id"])
         sent = await message.answer(
             ai.render_draft_card(draft["action"], draft["payload"], reply.lang),
