@@ -950,7 +950,7 @@ async def _show_receipt(callback: CallbackQuery, receipt_id: int, lang: str) -> 
         await _edit(callback.message, *await render(callback.from_user.id, "receipts", lang))
         return
     await callback.answer()
-    kb = R.decision_kb(receipt_id) if R.can_decide(callback.from_user.id) else None
+    kb = await R.review_kb(receipt) if R.can_decide(callback.from_user.id) else None
     file_id, kind = str(receipt.get("receipt_file_id") or ""), str(receipt.get("receipt_file_type") or "")
     chat_id = callback.message.chat.id
     if file_id and kind == "photo":

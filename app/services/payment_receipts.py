@@ -39,6 +39,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from app import config, database
 from app.services.fin_texts import money
+from app.services.learner_text import clean_cycle_labels
 from app.services.period_span import fmt_date, span_from_cycle, span_from_row, spanned_months_label
 from app.utils import now_tashkent
 
@@ -80,6 +81,10 @@ TX = {
         "sender": "📨 Yubordi: {name}",
         "note": "Iltimos, shu summa kartaga tushganini tasdiqlang.",
         "btn_ok": "✅ Pul tushdi",
+        "btn_confirm": "✅ Tasdiqlash",
+        "btn_kin": "👨‍👩‍👧‍👦 Oila / Barcha farzandlar ({n} ta)",
+        "kin_min": "Kamida bitta farzand belgilangan bo‘lishi kerak.",
+        "kin_denied": "Buni faqat admin yoki karta egasi o‘zgartira oladi.",
         "btn_no": "❌ Pul tushmadi",
         "resubmitted": "♻️ Qayta yuborilgan (avval rad etilgan)",
         "needs_check": "⚠️ Chek xira — qo'lda tekshiring",
@@ -106,6 +111,7 @@ TX = {
         "assumed": "🧮 Hisobga olinadi: <b>{amount}</b> (eng eski 1 oy)",
         "title_many": "🧾 <b>Yangi to‘lov cheki — {n} kishi uchun</b>",
         "child": "🎓 <code>{name}</code> — <b>{group}</b>",
+        "child_owed": "💳 Qarz: <b>{amount}</b> · ajratildi: <b>{paid}</b>",
         "child_none": "• summa ajratilmadi",
         "lines_more": "• … va yana {n} qator",
         "denied": "Faqat karta egasi ({owner}) tasdiqlay oladi!",
@@ -115,6 +121,8 @@ TX = {
         "busy": "Tasdiqlanmoqda…",
         "dates_missing": "Avvalgi qarz sanalari kiritilmagan. Admin avval sanalarni kiritsin.",
         "submitter_ok": "✅ Chekingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
+        "family_ok": "✅ To‘lovingiz tasdiqlandi.\n🎓 {name}\n💰 Summa: <b>{amount}</b>",
+        "signature": "Mishkat NTM Ma'muriyati",
         "submitter_no": (
             "❌ Chekingiz rad etildi (pul tushmadi). Agar xatolik bo'lgan bo'lsa, chekni qaytadan "
             "yuborishingiz yoki ma'muriyatga murojaat qilishingiz mumkin.\n\n"
@@ -191,6 +199,8 @@ TX = {
     },
     "cyrl": {
         "submitter_ok": "✅ Чекингиз тасдиқланди.\n🎓 {name}\n💰 Сумма: <b>{amount}</b>",
+        "family_ok": "✅ Тўловингиз тасдиқланди.\n🎓 {name}\n💰 Сумма: <b>{amount}</b>",
+        "signature": "Мишкат НТМ Маъмурияти",
         "target_partial": " (қисман)",
         "after_months": " (ойлар: {labels})",
         "closed_title": "🗂 Ёпилди:",
@@ -351,6 +361,7 @@ def allocate_children(entries: list[dict[str, Any]], amount: Optional[int]) -> l
                 rest.append((str(item.get("label") or ""), int(item["due"]) - part))
         child["remaining_due"] = sum(due for _label, due in rest)
         child["remaining_labels"] = [label for label, _due in rest if label]
+        child["owed"] = sum(int(i["due"]) for i in child["items"])
     return [{k: v for k, v in c.items() if k not in {"items", "fee"}} for c in out]
 
 
@@ -478,7 +489,7 @@ def _after_line(child: dict[str, Any]) -> str:
     )
 
 
-def _child_lines(children: list[dict[str, Any]], spans: bool) -> list[str]:
+def _child_lines(children: list[dict[str, Any]], spans: bool, owed: bool = True) -> list[str]:
     out: list[str] = []
     for child in children:
         out.append(tx(
@@ -490,6 +501,8 @@ def _child_lines(children: list[dict[str, Any]], spans: bool) -> list[str]:
         if int(child.get("surplus") or 0) > 0:
             body.append("• " + tx("advance", amount=money(child["surplus"])))
         body = body or [tx("child_none")]
+        if owed and "owed" in child:
+            body.insert(0, tx("child_owed", amount=money(child["owed"]), paid=money(child.get("amount") or 0)))
         after = _after_line(child)
         out += body + ([after] if after else [])
     return out
@@ -549,6 +562,9 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
         # Several children: every child stays listed, only the exact dates go.
         body = _child_lines(children, spans=False)
         text = "\n".join([*lines, *body, *foot])
+        if len(text) > limit:
+            body = _child_lines(children, spans=False, owed=False)
+            text = "\n".join([*lines, *body, *foot])
     # Still too long for a caption: the last lines collapse into "… va yana N".
     shown = len(body)
     while shown > 0 and len(text) > limit:
@@ -558,15 +574,113 @@ def build_caption(receipt: dict[str, Any], suffix: str = "", limit: int = CAPTIO
     return text
 
 
-def decision_kb(receipt_id: int) -> Any:
+def decision_kb(receipt_id: int, family: int = 0) -> Any:
+    """✅ / ❌, plus the family button when the receipt's student has siblings."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[
-            InlineKeyboardButton(text=tx("btn_ok"), callback_data=f"pay_ok:{int(receipt_id)}"),
-            InlineKeyboardButton(text=tx("btn_no"), callback_data=f"pay_no:{int(receipt_id)}"),
-        ]]
-    )
+    rows = [[
+        InlineKeyboardButton(text=tx("btn_ok"), callback_data=f"pay_ok:{int(receipt_id)}"),
+        InlineKeyboardButton(text=tx("btn_no"), callback_data=f"pay_no:{int(receipt_id)}"),
+    ]]
+    if family > 1:
+        rows.append([InlineKeyboardButton(text=tx("btn_kin", n=family), callback_data=f"rcpt:kin:{int(receipt_id)}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ----------------------------------------------------------------------
+# 👨‍👩‍👧‍👦 Whom a waiting receipt pays (Admin / card owner, before ✅)
+# ----------------------------------------------------------------------
+
+
+async def receipt_family(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """The students of the receipt and their siblings, ordered by ID."""
+    from app.services import family_group
+    from app.sheets import get_sheets_manager
+
+    students = []
+    for child in receipt_children(receipt):
+        row = await get_sheets_manager().a_get_student_by_id(str(child["student_id"])) or {}
+        students.append({
+            **row, "Talaba_ID": str(child["student_id"]),
+            "Guruh": str(row.get("Guruh") or child.get("group_name") or ""),
+            "F.I.O.": str(row.get("F.I.O.") or child.get("student_name") or child["student_id"]),
+        })
+    return await family_group.family_of(students)
+
+
+async def review_kb(receipt: dict[str, Any]) -> Any:
+    try:
+        family = len(await receipt_family(receipt))
+    except Exception:
+        logger.warning("[RECEIPT] #%s family unknown", receipt.get("id"), exc_info=True)
+        family = 0
+    return decision_kb(int(receipt["id"]), family)
+
+
+def family_kb(receipt: dict[str, Any], family: list[dict[str, Any]]) -> Any:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    rid = int(receipt["id"])
+    chosen = {str(c["student_id"]) for c in receipt_children(receipt)}
+    rows = []
+    for student in family:
+        sid = str(student["Talaba_ID"])
+        mark = "✅" if sid in chosen else "⬜"
+        label = f"{mark} {str(student.get('F.I.O.') or sid)[:30]} ({str(student.get('Guruh') or '—')[:20]})"
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"rcpt:kin:{rid}:{sid}")])
+    rows.append([InlineKeyboardButton(text=tx("btn_kin", n=len(family)), callback_data=f"rcpt:kin:{rid}:*")])
+    rows.append([
+        InlineKeyboardButton(text=tx("btn_confirm"), callback_data=f"pay_ok:{rid}"),
+        InlineKeyboardButton(text=tx("btn_no"), callback_data=f"pay_no:{rid}"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def refresh_review(bot: Any, receipt: dict[str, Any], kb: Any, pressed: Any = None) -> None:
+    """Redraws the posted receipt, and the copy the button was pressed on."""
+    await _edit_log_message(bot, receipt, "", kb)
+    if pressed is None or int(pressed.message_id) == int(receipt.get("log_message_id") or 0):
+        return
+    try:
+        if pressed.photo or pressed.document:
+            await pressed.edit_caption(caption=build_caption(receipt), reply_markup=kb, parse_mode="HTML")
+        else:
+            await pressed.edit_text(
+                build_caption(receipt, limit=TEXT_LIMIT), reply_markup=kb, parse_mode="HTML"
+            )
+    except Exception:
+        logger.debug("[RECEIPT] #%s copy not redrawn", receipt.get("id"), exc_info=True)
+
+
+async def set_receipt_family(receipt_id: int, toggle: str = "") -> dict[str, Any]:
+    """
+    ``toggle``: a student ID adds / removes that student, "*" takes the whole
+    family, "" changes nothing. The receipt's sum is split again over the chosen
+    ones, oldest months first. Nothing is paid here.
+    -> {"ok", "reason": already | kin_min, "receipt", "family"}
+    """
+    receipt = await database.get_payment_receipt(receipt_id) or {}
+    stored = list(receipt.get("children") or [])
+    children = receipt_children(receipt)
+    if receipt.get("status") != "pending" or any("applied" in c for c in children):
+        return {"ok": False, "reason": "already"}
+    family = await receipt_family(receipt)
+    chosen = {str(c["student_id"]) for c in children}
+    wanted = set(chosen)
+    if toggle == "*":
+        wanted = {str(s["Talaba_ID"]) for s in family}
+    elif toggle and any(str(s["Talaba_ID"]) == toggle for s in family):
+        wanted ^= {toggle}
+    if not wanted:
+        return {"ok": False, "reason": "kin_min"}
+    if wanted != chosen:
+        picked = [s for s in family if str(s["Talaba_ID"]) in wanted]
+        plan = await plan_students(picked, int(receipt.get("amount") or 0))
+        if not await database.set_receipt_children(receipt_id, plan, stored):
+            return {"ok": False, "reason": "already"}
+        receipt = await database.get_payment_receipt(receipt_id) or {}
+        logger.info("[RECEIPT] #%s now pays %s student(s)", receipt_id, len(plan))
+    return {"ok": True, "receipt": receipt, "family": family}
 
 
 # ----------------------------------------------------------------------
@@ -652,7 +766,7 @@ async def post_receipt(bot: Any, receipt: dict[str, Any]) -> Optional[int]:
         logger.warning("[RECEIPT] #%s: no destination configured", receipt.get("id"))
         await notify_post_failure(bot, receipt, tx("no_destination"), None)
         return None
-    extra: dict[str, Any] = {"reply_markup": decision_kb(int(receipt["id"])), "parse_mode": "HTML"}
+    extra: dict[str, Any] = {"reply_markup": await review_kb(receipt), "parse_mode": "HTML"}
     if thread_id:
         extra["message_thread_id"] = int(thread_id)
     file_id = str(receipt.get("receipt_file_id") or "")
@@ -981,10 +1095,12 @@ async def _refresh_remaining(children: list[dict[str, Any]]) -> None:
             child.pop("remaining_due", None)
 
 
-def confirmation_summary(receipt: dict[str, Any], children: list[dict[str, Any]], lang: str) -> str:
+def confirmation_summary(
+    receipt: dict[str, Any], children: list[dict[str, Any]], lang: str, header: str = "submitter_ok"
+) -> str:
     """Confirmed amount, the closed months and the exact remaining debt."""
     lines = [tx(
-        "submitter_ok", lang,
+        header, lang,
         name=html.escape(str(receipt.get("student_name") or "")),
         amount=money(receipt.get("amount"), lang),
     ), ""]
@@ -1049,6 +1165,85 @@ async def _notify_submitter_rejected(
         return False
 
 
+class _QuietBot:
+    """The bot, minus the per-student notices to the given chats: the parents of
+    a family receipt get one summary instead."""
+
+    def __init__(self, bot: Any, muted: set[int]) -> None:
+        self._bot, self._muted = bot, muted
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._bot, name)
+
+    async def send_message(self, chat_id: Any = None, text: Any = None, *args: Any, **kwargs: Any) -> Any:
+        try:
+            muted = int(chat_id) in self._muted
+        except (TypeError, ValueError):
+            muted = False
+        if muted:
+            return None
+        return await self._bot.send_message(chat_id, text, *args, **kwargs)
+
+
+async def _family_recipients(
+    children: list[dict[str, Any]], submitter: int
+) -> dict[int, list[dict[str, Any]]]:
+    """Parent chat -> the children of this receipt that are theirs (siblings
+    known only by phone included). Whoever sent the receipt sees all of them."""
+    from app.services import family_group
+    from app.sheets import get_sheets_manager
+
+    links = await database.list_family_link_pairs(family_group.PARENT_RELATIONS)
+    direct: dict[int, set[str]] = {}
+    keys: dict[str, set[str]] = {}
+    own_chats: set[int] = set()
+    for child in children:
+        sid = str(child["student_id"])
+        row = await get_sheets_manager().a_get_student_by_id(sid) or {}
+        try:
+            own_chats.add(int(str(row.get("Talaba_Chat_ID") or "").strip()))
+        except ValueError:
+            pass
+        parents = family_group.chat_keys(row) | {target for linked, target in links if linked == sid}
+        for chat in parents:
+            direct.setdefault(chat, set()).add(sid)
+        keys[sid] = family_group.phone_keys(row) | {str(c) for c in family_group.chat_keys(row)}
+    out: dict[int, list[dict[str, Any]]] = {}
+    for chat, sids in direct.items():
+        if chat in own_chats:
+            continue
+        shared = set().union(*(keys[s] for s in sids))
+        mine = [
+            c for c in children
+            if chat == submitter or str(c["student_id"]) in sids or keys[str(c["student_id"])] & shared
+        ]
+        out[chat] = mine
+    return out
+
+
+async def _notify_parents(
+    bot: Any, receipt: dict[str, Any], recipients: dict[int, list[dict[str, Any]]], actor_id: int
+) -> None:
+    """One summary per parent of a family receipt."""
+    if bot is None:
+        return
+    for chat_id, children in recipients.items():
+        if chat_id == int(actor_id):
+            continue
+        try:
+            lang = await database.get_user_lang(chat_id)
+            own = {
+                **receipt,
+                "student_name": ", ".join(str(c.get("student_name") or c["student_id"]) for c in children),
+                "amount": sum(int(c.get("amount") or 0) for c in children),
+            }
+            header = "submitter_ok" if chat_id == int(receipt.get("submitted_by") or 0) else "family_ok"
+            text = clean_cycle_labels(confirmation_summary(own, children, lang, header=header))
+            await bot.send_message(chat_id, f"{text}\n\n{tx('signature', lang)}", parse_mode="HTML")
+        except Exception:
+            logger.warning("[RECEIPT] family summary to %s failed", chat_id, exc_info=True)
+
+
 async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: str) -> dict[str, Any]:
     """
     ✅ Pul tushdi (card owner only): pays ONLY the receipt's targets of every
@@ -1068,6 +1263,14 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
     role = config.CARD_OWNER_NAME or "Karta egasi"
     settlement: dict[str, Any] = {}
     reason = ""
+    recipients: dict[int, list[dict[str, Any]]] = {}
+    notices = bot
+    if len(children) > 1 and bot is not None:
+        try:
+            recipients = await _family_recipients(children, int(receipt.get("submitted_by") or 0))
+            notices = _QuietBot(bot, set(recipients))
+        except Exception:
+            logger.warning("[RECEIPT] #%s family recipients unknown", receipt_id, exc_info=True)
     try:
         for child in children:
             if "applied" not in child and (await _current_targets(child))[2]:
@@ -1087,7 +1290,7 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
                         f"r{receipt_id}:{sid}", receipt_id
                     ):
                         settlement = await debt_queue.settle_fifo(
-                            bot, actor_id, actor_name, str(child["group_name"]), sid, to_apply,
+                            notices, actor_id, actor_name, str(child["group_name"]), sid, to_apply,
                             max_items=max_items, actor_role=role,
                         )
                     if not settlement.get("ok") and settlement.get("reason") != "no_debt":
@@ -1104,7 +1307,7 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
             child["done"] = True
             await database.save_receipt_children(receipt_id, children)
             if child["surplus"] > 0:
-                await _notify_advance(bot, child)
+                await _notify_advance(notices, child)
     except Exception:
         logger.exception("[RECEIPT] #%s settlement crashed", receipt_id)
         reason = "failed"
@@ -1128,7 +1331,9 @@ async def confirm_receipt(bot: Any, receipt_id: int, actor_id: int, actor_name: 
     await _refresh_remaining(children)
     receipt["children"] = children
     await _edit_log_message(bot, receipt, tx("done_ok", actor=html.escape(actor_name or str(actor_id)), when=when))
-    await _notify_submitter(bot, receipt, children, actor_id)
+    if int(receipt.get("submitted_by") or 0) not in recipients:
+        await _notify_submitter(bot, receipt, children, actor_id)
+    await _notify_parents(bot, receipt, recipients, actor_id)
     logger.info("[RECEIPT] #%s confirmed by %s: applied %s, advance +%s", receipt_id, actor_id, applied, surplus)
     return {"ok": True, "applied": applied, "surplus": surplus, "balance": balance, "settlement": settlement}
 
@@ -1163,7 +1368,7 @@ async def change_amount(bot: Any, receipt_id: int, amount: int, actor_id: int) -
     if not await database.set_receipt_amount(receipt_id, plan, stored):
         return {"ok": False, "reason": "already"}
     receipt = await database.get_payment_receipt(receipt_id) or {}
-    await _edit_log_message(bot, receipt, "", decision_kb(receipt_id))
+    await _edit_log_message(bot, receipt, "", await review_kb(receipt))
     logger.info("[RECEIPT] #%s amount corrected to %s by %s", receipt_id, amount, actor_id)
     return {"ok": True, "receipt": receipt}
 
@@ -1290,6 +1495,10 @@ __all__ = [
     "post_receipt",
     "reject_receipt",
     "receipt_children",
+    "receipt_family",
+    "refresh_review",
+    "review_kb",
+    "set_receipt_family",
     "resolve_targets",
     "submit_children",
     "submit_receipt",

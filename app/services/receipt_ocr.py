@@ -11,8 +11,9 @@ does it say? A gate and a helper for the card owner, never an approval.
 * detected_amount (int, UZS), detected_date ('DD.MM.YYYY'), payment_code (the
   receipt's own unique code, for the duplicate check only), each or None;
 * payment_status ("success" | "failed" | "pending" | "unknown"), currency
-  ("UZS" | "USD" | "RUB" | "other" | None), recipient_card_last4 and
-  recipient_name (of the RECIPIENT only), each None when not shown;
+  ("UZS" | "USD" | "RUB" | "other" | None), recipient_card (as printed, hidden
+  digits included), recipient_card_last4 and recipient_name (of the RECIPIENT
+  only), each None when not shown;
 * is_old_date (True when the date is more than OLD_AFTER_DAYS before today).
 
 What is read here is checked deterministically in app.services.receipt_verify.
@@ -72,7 +73,7 @@ Return ONLY this JSON object with all of its keys:
  "payment_status": "success" | "failed" | "pending" | "unknown",
  "currency": "UZS" | "USD" | "RUB" | "other" | null,
  "amount_uzs": <integer or null>,
- "recipient_card_last4": "<4 digits>" or null,
+ "recipient_card": <string or null>,
  "recipient_name": <string or null>,
  "receipt_date": "DD.MM.YYYY" or null,
  "transaction_id": <string or null>}
@@ -81,9 +82,14 @@ payment_status is what the file itself says: "success" for a completed transfer,
 cancelled or unsuccessful one, "pending" while it is being processed, "unknown" when it does not say.
 currency is the currency of the transferred sum ("so'm", "сум", "UZS" = "UZS"; "$" = "USD").
 amount_uzs is the transferred amount in UZS without commission, fees or balances; null if not in UZS.
-recipient_card_last4 and recipient_name belong to the side that RECEIVED the money ('Qabul qiluvchi',
-'Получатель', 'Кому', 'Recipient', 'To'). Never take them from the sender ('Jo'natuvchi', 'Yuboruvchi',
-'Отправитель', 'Откуда', 'From'). If you cannot tell which side a card or name is, use null. Copy the name
+recipient_card and recipient_name belong ONLY to the side that RECEIVED the money ('Qabul qiluvchi',
+'Qabul karta raqami', 'Получатель', 'Карта получателя', 'Кому', 'Recipient', 'To'). Never take them from
+the sender ('Mijoz', 'Jo'natuvchi', 'Yuboruvchi', 'Отправитель', 'Откуда', 'From'). Many bank PDFs have two
+columns: the sender on one side ('Mijoz', 'Karta') and the recipient on the other ('Qabul qiluvchi',
+'Qabul karta raqami') - follow the labels, not the order of the text. If you cannot tell which side a card
+or name is, use null.
+recipient_card is the card field copied character for character, hidden digits and their mask symbols
+included, whatever the bank shows (for example "123456******78", "**** 5678" or "*78"). Copy the name
 exactly as printed, masks and initials included. Never guess or complete a hidden digit or letter.
 transaction_id is the identifier UNIQUE to this one transaction, copied exactly (labels such as
 'Код платежа', 'Номер чека', 'ID транзакции', 'Tranzaksiya raqami', 'Chek raqami', 'RRN'). Never use a card
@@ -99,7 +105,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "payment_status": {"type": "string", "enum": list(PAYMENT_STATUSES)},
         "currency": {"type": "string", "enum": list(CURRENCIES), "nullable": True},
         "amount_uzs": {"type": "integer", "nullable": True},
-        "recipient_card_last4": {"type": "string", "nullable": True},
+        "recipient_card": {"type": "string", "nullable": True},
         "recipient_name": {"type": "string", "nullable": True},
         "receipt_date": {"type": "string", "nullable": True},
         "transaction_id": {"type": "string", "nullable": True},
@@ -113,7 +119,8 @@ def empty_result(reason: str = "") -> dict[str, Any]:
     return {
         "document_type": ERROR, "confidence": 0.0, "reason": reason,
         "detected_amount": None, "detected_date": None, "payment_code": None, "is_old_date": False,
-        "payment_status": "unknown", "currency": None, "recipient_card_last4": None, "recipient_name": None,
+        "payment_status": "unknown", "currency": None, "recipient_card": None, "recipient_card_last4": None,
+        "recipient_name": None,
     }
 
 
@@ -187,6 +194,17 @@ def _parse_last4(value: Any) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _parse_card(value: Any) -> Optional[str]:
+    """The card field as printed; None without any digit."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()[:60]
+    return text if any(ch.isdigit() for ch in text) else None
+
+
+def _set_card(out: dict[str, Any], value: Any) -> None:
+    out["recipient_card"] = _parse_card(value)
+    out["recipient_card_last4"] = _parse_last4(value)
+
+
 def _parse_name(value: Any) -> Optional[str]:
     text = re.sub(r"\s+", " ", str(value or "")).strip()[:80]
     return None if text.casefold() in {"", "null", "none", "unknown"} else text
@@ -215,7 +233,7 @@ def parse_model_text(text: str, today: Optional[date] = None) -> dict[str, Any]:
     status = str(data.get("payment_status") or "").strip().lower()
     out["payment_status"] = status if status in PAYMENT_STATUSES else "unknown"
     out["currency"] = _parse_currency(data.get("currency"))
-    out["recipient_card_last4"] = _parse_last4(data.get("recipient_card_last4"))
+    _set_card(out, data.get("recipient_card") or data.get("recipient_card_last4"))
     out["recipient_name"] = _parse_name(data.get("recipient_name"))
     when = _parse_date(data.get("receipt_date"))
     if when is not None:
@@ -275,6 +293,132 @@ def pdf_text(data: bytes) -> str:
     return text[:MAX_PDF_TEXT] if len(text) >= MIN_PDF_TEXT else ""
 
 
+# A bank PDF often has two columns (sender | recipient), which plain text order
+# mixes up. These labels and the positions of the words say which value is whose.
+_APOS = "['’‘ʻʼ`´]?"
+_CARD_LABEL = re.compile(
+    r"^\s*(qabul\s+(qiluvchi(ning)?\s+)?karta(si)?(\s+raqami)?|карта\s+получателя|получатель\s+карта|"
+    r"(номер\s+)?карты?\s+получателя|қабул\s+(қилувчи(нинг)?\s+)?карта(си)?(\s+рақами)?)\s*[:\-]?\s*",
+    re.IGNORECASE,
+)
+_NAME_LABEL = re.compile(
+    r"^\s*(qabul\s+qiluvchi(ning)?(\s+(f\.?\s?i\.?\s?o\.?|ismi))?|получатель|фио\s+получателя|"
+    r"қабул\s+қилувчи(нинг)?(\s+(ф\.?\s?и\.?\s?о\.?|исми))?)\s*(:|$)\s*",
+    re.IGNORECASE,
+)
+_OTHER_LABEL = re.compile(
+    rf":\s*$|^\s*(mijoz|jo{_APOS}natuvchi|yuboruvchi|qabul|karta|summa|sana|vaqt|holat|status|izoh|bank|komissiya|"
+    rf"to{_APOS}lov|chek|tranzaksiya|xizmat|hisob|mfo|stir|inn|muvaffaqiyat|отправитель|получатель|карта|сумма|"
+    r"дата|статус|платеж|платёж|комиссия|банк)",
+    re.IGNORECASE,
+)
+
+
+def _pdf_cells(page: Any) -> list[list[tuple[float, float, str]]]:
+    """Lines top to bottom; each a list of (left, height, text) cells separated
+    by wide gaps."""
+    textpage = page.get_textpage()
+    chars = []
+    for index in range(min(textpage.count_chars(), MAX_PDF_TEXT)):
+        char = textpage.get_text_range(index, 1)
+        if not char.strip():
+            continue
+        left, bottom, right, top = textpage.get_charbox(index, loose=True)
+        chars.append(((top + bottom) / 2, left, right, max(1.0, top - bottom), char))
+    lines: list[list[tuple]] = []
+    for item in sorted(chars, key=lambda c: (-c[0], c[1])):
+        if lines and abs(lines[-1][0][0] - item[0]) <= lines[-1][0][3] * 0.5:
+            lines[-1].append(item)
+        else:
+            lines.append([item])
+    out = []
+    for line in lines:
+        cells: list[list[Any]] = []
+        end = 0.0
+        for _mid, left, right, height, char in sorted(line, key=lambda c: c[1]):
+            gap = left - end
+            if not cells or gap > height * 1.2:
+                cells.append([left, height, char])
+            else:
+                cells[-1][2] += (" " if gap > height * 0.15 else "") + char
+            end = right
+        out.append([(left, height, text) for left, height, text in cells])
+    return out
+
+
+def _card_value(text: str) -> Optional[str]:
+    from app.services.receipt_verify import card_token
+
+    token = card_token(text)
+    digits = sum(c.isdigit() for c in token)
+    return text.strip() if digits >= 2 and ("*" in token or digits >= 12 or digits == 4) else None
+
+
+def _name_value(text: str) -> Optional[str]:
+    text = text.strip()
+    if _OTHER_LABEL.search(text) or any(c.isdigit() for c in text):
+        return None
+    words = re.findall(r"[^\W\d_]+", text)
+    return text if 1 <= len(words) <= 6 and any(len(w) >= 3 for w in words) else None
+
+
+def _labelled_value(lines: list, label: re.Pattern, accept: Any) -> Optional[str]:
+    """The value of the first such label: after it in the same cell, else right
+    under it, else the next cell to its right."""
+    for row, line in enumerate(lines):
+        for column, (left, height, text) in enumerate(line):
+            found = label.match(text)
+            if not found:
+                continue
+            rest = text[found.end():].strip()
+            if rest:
+                value = accept(rest)
+                if value:
+                    return value
+                continue
+            below = next(
+                (cell for near in lines[row + 1:row + 3] for cell in near if abs(cell[0] - left) <= height * 2), None
+            )
+            for cell in (below, line[column + 1] if column + 1 < len(line) else None):
+                value = accept(cell[2]) if cell else None
+                if value:
+                    return value
+    return None
+
+
+def pdf_recipient(data: bytes) -> dict[str, str]:
+    """"recipient_card" / "recipient_name" read from the labels of the PDF's own
+    text; {} for a scan, an unknown layout or an unreadable file."""
+    try:
+        import pypdfium2 as pdfium
+
+        with _PDF_LOCK:
+            doc = pdfium.PdfDocument(data)
+            try:
+                lines = [line for i in range(min(len(doc), 2)) for line in _pdf_cells(doc[i])]
+            finally:
+                doc.close()
+    except Exception:
+        logger.warning("[RECEIPT_OCR] PDF layout could not be read", exc_info=True)
+        return {}
+    found = {
+        "recipient_card": _labelled_value(lines, _CARD_LABEL, _card_value),
+        "recipient_name": _labelled_value(lines, _NAME_LABEL, _name_value),
+    }
+    return {key: value for key, value in found.items() if value}
+
+
+def apply_pdf_recipient(result: dict[str, Any], found: dict[str, str]) -> dict[str, Any]:
+    """The labelled text of the PDF is exact, so it wins over what the model saw."""
+    if result.get("document_type") == ERROR:
+        return result
+    if found.get("recipient_card"):
+        _set_card(result, found["recipient_card"])
+    if found.get("recipient_name"):
+        result["recipient_name"] = _parse_name(found["recipient_name"])
+    return result
+
+
 def pdf_pages(data: bytes) -> int:
     """Number of pages; 0 for an unreadable file."""
     try:
@@ -326,6 +470,7 @@ async def extract_receipt(bot: Any, file_id: str, file_type: str, mime: str = ""
     data = await _download(bot, file_id)
     if not data:
         return empty_result("download_failed")
+    labelled: dict[str, str] = {}
     try:
         from google.genai import errors, types
 
@@ -338,6 +483,7 @@ async def extract_receipt(bot: Any, file_id: str, file_type: str, mime: str = ""
             # Its own text AND page 1 as a picture: a PDF that is not a bank
             # document is recognised by either.
             text = await asyncio.to_thread(pdf_text, data)
+            labelled = await asyncio.to_thread(pdf_recipient, data)
             image = await asyncio.to_thread(pdf_page_png, data)
             parts: list[Any] = ["Text of the PDF:\n" + text] if text else []
             if image or not text:
@@ -377,7 +523,7 @@ async def extract_receipt(bot: Any, file_id: str, file_type: str, mime: str = ""
                     "[RECEIPT_OCR] %s: %s (%.2f, %s), amount %s", model, result["document_type"],
                     result["confidence"], result["reason"], result["detected_amount"],
                 )
-                return result
+                return apply_pdf_recipient(result, labelled)
             logger.warning("[RECEIPT_OCR] %s gave no usable answer", model)
         return result
     except Exception:

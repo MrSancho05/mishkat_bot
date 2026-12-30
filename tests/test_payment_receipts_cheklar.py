@@ -416,7 +416,7 @@ def test_ocr_parse_amount_date_and_old_flag():
     assert r == {"document_type": "error", "confidence": 0.0, "reason": "bad_reply",
                  "detected_amount": 425_000, "detected_date": "10.12.2026",
                  "payment_code": None, "is_old_date": True, "payment_status": "unknown",
-                 "currency": None, "recipient_card_last4": None, "recipient_name": None}
+                 "currency": None, "recipient_card": None, "recipient_card_last4": None, "recipient_name": None}
     r = parse_model_text('{"amount_uzs": 850000, "receipt_date": "2026-12-20"}', today=today)
     assert r["detected_amount"] == 850_000 and r["detected_date"] == "20.12.2026" and not r["is_old_date"]
     r = parse_model_text('{"amount_uzs": null, "receipt_date": "01.01.2030"}', today=today)

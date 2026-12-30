@@ -150,8 +150,9 @@ async def cb_payment_revert_one(callback: CallbackQuery) -> None:
             await callback.answer(payment_ops.tx("gone", lang), show_alert=True)
             return
         cy = lang == "cyrl"
+        linked = await payment_ops.linked_payments(sid, payment)
         await callback.message.edit_text(
-            payment_ops.confirm_text(account.name, payment, lang),
+            payment_ops.confirm_text(account.name, payment, lang, linked),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(
                     text="✅ Ҳа, бекор қилиш" if cy else "✅ Ha, bekor qilish",

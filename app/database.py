@@ -5423,6 +5423,17 @@ async def get_family_links_for_student(student_id: str) -> list[dict[str, Any]]:
             return [dict(r) for r in await cur.fetchall()]
 
 
+async def list_family_link_pairs(relations: tuple[str, ...]) -> list[tuple[str, int]]:
+    """(student ID, linked Telegram account) of the given relations."""
+    async with db_connect(DB_PATH) as db:
+        async with db.execute(
+            f"SELECT student_id, target_telegram_id FROM student_family_links "
+            f"WHERE relation_key IN ({', '.join('?' * len(relations))});",
+            tuple(relations),
+        ) as cur:
+            return [(str(sid or "").strip(), int(target or 0)) for sid, target in await cur.fetchall()]
+
+
 async def get_family_links_for_target(target_telegram_id: int) -> list[dict[str, Any]]:
     async with db_connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -6850,6 +6861,28 @@ async def set_receipt_log_message(receipt_id: int, chat_id: int, message_id: int
             (int(chat_id), int(message_id), 1 if is_media else 0, int(receipt_id)),
         )
         await db.commit()
+
+
+async def set_receipt_children(receipt_id: int, children: list[dict[str, Any]], expected: list[dict[str, Any]]) -> bool:
+    """Replaces whom a waiting receipt pays (the sum stays); False when it was
+    decided or changed since ``expected`` was read."""
+    def pack(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    async with db_connect(DB_PATH) as db:
+        await _ensure_receipt_tables(db)
+        cur = await db.execute(
+            "UPDATE payment_receipts SET student_id = ?, student_name = ?, group_name = ?, surplus = ?, "
+            "children = ?, target_items = ? WHERE id = ? AND status = 'pending' AND children = ?;",
+            (
+                str(children[0]["student_id"]), ", ".join(str(c["student_name"]) for c in children),
+                ", ".join(dict.fromkeys(str(c["group_name"]) for c in children)),
+                sum(int(c["surplus"]) for c in children), pack(children),
+                pack([t for c in children for t in c["targets"]]), int(receipt_id), pack(expected),
+            ),
+        )
+        await db.commit()
+        return cur.rowcount == 1
 
 
 async def set_receipt_amount(receipt_id: int, children: list[dict[str, Any]], expected: list[dict[str, Any]]) -> bool:

@@ -1999,6 +1999,10 @@ async def tool_prepare_payment_revert(
         "period": {lang: chosen.period(lang) for lang in payment_ops.LANGS},
         "when": chosen.when,
         "waive": chosen.waive,
+        "linked": [
+            [name, {lang: part.period(lang) for lang in payment_ops.LANGS}, part.amount]
+            for _other, name, part in await payment_ops.linked_payments(sid, chosen)
+        ],
     }
     return await _make_draft(ctx, "payment_revert", payload)
 
@@ -4641,6 +4645,7 @@ def render_draft_card(action: str, payload: dict[str, Any], lang: str) -> str:
             lines.append(payment_ops.tx("line_date", lang, when=esc(str(payload.get("when") or "—"))))
             if payload.get("waive"):
                 lines.append(payment_ops.tx("line_waive", lang))
+            lines += payment_ops.linked_lines(payload.get("linked") or [], script)
     elif action == "payment":
         lines += [student_line, group_line, f"{tr('lbl_cycle', lang)}: <b>{esc(payload['cycle_title'])}</b>"]
         if int(payload.get("amount") or 0) > 0:

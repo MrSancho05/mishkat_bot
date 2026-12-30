@@ -6,7 +6,7 @@ file; whether the money went to the centre is decided here, against the card of
 ``problem(detected)`` returns None or the reason the file must stop:
 * "unpaid"        — the transfer failed or is still pending;
 * "currency"      — the sum is not in so'm;
-* "wrong_card"    — the recipient card ends with other 4 digits;
+* "wrong_card"    — a visible digit of the recipient card contradicts ours;
 * "wrong_name"    — the receipt names another recipient;
 * "no_recipient"  — neither the recipient card nor the name could be verified;
 * "too_old"       — dated more than MAX_RECEIPT_AGE_DAYS ago.
@@ -122,20 +122,63 @@ def compare_names(shown: Any, expected: Any) -> str:
     return UNKNOWN
 
 
-def _card_state(number: str, shown: Any) -> Optional[str]:
-    expected = re.sub(r"\D", "", number)[-4:]
-    if len(expected) < 4:
-        return None  # not configured
-    if not shown:
-        return UNKNOWN
-    return MATCH if str(shown) == expected else MISMATCH
+# Everything banks print instead of a hidden digit ("x" is also typed in Cyrillic).
+_MASKS = "*•·●∙…_#xXхХ"
+_MASK_CLASS = "[" + re.escape(_MASKS) + "]"
+_CARD_TOKEN = re.compile(
+    rf"(?:\d|{_MASK_CLASS}|\.{{2,}})(?:[\d \u00a0\-–]|{_MASK_CLASS}|\.{{2,}})*"
+)
+
+
+def card_token(shown: Any) -> str:
+    """The card number inside a printed field, hidden digits as "*":
+    "Humo 5614 68** **** **97" -> "561468********97"; "" without a digit."""
+    best = ""
+    for token in _CARD_TOKEN.findall(str(shown or "")):
+        if sum(c.isdigit() for c in token) > sum(c.isdigit() for c in best):
+            best = token
+    best = re.sub(rf"{_MASK_CLASS}|\.{{2,}}", "*", best)
+    return re.sub(r"[^\d*]", "", best)
+
+
+def match_masked_card(extracted: Any, env_card: str) -> Optional[str]:
+    """
+    A printed recipient card against the card of .env: MATCH, MISMATCH (a visible
+    digit contradicts ours), UNKNOWN (too little to say) or None (no card set).
+    Banks show the first 4-6 and / or the last 2, 3 or 4 digits.
+    """
+    card = re.sub(r"\D", "", str(env_card or ""))
+    if len(card) < 4:
+        return None
+    token = card_token(extracted)
+    if "*" not in token:
+        if len(token) >= 12:
+            return MATCH if token == card else MISMATCH
+        if not 2 <= len(token) <= 4:
+            return UNKNOWN
+        token = "*" + token
+    parts = token.split("*")
+    prefix, suffix = parts[0], parts[-1]
+    # Only a full configured number has a known beginning.
+    if prefix and len(card) >= 12 and not card.startswith(prefix):
+        return MISMATCH
+    if suffix and not card.endswith(suffix[-len(card):]):
+        return MISMATCH
+    # The beginning alone names a bank, not a card.
+    return MATCH if len(suffix) >= 2 else UNKNOWN
+
+
+def match_owner_name(extracted: Any, env_owner: str) -> str:
+    """A printed recipient name against the owner of .env: any word order, Latin
+    or Cyrillic, initials and names the bank has cut."""
+    return compare_names(extracted, env_owner)
 
 
 def _name_state(owners: list[str], shown: Any) -> Optional[str]:
     owners = [o for o in owners if _words(o)]
     if not owners:
         return None  # not configured
-    states = {compare_names(shown, owner) for owner in owners}
+    states = {match_owner_name(shown, owner) for owner in owners}
     if MATCH in states:
         return MATCH
     return MISMATCH if states == {MISMATCH} else UNKNOWN
@@ -146,7 +189,9 @@ def _recipient_problem(detected: dict[str, Any]) -> Optional[str]:
     approver = config.CARD_OWNER_NAME
     if approver.casefold() == "karta egasi":  # the default is a label, not a name
         approver = ""
-    card = _card_state(number, detected.get("recipient_card_last4"))
+    card = match_masked_card(
+        detected.get("recipient_card") or detected.get("recipient_card_last4"), number
+    )
     name = _name_state([owner, approver], detected.get("recipient_name"))
     # CARD_OWNER_NAME names the person who presses the buttons and may be a
     # nickname: while the card or its owner is configured it can only confirm.

@@ -10,7 +10,9 @@ Who a receipt is for (a photo / PDF sent to the bot, or «📎 Chek biriktirish�
 every student tied to the Telegram account counts, whatever role is open now —
 the user, their children, 🔗 Ota–Bola relatives — and nothing is ever guessed:
   1 person, not staff  -> posted to the card owner at once;
-  2+ people            -> rcpt:fam:{sid} / rcpt:fam:all (one combined receipt);
+  2+ people            -> rcpt:fam:{sid} / rcpt:fam:all (one combined receipt),
+                          3+ also rcpt:sel:… (tick several);
+  a student with siblings picked by staff -> the same rcpt:sel:… card;
   staff + 1 or more    -> the same buttons + rcpt:other (another student);
   staff + nobody       -> rcpt:grp:{group} -> rcpt:stu:{sid};
   nobody, not staff    -> a polite refusal.
@@ -20,6 +22,7 @@ failed check each get their own answer; nothing is asked, stored or posted.
 Every picker is a REPLY to the sent file and reads it back from there, so an open
 form is not touched and several receipts in a row never get mixed up.
 Card owner ONLY, in the Cheklar topic: pay_ok:{id} / pay_no:{id}.
+Admin / card owner there: rcpt:kin:{id} changes which siblings the receipt pays.
 
 This router is included BEFORE the AI media router: a PDF sent while waiting
 for the receipt file must not be taken as a voice / document AI command.
@@ -45,7 +48,7 @@ from app import config, database
 from app.keyboards import groups_inline_kb, students_list_kb
 from app.locales import button_texts, t
 from app.services import payment_receipts as R
-from app.services import receipt_gate, receipt_hint, receipt_ocr, receipt_verify
+from app.services import family_group, receipt_gate, receipt_hint, receipt_ocr, receipt_verify
 from app.services.fin_texts import money
 from app.services.money_input import parse_money_exact
 from app.states import ReceiptStates
@@ -144,6 +147,17 @@ UI = {
         "btn_other": "🏫 Boshqa talaba uchun",
         "btn_all": "👨‍👩‍👧‍👦 Barchasi uchun ({n} kishi)",
         "btn_all_groups": "📚 Barcha guruhlarim uchun",
+        "btn_all_kids": "👨‍👩‍👧‍👦 Barcha farzandlar uchun ({n} ta)",
+        "btn_several": "☑️ Bir nechtasini tanlash",
+        "btn_family": "👨‍👩‍👧‍👦 Oila / Barcha farzandlar ({n} ta)",
+        "btn_confirm": "✅ Tasdiqlash",
+        "card_title": "👨‍👩‍👧‍👦 <b>Oilaviy to‘lov</b>",
+        "card_child": "{mark} <b>{name}</b> — {group}",
+        "card_owed": "      💳 Hozirgi qarz: <b>{amount}</b>",
+        "card_pays": "      ➡️ To‘lanadi: <b>{paid}</b> · qoladi: <b>{left}</b>",
+        "card_advance": "      ➕ Avansga: <b>{amount}</b>",
+        "card_hint": "Kimlar uchun to‘layotganingizni belgilang, so‘ng «✅ Tasdiqlash»ni bosing.",
+        "card_empty": "Kamida bitta farzandni belgilang.",
         "who": "📎 <b>Chek biriktirish</b>\n\nQaysi talaba uchun?",
         "who_group": "📚 Guruh: <b>{group}</b>\n\n🎓 Qaysi talaba uchun?",
         "picked": "🧾 Chek: <code>{name}</code> — <b>{group}</b>",
@@ -237,6 +251,17 @@ UI = {
         "btn_other": "🏫 Бошқа талаба учун",
         "btn_all": "👨‍👩‍👧‍👦 Барчаси учун ({n} киши)",
         "btn_all_groups": "📚 Барча гуруҳларим учун",
+        "btn_all_kids": "👨‍👩‍👧‍👦 Барча фарзандлар учун ({n} та)",
+        "btn_several": "☑️ Бир нечтасини танлаш",
+        "btn_family": "👨‍👩‍👧‍👦 Оила / Барча фарзандлар ({n} та)",
+        "btn_confirm": "✅ Тасдиқлаш",
+        "card_title": "👨‍👩‍👧‍👦 <b>Оилавий тўлов</b>",
+        "card_child": "{mark} <b>{name}</b> — {group}",
+        "card_owed": "      💳 Ҳозирги қарз: <b>{amount}</b>",
+        "card_pays": "      ➡️ Тўланади: <b>{paid}</b> · қолади: <b>{left}</b>",
+        "card_advance": "      ➕ Авансга: <b>{amount}</b>",
+        "card_hint": "Кимлар учун тўлаётганингизни белгиланг, сўнг «✅ Тасдиқлаш»ни босинг.",
+        "card_empty": "Камида битта фарзандни белгиланг.",
         "who": "📎 <b>Чек бириктириш</b>\n\nҚайси талаба учун?",
         "who_group": "📚 Гуруҳ: <b>{group}</b>\n\n🎓 Қайси талаба учун?",
         "picked": "🧾 Чек: <code>{name}</code> — <b>{group}</b>",
@@ -294,7 +319,9 @@ async def can_submit(user_id: int, student: dict[str, Any]) -> bool:
     own, relatives = await _linked_sids(user_id)
     if sid and (sid == own or sid in relatives):
         return True
-    return await _can_open_group(user_id, str(student.get("Guruh") or ""))
+    if await _can_open_group(user_id, str(student.get("Guruh") or "")):
+        return True
+    return sid in {str(s.get("Talaba_ID") or "").strip() for s in await _my_people(user_id)}
 
 
 async def _submit_scope(user_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -304,6 +331,24 @@ async def _submit_scope(user_id: int) -> tuple[list[dict[str, Any]], list[dict[s
     The open role does not matter: an Admin / Ustoz / Kuzatuvchi may also be a
     student or a parent, and a student may also pay for a relative.
     """
+    from app.handlers import payments as P
+    from app.sheets import get_sheets_manager
+
+    sheets = get_sheets_manager()
+    if await _sees_all_groups(user_id):
+        groups = await asyncio.to_thread(sheets.get_all_groups)
+    else:
+        _ok, groups = await P._get_authorized_groups(int(user_id))
+    people = await _my_people(user_id)
+    active = [s for s in people if R.is_payable(s)]
+    # Nobody active: staff simply pick from the groups; a former student may
+    # still pay (e.g. in advance before coming back).
+    return active or ([] if groups else people), groups
+
+
+async def _my_people(user_id: int) -> list[dict[str, Any]]:
+    """The account's own student(s) and relatives, plus the siblings of their
+    children even while only the parent's phone is written on them."""
     from app.handlers import payments as P
     from app.sheets import get_sheets_manager
 
@@ -319,15 +364,18 @@ async def _submit_scope(user_id: int) -> tuple[list[dict[str, Any]], list[dict[s
     for row in rows:
         linked.setdefault(str(row.get("Talaba_ID") or "").strip(), row)
     linked.pop("", None)
-    if await _sees_all_groups(user_id):
-        groups = await asyncio.to_thread(sheets.get_all_groups)
-    else:
-        _ok, groups = await P._get_authorized_groups(int(user_id))
-    people = list(linked.values())
-    active = [s for s in people if R.is_payable(s)]
-    # Nobody active: staff simply pick from the groups; a former student may
-    # still pay (e.g. in advance before coming back).
-    return active or ([] if groups else people), groups
+    db_user = await database.get_user(int(user_id)) or {}
+    parent_role = "parent" in {str(db_user.get("role") or ""), *(str(r) for r in db_user.get("roles") or [])}
+    links = await family_group.parent_links()
+    children_of_user = [
+        s for sid, s in linked.items()
+        if family_group.is_parent_of(user_id, s, links)
+        or (parent_role and sid == own_sid and not _is_self(s, user_id))
+    ]
+    for sibling in await family_group.family_of(children_of_user):
+        if not _is_self(sibling, user_id):
+            linked.setdefault(str(sibling.get("Talaba_ID") or "").strip(), sibling)
+    return list(linked.values())
 
 
 def entry_kb(students: list[dict[str, Any]], lang: str = "latn") -> Optional[InlineKeyboardMarkup]:
@@ -716,7 +764,8 @@ def _all_row(people: list[dict[str, Any]], user_id: int, lang: str) -> list[Inli
     names = {
         "" if _is_self(s, user_id) else str(s.get("F.I.O.") or s.get("Talaba_ID")).strip().lower() for s in people
     }
-    text = ui("btn_all", lang, n=len(names)) if len(names) > 1 else ui("btn_all_groups", lang)
+    key = "btn_all" if any(_is_self(s, user_id) for s in people) else "btn_all_kids"
+    text = ui(key, lang, n=len(names)) if len(names) > 1 else ui("btn_all_groups", lang)
     return [InlineKeyboardButton(text=text, callback_data="rcpt:fam:all")]
 
 
@@ -737,6 +786,11 @@ def _who_kb(
         rows.append([InlineKeyboardButton(text=label, callback_data=f"rcpt:fam:{sid}")])
     if len(people) > 1:
         rows.append(_all_row(people, user_id, lang))
+    if len(people) > 2:  # with two, one button per child and «all» say it all
+        rows.append([InlineKeyboardButton(
+            text=ui("btn_several", lang),
+            callback_data=f"rcpt:sel:v:me:{len(people)}:{(1 << len(people)) - 1:x}",
+        )])
     if groups:
         rows.append([InlineKeyboardButton(text=ui("btn_other", lang), callback_data="rcpt:other")])
     return InlineKeyboardMarkup(inline_keyboard=[*rows, *_cancel_kb(lang).inline_keyboard])
@@ -1044,6 +1098,13 @@ async def cb_receipt_student_picked(callback: CallbackQuery, state: FSMContext) 
     if not await can_submit(callback.from_user.id, student):
         await callback.answer(ui("denied", lang), show_alert=True)
         return
+    family = await _card_family(callback.from_user.id, sid)
+    if len(family) > 1:
+        await state.clear()
+        await callback.answer()
+        position = [str(s.get("Talaba_ID") or "").strip() for s in family].index(sid)
+        await _show_card(callback, lang, sid, family, 1 << position)
+        return
     name, group_name = await _begin_draft(state, student)
     await callback.answer()
     media = receipt_media(getattr(callback.message, "reply_to_message", None))
@@ -1063,6 +1124,158 @@ async def cb_receipt_student_picked(callback: CallbackQuery, state: FSMContext) 
     if detected is None:
         return
     await _forward_family(view, state, callback.from_user, lang, [student], media, detected)
+
+
+# ----------------------------------------------------------------------
+# 👨‍👩‍👧‍👦 Several children of one family on one receipt
+# ----------------------------------------------------------------------
+
+
+async def _card_family(user_id: int, anchor: str) -> list[dict[str, Any]]:
+    """Who can be ticked, ordered by ID: the sender's own people ("me"), or the
+    picked student with the siblings this sender may submit for."""
+    from app.sheets import get_sheets_manager
+
+    own, _groups = await _submit_scope(user_id)
+
+    def sid_of(student: dict[str, Any]) -> str:
+        return str(student.get("Talaba_ID") or "").strip()
+
+    if anchor == "me":
+        return sorted(own, key=sid_of)
+    student = await get_sheets_manager().a_get_student_by_id(anchor)
+    if not student or not await can_submit(user_id, student):
+        return []
+    mine = {sid_of(s) for s in own} | {anchor}
+    return [
+        s for s in await family_group.family_of([student])
+        if sid_of(s) in mine or await _can_open_group(user_id, str(s.get("Guruh") or ""))
+    ]
+
+
+async def _card_view(
+    family: list[dict[str, Any]], mask: int, anchor: str, lang: str, amount: Optional[int]
+) -> tuple[str, InlineKeyboardMarkup]:
+    """The preview: every child with group and debt, how the sum would be split,
+    one tick button each."""
+    entries = await R.student_entries(family)
+    chosen = [e for i, e in enumerate(entries) if mask >> i & 1]
+    plan = {c["student_id"]: c for c in R.allocate_children(chosen, amount)} if amount and chosen else {}
+    lines = [ui("card_title", lang)]
+    if amount:
+        lines.append(ui("sum_amount", lang, amount=money(amount, lang)))
+    rows = []
+
+    def data(act: str, new_mask: int) -> str:
+        return f"rcpt:sel:{act}:{anchor}:{len(family)}:{new_mask:x}"
+
+    for i, entry in enumerate(entries):
+        ticked = bool(mask >> i & 1)
+        mark = "✅" if ticked else "⬜"
+        lines += ["", ui(
+            "card_child", lang, mark=mark, name=html.escape(entry["student_name"]),
+            group=html.escape(entry["group_name"] or "—"),
+        ), ui("card_owed", lang, amount=money(sum(int(x["due"]) for x in entry["items"]), lang))]
+        child = plan.get(entry["student_id"])
+        if child:
+            lines.append(ui(
+                "card_pays", lang, paid=money(child["amount"] - child["surplus"], lang),
+                left=money(child["remaining_due"], lang),
+            ))
+            if child["surplus"] > 0:
+                lines.append(ui("card_advance", lang, amount=money(child["surplus"], lang)))
+        rows.append([InlineKeyboardButton(
+            text=f"{mark} {entry['student_name'][:30]} ({entry['group_name'][:20]})",
+            callback_data=data("v", mask ^ (1 << i)),
+        )])
+    lines += ["", ui("card_hint", lang)]
+    rows.append([InlineKeyboardButton(
+        text=ui("btn_family", lang, n=len(family)), callback_data=data("v", (1 << len(family)) - 1),
+    )])
+    rows.append([InlineKeyboardButton(text=ui("btn_confirm", lang), callback_data=data("go", mask))])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=[*rows, *_cancel_kb(lang).inline_keyboard])
+
+
+async def _show_card(
+    callback: CallbackQuery, lang: str, anchor: str, family: list[dict[str, Any]], mask: int
+) -> None:
+    """Draws the card on the picker (a reply to the file, when one was sent)."""
+    media = receipt_media(getattr(callback.message, "reply_to_message", None))
+    amount = None
+    if media is not None:
+        if media[3] not in _READ_CACHE:
+            await _edit_or_answer(callback.message, ui("reading", lang), None)
+        detected = await _accept_file(callback.message, callback.bot, callback.from_user, lang, media)
+        if detected is None:
+            return
+        # A repeat is said at once, before anybody is ticked.
+        twin = await R.find_duplicate([], detected, media[3])
+        if twin is not None:
+            await _edit_or_answer(callback.message, _duplicate_text(twin, lang), None)
+            return
+        amount = detected.get("detected_amount")
+    text, kb = await _card_view(family, mask, anchor, lang, amount)
+    await _edit_or_answer(callback.message, text, kb)
+
+
+@router.callback_query(F.data.startswith("rcpt:sel:"))
+async def cb_receipt_select(callback: CallbackQuery, state: FSMContext) -> None:
+    """Ticking children (v) and «✅ Tasdiqlash» (go): one receipt for all ticked."""
+    if not callback.from_user or not callback.message:
+        return
+    lang = await database.get_user_lang(callback.from_user.id)
+    try:
+        _rcpt, _sel, act, anchor, size, raw = (callback.data or "").split(":")
+        mask = int(raw, 16)
+        family = await _card_family(callback.from_user.id, anchor)
+    except ValueError:
+        family, size = [], "0"
+    if not family or len(family) != int(size):  # the family changed meanwhile
+        await callback.answer(ui("expired", lang), show_alert=True)
+        return
+    students = [s for i, s in enumerate(family) if mask >> i & 1]
+    if act != "go":
+        await callback.answer()
+        await _show_card(callback, lang, anchor, family, mask)
+        return
+    if not students:
+        await callback.answer(ui("card_empty", lang), show_alert=True)
+        return
+    await callback.answer()
+    media = receipt_media(getattr(callback.message, "reply_to_message", None))
+    if media is None:
+        await _drop_buttons(callback.message)
+        await _ask_file_for(callback.message, state, lang, students)
+        return
+    await _edit_or_answer(callback.message, ui("reading", lang), None)
+    detected = await _accept_file(callback.message, callback.bot, callback.from_user, lang, media)
+    if detected is None:
+        return
+    await _forward_family(callback.message, state, callback.from_user, lang, students, media, detected)
+
+
+@router.callback_query(F.data.startswith("rcpt:kin:"))
+async def cb_receipt_kin(callback: CallbackQuery) -> None:
+    """On the posted receipt: which siblings it pays. «✅ Tasdiqlash» stays the
+    card owner's button."""
+    if not callback.from_user or not callback.message:
+        return
+    from app.handlers import payments as P
+
+    if not (R.can_decide(callback.from_user.id) or await P._is_admin(callback.from_user.id)):
+        await callback.answer(R.tx("kin_denied"), show_alert=True)
+        return
+    parts = (callback.data or "").split(":", 3)
+    if len(parts) < 3 or not parts[2].isdigit():
+        await callback.answer()
+        return
+    res = await R.set_receipt_family(int(parts[2]), parts[3] if len(parts) > 3 else "")
+    if not res["ok"]:
+        await callback.answer(R.tx(res["reason"]), show_alert=True)
+        return
+    await callback.answer()
+    receipt = res["receipt"]
+    await R.refresh_review(callback.bot, receipt, R.family_kb(receipt, res["family"]), callback.message)
 
 
 # ----------------------------------------------------------------------

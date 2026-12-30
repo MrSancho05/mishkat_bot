@@ -51,6 +51,10 @@ TEXTS = {
         "closed": "✅ <b>To‘liq to‘langan</b>",
         "closed_amount": "💰 Yopilgan summa: <b>{amount}</b> (to‘lov sifatida hisoblanmaydi)",
         "undo_hint": "Bekor qilish: «{name} to‘lovini bekor qil».",
+        "linked_ask": "👨‍👩‍👧‍👦 Bu bitta oilaviy chek, shuning uchun quyidagilar ham birga bekor qilinadi:",
+        "linked_done": "👨‍👩‍👧‍👦 Shu chek bo‘yicha yana bekor qilindi:",
+        "linked_line": "• {name} — {period}: <b>{amount}</b>",
+        "linked_left": " · qolgan qarz: <b>{remaining}</b>",
         "gone": "⚠️ Bu to‘lov allaqachon bekor qilingan yoki o‘zgargan. Qaytadan so‘rang.",
         "changed": "⚠️ Qarz yoki to‘lov summasi o‘zgarib qoldi. Qaytadan so‘rang.",
         "no_permission": "⛔️ Ruxsat yo‘q.",
@@ -77,6 +81,10 @@ TEXTS = {
         "closed": "✅ <b>Тўлиқ тўланган</b>",
         "closed_amount": "💰 Ёпилган сумма: <b>{amount}</b> (тўлов сифатида ҳисобланмайди)",
         "undo_hint": "Бекор қилиш: «{name} тўловини бекор қил».",
+        "linked_ask": "👨‍👩‍👧‍👦 Бу битта оилавий чек, шунинг учун қуйидагилар ҳам бирга бекор қилинади:",
+        "linked_done": "👨‍👩‍👧‍👦 Шу чек бўйича яна бекор қилинди:",
+        "linked_line": "• {name} — {period}: <b>{amount}</b>",
+        "linked_left": " · қолган қарз: <b>{remaining}</b>",
         "gone": "⚠️ Бу тўлов аллақачон бекор қилинган ёки ўзгарган. Қайтадан сўранг.",
         "changed": "⚠️ Қарз ёки тўлов суммаси ўзгариб қолди. Қайтадан сўранг.",
         "no_permission": "⛔️ Рухсат йўқ.",
@@ -400,7 +408,59 @@ async def _give_back_month(sheets: Any, sid: str, month: Month, amount: int) -> 
     return True
 
 
+async def linked_payments(student_id: str, payment: Payment) -> list[tuple[str, str, Payment]]:
+    """(student ID, name, portion) of the OTHER students paid by the same receipt
+    that can still be cancelled: a family receipt is cancelled as a whole."""
+    from app.services import payment_receipts
+
+    if not payment.receipt_id:
+        return []
+    receipt = await database.get_payment_receipt(payment.receipt_id)
+    if not receipt:
+        return []
+    found = []
+    for child in payment_receipts.receipt_children(receipt):
+        other = str(child.get("student_id") or "").strip()
+        if other == str(student_id).strip() or child.get("reverted"):
+            continue
+        account = await load_account(other)
+        found += [
+            (other, account.name, part)
+            for part in await active_payments(other, account) if part.receipt_id == payment.receipt_id
+        ]
+    return found
+
+
 async def revert_payment(
+    bot: Any,
+    actor_id: int,
+    actor_name: str,
+    student_id: str,
+    key: str,
+    expected_amount: Optional[int] = None,
+) -> dict[str, Any]:
+    """Cancels one payment; a receipt of several children is cancelled for all of
+    them ("linked" in the result). ``expected_amount`` is the picked student's."""
+    sid = str(student_id or "").strip()
+    payment = next((p for p in await active_payments(sid) if p.key == key), None)
+    linked = await linked_payments(sid, payment) if payment else []
+    for _other, _name, part in linked:
+        if not await _may_touch(actor_id, part):
+            return {"ok": False, "reason": "no_permission"}
+    result = await _revert_one(bot, actor_id, actor_name, sid, key, expected_amount)
+    if not linked or not result.get("ok"):
+        return result
+    others = [
+        await _revert_one(bot, actor_id, actor_name, other, part.key) for other, _name, part in linked
+    ]
+    result["linked"] = [o for o in others if o.get("period")]
+    result["advance_missing"] += sum(int(o.get("advance_missing") or 0) for o in others)
+    if not all(o.get("ok") for o in others):
+        result.update(ok=False, reason="failed")
+    return result
+
+
+async def _revert_one(
     bot: Any,
     actor_id: int,
     actor_name: str,
@@ -670,7 +730,21 @@ async def close_debt(
 # ----------------------------------------------------------------------
 
 
-def confirm_text(name: str, payment: Payment, lang: str) -> str:
+def linked_lines(linked: list[tuple[str, dict[str, str], int]], lang: str) -> list[str]:
+    """(name, period by script, amount) of the other children on the same receipt."""
+    lang = "cyrl" if lang == "cyrl" else "latn"
+    if not linked:
+        return []
+    return [tx("linked_ask", lang), *(
+        tx("linked_line", lang, name=html.escape(name), period=html.escape(str(period.get(lang) or "—")),
+           amount=money(amount, lang))
+        for name, period, amount in linked
+    )]
+
+
+def confirm_text(
+    name: str, payment: Payment, lang: str, linked: Optional[list[tuple[str, str, Payment]]] = None
+) -> str:
     lines = [
         tx("line_period", lang, period=html.escape(payment.period(lang))),
         tx("line_amount", lang, amount=money(payment.amount, lang)),
@@ -678,6 +752,9 @@ def confirm_text(name: str, payment: Payment, lang: str) -> str:
     ]
     if payment.waive:
         lines.append(tx("line_waive", lang))
+    lines += linked_lines(
+        [(other, {key: part.period(key) for key in LANGS}, part.amount) for _sid, other, part in linked or []], lang
+    )
     return tx("ask", lang, name=html.escape(name), lines="\n".join(lines))
 
 
@@ -692,6 +769,14 @@ def revert_text(result: dict[str, Any], lang: str) -> str:
         tx("line_amount", lang, amount=money(result["amount"], lang)),
         tx("remaining", lang, amount=money(result["remaining"], lang)),
     ]
+    if result.get("linked"):
+        lines.append(tx("linked_done", lang))
+        lines += [
+            tx("linked_line", lang, name=html.escape(o["name"]), period=html.escape(o["period"][lang]),
+               amount=money(o["amount"], lang))
+            + tx("linked_left", lang, remaining=money(o["remaining"], lang))
+            for o in result["linked"]
+        ]
     if result.get("advance_missing"):
         lines.append(tx("advance_missing", lang, amount=money(result["advance_missing"], lang)))
     if not result.get("ok"):

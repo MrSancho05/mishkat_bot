@@ -69,8 +69,8 @@ def test_one_month_for_everybody_closes_the_oldest_month_of_each(fam):  # noqa: 
     confirm(bot)
     assert sheets.paid == [(f"FM-{i}", OCT["cycle_title"]) for i in (1, 2, 3)]
     notice = sender_notice(bot)
-    assert "Yopildi" in notice and notice.count("OKTABR 2026") == 3
-    assert "Qolgan qarz: <b>1,500,000" in notice and "NOYABR 2026" in notice
+    assert "Yopildi" in notice and notice.count("Oktabr 2026") == 3
+    assert "Qolgan qarz: <b>1,500,000" in notice and "Noyabr 2026" in notice and "Sikl" not in notice
 
 
 def test_extra_money_goes_on_to_the_next_oldest_months(fam):  # noqa: F811
