@@ -686,8 +686,9 @@ def _fetch_full_cycle_history_sync(
             title = c["cycle_title"]
             if title not in seen_titles:
                 seen_titles.add(title)
-                enriched = _enrich_cycle_with_weekdays(c, yr)
-                enriched["cycle_year"] = yr
+                cycle_year = int(c.get("cycle_year") or yr)
+                enriched = _enrich_cycle_with_weekdays(c, cycle_year)
+                enriched["cycle_year"] = cycle_year
                 cycles.append(enriched)
 
     # Prorated ("🆕 Bugundan qo‘shildi") cycles of this student in this group.

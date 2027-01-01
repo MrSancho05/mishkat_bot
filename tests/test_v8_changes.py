@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from app.config import TZ
-from tests.conftest import FakeSS, FakeWS, make_manager
+from tests.conftest import FakeSS, FakeWS, cycle_rows, make_manager
 
 
 def run(coro):
@@ -313,13 +313,18 @@ def _year_manager(kids_group, tabs):
 
 
 def test_year_rollover_needed_detection(kids_group):
-    old = FakeWS("Кидс 2_2026", [["x"]])
+    block = cycle_rows("DEKABR 2026 (Sikl #1)", ["02.12", "05.12"], [("S1", "Ali", ["✅", "✅"])])
+    old = FakeWS("Кидс 2_2026", block)
     old.id = 21
     sm = _year_manager(kids_group, [old])
     assert sm.year_rollover_needed(2027) is True  # old tab visible, no 2027 tab
     old.isSheetHidden = True
     assert sm.year_rollover_needed(2027) is True  # still no 2027 tab
-    new = FakeWS("Кидс 2_2027", [["x"]])
+    raw = FakeWS("Кидс 2_2027", [["🔄 2026 → 2027 o'tkazma"]])
+    raw.id = 22
+    sm._fake_ss.sheets[raw.title] = raw
+    assert sm.year_rollover_needed(2027) is True  # raw 2027 tab -> repair
+    new = FakeWS("Кидс 2_2027", block)
     new.id = 22
     sm._fake_ss.sheets[new.title] = new
     assert sm.year_rollover_needed(2027) is False

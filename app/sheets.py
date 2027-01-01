@@ -15,6 +15,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 import app.config as _app_config
+from app.services.cycle_title import parse_cycle_title
 from app.db_conn import connect_sync
 from app.sheet_mirror import MirrorSpreadsheet, MirrorStore
 from app.services.sheet_sync import SheetSync
@@ -996,6 +997,32 @@ def match_group_sheet_title_loose(title: str, group_name: str) -> Optional[int]:
     ):
         return int(m.group(2))
     return None
+
+
+def tab_year_of(title: str) -> Optional[int]:
+    """2027 for '{Group}_2027', None for a tab without a year."""
+    match = _TAB_YEAR_RE.match(str(title or "").strip())
+    return int(match.group(2)) if match else None
+
+
+def cycle_start_year(cycle: dict[str, Any], tab_year: int) -> int:
+    """
+    Year of the cycle's first lesson column. Normally the tab's year; a block
+    carried over by the year rollover ('DEKABR 2026 (Sikl #2)' inside
+    '{Group}_2027') keeps the year written on its banner.
+    """
+    parsed = parse_cycle_title(str(cycle.get("title") or ""))
+    if not parsed or parsed[0] != tab_year - 1:
+        return tab_year
+    year, month, _num = parsed
+    columns = cycle.get("date_columns") or []
+    match = re.match(r"^\d{1,2}\.(\d{1,2})", str(columns[0].get("date_str", "")) if columns else "")
+    first_month = int(match.group(1)) if match else month
+    if month >= 11 and first_month <= 2:
+        year += 1
+    elif month <= 2 and first_month >= 11:
+        year -= 1
+    return year
 
 
 def _col_letter(col_idx_0: int) -> str:
@@ -5041,30 +5068,13 @@ class SheetsManager:
 
     def year_rollover_needed(self, year: Optional[int] = None) -> bool:
         """
-        Cheap startup check (one tab-list read): True when the Jan 1 rollover
-        into `year` did not (fully) happen — a '*_{year-1}' tab is still
-        visible, or a group that had a '{Group}_{year-1}' tab has no
-        '{Group}_{year}' tab yet.
+        Cheap startup check: True when a '{Group}_{year}' tab is missing or
+        broken, or last year's tabs are still visible.
         """
-        target_year = int(year or now_tashkent().year)
-        old_year = target_year - 1
+        from app.services import year_rollover
+
         with self._lock:
-            ss = self._get_spreadsheet()
-            tabs = list(self._execute_with_retry(ss.worksheets))
-            old_suffix = f"_{old_year}"
-            if any(
-                w.title.endswith(old_suffix) and not getattr(w, "isSheetHidden", False)
-                for w in tabs
-            ):
-                return True
-            for grp in self.get_all_groups():
-                name = str(grp.get("Guruh_Nomi") or "").strip()
-                if not name or name.casefold() == RESERVE_GROUP_NAME.casefold():
-                    continue
-                years = {match_group_sheet_title_loose(w.title, name) for w in tabs}
-                if old_year in years and target_year not in years:
-                    return True
-            return False
+            return year_rollover.needed(self, int(year or now_tashkent().year))
 
     def _clone_annual_tab(self, ss: Any, source_ws: Any, new_title: str) -> bool:
         """
@@ -5129,184 +5139,13 @@ class SheetsManager:
         self, new_year: Optional[int] = None, hide_previous: bool = True
     ) -> dict[str, Any]:
         """
-        Idempotent year-end rollover.
-
-        1. For every active (non-reserve) group creates '{Group}_{new_year}' and
-           writes a carry-forward block: schedule + every active student with
-           their open balance (Qarzdor_Oylar). The block title never matches
-           CYCLE_TITLE_RE, so cycle parsers ignore it; the next cycle is simply
-           appended below it by create_cycle_table.
-        2. Every other '*_{old_year}' (annual) tab gets a '*_{new_year}'
-           counterpart with the same header row.
-        3. All '*_{old_year}' tabs are hidden (updateSheetProperties hidden=True).
-           Hidden tabs stay fully readable/writable through the API, so a cycle
-           that started in December keeps working until it ends.
-
-        Running it twice is safe: existing tabs / blocks are detected and kept.
+        Idempotent year-end rollover and repair of broken new-year tabs; see
+        app.services.year_rollover. Running it twice is safe.
         """
-        target_year = int(new_year or now_tashkent().year)
-        old_year = target_year - 1
-        result: dict[str, Any] = {
-            "old_year": old_year,
-            "new_year": target_year,
-            "created": [],
-            "existing": [],
-            "annual_created": [],
-            "hidden": [],
-            "students": 0,
-            "errors": [],
-        }
+        from app.services import year_rollover
+
         with self._lock:
-            ss = self._get_spreadsheet()
-            groups = [
-                g
-                for g in self.get_all_groups()
-                if str(g.get("Guruh_Nomi") or "").strip()
-                and str(g.get("Guruh_Nomi")).strip().casefold()
-                != RESERVE_GROUP_NAME.casefold()
-                and not re.match(
-                    r"^Zaxira\b", str(g.get("Guruh_Nomi")).strip(), re.IGNORECASE
-                )
-            ]
-            group_tab_titles: set[str] = set()
-
-            for grp in groups:
-                name = str(grp["Guruh_Nomi"]).strip()
-                try:
-                    try:
-                        existing_ws = self._open_group_year_ws(ss, name, target_year)
-                    except gspread.WorksheetNotFound:
-                        existing_ws = None
-                    ws = self.get_or_create_group_year_sheet(name, target_year)
-                    group_tab_titles.add(ws.title)
-                    result["existing" if existing_ws is not None else "created"].append(
-                        ws.title
-                    )
-                    students = self.get_all_students(group_name=name, active_only=True)
-                    result["students"] += self._write_rollover_block(
-                        ws, grp, students, old_year, target_year
-                    )
-                except Exception as exc:
-                    _sheets_logger.exception("Year rollover failed for %s", name)
-                    result["errors"].append(f"{name}: {exc}")
-
-            # Annual (non-group) tabs: '*_{old_year}' -> '*_{new_year}'.
-            all_tabs = list(self._execute_with_retry(ss.worksheets))
-            existing_titles = {w.title for w in all_tabs}
-            group_names = [str(g["Guruh_Nomi"]).strip() for g in groups]
-            old_suffix = f"_{old_year}"
-            old_tabs = [w for w in all_tabs if w.title.endswith(old_suffix)]
-            for ws in old_tabs:
-                is_group_tab = any(
-                    match_group_sheet_title_loose(ws.title, gname) == old_year
-                    for gname in group_names
-                )
-                if is_group_tab:
-                    continue
-                new_title = ws.title[: -len(old_suffix)] + f"_{target_year}"
-                if new_title in existing_titles:
-                    continue
-                try:
-                    if not self._clone_annual_tab(ss, ws, new_title):
-                        header_row = self._execute_with_retry(ws.row_values, 1)
-                        self._get_or_create_worksheet(
-                            new_title,
-                            headers=[str(h) for h in header_row] or None,
-                            rows=int(getattr(ws, "row_count", 200) or 200),
-                            cols=max(int(getattr(ws, "col_count", 26) or 26), 1),
-                        )
-                    self._created_titles.discard(new_title)
-                    existing_titles.add(new_title)
-                    result["annual_created"].append(new_title)
-                except Exception as exc:
-                    _sheets_logger.exception("Annual tab rollover failed for %s", ws.title)
-                    result["errors"].append(f"{ws.title}: {exc}")
-
-            if hide_previous:
-                hide_requests = []
-                for ws in old_tabs:
-                    if getattr(ws, "isSheetHidden", False):
-                        continue
-                    hide_requests.append(
-                        {
-                            "updateSheetProperties": {
-                                "properties": {"sheetId": ws.id, "hidden": True},
-                                "fields": "hidden",
-                            }
-                        }
-                    )
-                    result["hidden"].append(ws.title)
-                if hide_requests:
-                    try:
-                        self._execute_with_retry(
-                            ss.batch_update, {"requests": hide_requests}
-                        )
-                    except Exception as exc:
-                        _sheets_logger.exception("Hiding %s tabs failed", old_year)
-                        result["errors"].append(f"hide {old_year}: {exc}")
-                        result["hidden"] = []
-
-            self._tab_list_cache = None
-            invalidate = getattr(self, "invalidate_all_caches", None)
-            if callable(invalidate):
-                try:
-                    invalidate()
-                except Exception:
-                    _sheets_logger.exception("Cache invalidation after rollover failed")
-        _sheets_logger.info(
-            "[ROLLOVER] %s -> %s: created=%d existing=%d annual=%d hidden=%d errors=%d",
-            old_year,
-            target_year,
-            len(result["created"]),
-            len(result["existing"]),
-            len(result["annual_created"]),
-            len(result["hidden"]),
-            len(result["errors"]),
-        )
-        return result
-
-    def _write_rollover_block(
-        self,
-        ws: gspread.Worksheet,
-        group: dict[str, Any],
-        students: list[dict[str, Any]],
-        old_year: int,
-        new_year: int,
-    ) -> int:
-        """Writes the carry-forward block once; returns the number of students."""
-        block_title = f"🔁 {old_year} → {new_year} o'tkazma"
-        all_values = self._execute_with_retry(ws.get_all_values)
-        for row in all_values:
-            if row and str(row[0]).strip() == block_title:
-                return 0
-        name = str(group.get("Guruh_Nomi") or "").strip()
-        old_tab = make_safe_sheet_title(name, str(old_year))
-        rows: list[list[str]] = [
-            [block_title, "", "", ""],
-            ["Dars_Kunlari", str(group.get("Dars_Kunlari") or ""), "Dars_Vaqti",
-             str(group.get("Dars_Vaqti") or "")],
-            ["Oylik_Dars_Soni", str(group.get("Oylik_Dars_Soni") or ""),
-             "Kunlik_Dars_Soni", str(group.get("Kunlik_Dars_Soni") or "1")],
-            ["Ustoz_ID", str(group.get("Ustoz_ID") or ""), "Oldingi_jadval", old_tab],
-            ["Talaba_ID", "F.I.O.", "Holat", "Qarzdor_Oylar"],
-        ]
-        for stu in students:
-            rows.append(
-                [
-                    str(stu.get("Talaba_ID") or ""),
-                    str(stu.get("F.I.O.") or ""),
-                    str(stu.get("Status") or "Faol"),
-                    str(stu.get("Qarzdor_Oylar") or "0") or "0",
-                ]
-            )
-        has_content = any(any(str(c).strip() for c in r) for r in all_values)
-        start_row = len(all_values) + 2 if has_content else 1
-        self._execute_with_retry(
-            ws.batch_update,
-            [{"range": f"A{start_row}:D{start_row + len(rows) - 1}", "values": rows}],
-            value_input_option="RAW",
-        )
-        return len(students)
+            return year_rollover.run(self, int(new_year or now_tashkent().year), hide_previous)
 
     # ------------------------------------------------------------------
     # Annual group archive (HTML report of {Group}_{year-1})
@@ -5355,7 +5194,7 @@ class SheetsManager:
                 ws = self._open_group_year_ws(ss, group_name, year)
             except gspread.WorksheetNotFound:
                 return None
-            cycles_raw = self.parse_cycles_from_sheet(ws)
+            cycles_raw = self.parse_cycle_blocks(ws)
 
             group = self.get_group(group_name) or {}
             teacher_name = "—"
@@ -5479,7 +5318,47 @@ class SheetsManager:
             )
 
     def parse_cycles_from_sheet(self, ws: gspread.Worksheet) -> list[dict[str, Any]]:
-        """Parsed once per version of the tab; callers get their own copy."""
+        """
+        The cycles of a tab that still count. A block the year rollover carried
+        into '{Group}_{Y+1}' is left out of '{Group}_{Y}', so one month is never
+        read (or billed) twice.
+        """
+        return self._without_carried_over(ws, self.parse_cycle_blocks(ws))
+
+    def _without_carried_over(
+        self, ws: gspread.Worksheet, cycles: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        match = _TAB_YEAR_RE.match(str(ws.title).strip())
+        if not cycles or not match or int(match.group(2)) >= now_tashkent().year:
+            return cycles
+        year = int(match.group(2))
+        try:
+            newer_ws = self._execute_with_retry(
+                self._get_spreadsheet().worksheet, f"{match.group(1)}_{year + 1}"
+            )
+        except gspread.WorksheetNotFound:
+            return cycles
+        newer = self.parse_cycle_blocks(newer_ws)
+
+        def _carried(index: int, cycle: dict[str, Any]) -> bool:
+            labels = [dc["label"] for dc in cycle["date_columns"]]
+            for other in newer:
+                if other["cycle_number"] != cycle["cycle_number"]:
+                    continue
+                if other["title"] == cycle["title"]:
+                    return True
+                if [dc["label"] for dc in other["date_columns"]] == labels:
+                    return True
+                title = parse_cycle_title(other["title"])
+                if index == len(cycles) - 1 and title and title[0] <= year:
+                    return True
+            return False
+
+        return [c for i, c in enumerate(cycles) if not _carried(i, c)]
+
+    def parse_cycle_blocks(self, ws: gspread.Worksheet) -> list[dict[str, Any]]:
+        """Every block written on the tab. Parsed once per version of the tab;
+        callers get their own copy."""
         version = getattr(ws, "version", None)
         if version is None:
             return self._parse_cycles(ws)
@@ -5700,7 +5579,7 @@ class SheetsManager:
 
             results: list[dict[str, Any]] = []
             prev_date: Optional[date] = None
-            running_year = sheet_year
+            running_year = cycle_start_year(active_cycle, sheet_year)
             provisional = provisional_enrollment_marks(group_name)
 
             for dc in active_cycle["date_columns"]:
@@ -5799,7 +5678,7 @@ class SheetsManager:
 
             dates: list[dict[str, Any]] = []
             prev_date: Optional[date] = None
-            running_year = sheet_year
+            running_year = cycle_start_year(active_cycle, sheet_year)
             for dc in active_cycle["date_columns"]:
                 try:
                     parts = dc["date_str"].split(".")
@@ -5939,7 +5818,7 @@ class SheetsManager:
             provisional = provisional_enrollment_marks(group_name)
 
             prev_date: Optional[date] = None
-            running_year = sheet_year
+            running_year = cycle_start_year(active_cycle, sheet_year)
 
             for dc in active_cycle["date_columns"]:
                 col_idx = dc["col_idx"]
@@ -6256,7 +6135,7 @@ class SheetsManager:
                     parsed = self.parse_cycles_from_sheet(ws)
                     if parsed and parsed[-1]["date_columns"]:
                         prev_date: Optional[date] = None
-                        running_year = y
+                        running_year = cycle_start_year(parsed[-1], y)
                         for dc in parsed[-1]["date_columns"]:
                             try:
                                 d_val, m_val = map(int, dc["date_str"].split("."))
@@ -6362,7 +6241,8 @@ class SheetsManager:
                         "upcoming": slot_headers(slots, daily), "completed": 0}
             preserved_cols = active_cycle["date_columns"][:completed]
             preserved, upcoming_slots = plan_remaining_cycle_slots(
-                preserved_cols, lesson_days, count, daily, anchor_date, sheet_year
+                preserved_cols, lesson_days, count, daily, anchor_date,
+                cycle_start_year(active_cycle, sheet_year),
             )
             return {"rebuild": True, "current": current, "preserved": preserved,
                     "upcoming": slot_headers(upcoming_slots, daily),
@@ -6469,6 +6349,7 @@ class SheetsManager:
                 sheet_year = int(target_ws.title.rsplit("_", 1)[-1])
             except ValueError:
                 sheet_year = now_year
+            sheet_year = cycle_start_year(active_cycle, sheet_year)
 
             completed_lessons = int(group.get("Otilgan_Dars_Hisoblagich") or 0)
 
@@ -6900,11 +6781,11 @@ class SheetsManager:
         short_str = normalized
         now_year = now_tashkent().year
         if year:
-            candidate_years = [year]
+            candidate_years = [year + 1, year]
         elif full_date is not None:
-            candidate_years = [full_date.year, full_date.year - 1]
+            candidate_years = [full_date.year + 1, full_date.year, full_date.year - 1]
         else:
-            candidate_years = [now_year, now_year - 1]
+            candidate_years = [now_year + 1, now_year, now_year - 1]
         ss = self._get_spreadsheet()
 
         for y in candidate_years:
@@ -6936,7 +6817,9 @@ class SheetsManager:
         self, group_name: str, target_date: date, year: Optional[int] = None
     ) -> tuple[gspread.Worksheet, dict[str, Any]]:
         target_str = target_date.strftime("%d.%m")
-        candidate_years = [year] if year else [target_date.year, target_date.year - 1]
+        candidate_years = (
+            [year + 1, year] if year else [target_date.year + 1, target_date.year, target_date.year - 1]
+        )
         ss = self._get_spreadsheet()
 
         for y in candidate_years:
@@ -6949,6 +6832,10 @@ class SheetsManager:
                 if any(dc["date_str"] == target_str for dc in cycle["date_columns"]):
                     return ws, cycle
 
+        if not year:
+            located = self._locate_active_cycle_with_dates(group_name)
+            if located:
+                return located[0], located[1]
         ws = self.get_or_create_group_year_sheet(group_name, target_date.year)
         cycles = self.parse_cycles_from_sheet(ws)
         if not cycles:
@@ -7028,7 +6915,7 @@ class SheetsManager:
             )
             prev_date: Optional[date] = None
             prev_session = 1
-            running_year = sheet_year
+            running_year = cycle_start_year(cycle, sheet_year)
             for dc in cycle["date_columns"]:
                 try:
                     d_val, m_val = map(int, dc["date_str"].split(".")[:2])
@@ -7396,7 +7283,7 @@ class SheetsManager:
     ) -> list[tuple[dict[str, Any], date]]:
         """[(date_column, full date)] of a cycle; Dec -> Jan rolls the year."""
         dated: list[tuple[dict[str, Any], date]] = []
-        running_year = sheet_year
+        running_year = cycle_start_year(cycle, sheet_year)
         prev_date: Optional[date] = None
         for dc in cycle["date_columns"]:
             try:
@@ -7605,6 +7492,7 @@ class SheetsManager:
                     sheet_year = int(ws.title.rsplit("_", 1)[-1])
                 except ValueError:
                     sheet_year = lesson_dates[0].year
+                sheet_year = cycle_start_year(cycle, sheet_year)
                 if lesson_dates[0].year != sheet_year:
                     return {
                         "ok": False,
@@ -8428,6 +8316,8 @@ class SheetsManager:
         )
 
         group_sheets = self._find_group_cycle_worksheets(group_name, year=year)
+        if year is not None:
+            group_sheets = group_sheets + self._find_group_cycle_worksheets(group_name, year=year + 1)
         if not group_sheets:
             return None
 
@@ -8733,6 +8623,7 @@ class SheetsManager:
                 dates_only = [dc["date_str"] for dc in cycle["date_columns"]]
                 history.append(
                     {
+                        "cycle_year": cycle_start_year(cycle, tab_year_of(ws.title) or target_year),
                         "cycle_title": cycle["title"],
                         "cycle_number": cycle["cycle_number"],
                         "start_date": dates_only[0] if dates_only else "",

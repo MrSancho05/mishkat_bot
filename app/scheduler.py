@@ -79,6 +79,7 @@ from app.locales import (
 )
 from app.sheets import (
     SheetsManager,
+    cycle_start_year,
     get_next_lesson_date_after,
     get_sheets_manager,
     parse_weekdays,
@@ -513,7 +514,7 @@ def _extract_latest_cycle_completion_data(
 ) -> tuple[Optional[str], date, list[str]]:
     with sheets._lock:
         ss = sheets._get_spreadsheet()
-        for year_candidate in (reference_date.year, reference_date.year - 1):
+        for year_candidate in (reference_date.year + 1, reference_date.year, reference_date.year - 1):
             try:
                 ws = sheets._open_group_year_ws(ss, group_name, year_candidate)
             except Exception:
@@ -525,7 +526,7 @@ def _extract_latest_cycle_completion_data(
             cycle_title = cycle["title"].strip()
 
             prev_d: Optional[date] = None
-            running_year = year_candidate
+            running_year = cycle_start_year(cycle, year_candidate)
             for dc in cycle["date_columns"]:
                 try:
                     d_val, m_val = map(int, dc["date_str"].split("."))
@@ -2940,15 +2941,32 @@ async def _all_admin_chat_ids() -> list[int]:
 
 def format_rollover_report(result: dict[str, Any]) -> str:
     """Admin-facing summary of SheetsManager.rollover_year()."""
+
+    def _names(key: str) -> str:
+        names = [str(n) for n in (result.get(key) or [])]
+        more = f" va yana {len(names) - 30} ta" if len(names) > 30 else ""
+        return html.escape(", ".join(names[:30])) + more
+
     lines = [
         f"🔁 <b>Yil almashuvi: {result.get('old_year')} → {result.get('new_year')}</b>",
         "",
         f"📚 Yangi guruh jadvallari: <b>{len(result.get('created') or [])}</b>",
-        f"♻️ Oldin yaratilgan: <b>{len(result.get('existing') or [])}</b>",
+        f"🛠 Tuzatilgan jadvallar: <b>{len(result.get('fixed') or [])}</b>",
+        f"✅ Oldin tayyor: <b>{len(result.get('existing') or [])}</b>",
+        f"⚠️ Xato bo‘lgan: <b>{len(result.get('failed') or [])}</b>",
         f"🗂 Yillik jadvallar: <b>{len(result.get('annual_created') or [])}</b>",
-        f"👥 O‘tkazilgan faol talabalar: <b>{int(result.get('students') or 0)}</b>",
+        f"👥 O‘tkazilgan talabalar: <b>{int(result.get('students') or 0)}</b>",
         f"🙈 Yashirilgan {result.get('old_year')} jadvallari: <b>{len(result.get('hidden') or [])}</b>",
     ]
+    for key, label in (
+        ("created", "📚 Yangi"),
+        ("fixed", "🛠 Tuzatildi"),
+        ("skipped", "⏭ Oldingi dars jadvali yo‘q"),
+        ("waiting", "⏳ 1-yanvarda avtomatik ochiladi"),
+    ):
+        if result.get(key):
+            lines.append("")
+            lines.append(f"{label}: {_names(key)}")
     errors = result.get("errors") or []
     if errors:
         lines.append("")

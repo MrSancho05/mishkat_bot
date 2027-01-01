@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.conftest import FakeWS, cycle_rows, make_manager
+from tests.test_year_rollover_journal import env  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -504,76 +505,43 @@ def test_ai_function_declarations_are_cached():
 # ----------------------------------------------------------------------
 
 
-def _rollover_manager(kids_group):
-    group_tab = FakeWS(
-        "Кидс 2_2026",
-        cycle_rows("12.11 - 10.12 (Sikl #3)", ["12.11", "15.11"],
-                   [("S1", "Ali", ["✅", "❌"]), ("S2", "Vali", ["✅", "✅"])]),
-    )
-    group_tab.id = 11
-    kassa = FakeWS("Kassa_2026", [["Sana", "Talaba", "Summa"], ["01.12.2026", "Ali", "300000"]])
-    kassa.id = 12
-    base = FakeWS("Baza_Talabalar", [["Talaba_ID"]])
-    base.id = 13
-    sm = make_manager([group_tab, kassa, base], kids_group)
-    sm._created_titles = set()
-    sm._tab_list_cache = None
-    sm.archived = []
-    sm._schedule_annual_archive = lambda g, y: sm.archived.append((g, y))
-    reserve = {"Guruh_Nomi": "Zahira guruhi"}
-    sm.get_all_groups = lambda: [dict(kids_group, Ustoz_ID="T1", Kunlik_Dars_Soni="1"), reserve]
-    sm.get_all_students = lambda group_name=None, active_only=False: [
-        {"Talaba_ID": "S1", "F.I.O.": "Ali", "Status": "O'qiyapti", "Qarzdor_Oylar": "12.10 - 08.11 (Sikl #2)"},
-        {"Talaba_ID": "S2", "F.I.O.": "Vali", "Status": "O'qiyapti", "Qarzdor_Oylar": ""},
-    ]
-    return sm
+def _rollover_spreadsheet():
+    """A group whose month is over, plus a yearly non-group tab."""
+    from tests.test_year_rollover_journal import spreadsheet
+
+    g = spreadsheet()
+    g.tabs[900] = {"title": "Kassa_2026", "rows": [["Sana", "Talaba", "Summa"], ["01.12.2026", "Ali", "300000"]],
+                   "bg": {}, "hidden": False, "rc": 200, "cc": 26}
+    return g
 
 
-def test_year_rollover_creates_new_tabs_and_hides_old(kids_group):
-    sm = _rollover_manager(kids_group)
-    ss = sm._fake_ss
+def test_year_rollover_creates_new_tabs_and_hides_old(env):
+    from tests.test_year_rollover_journal import A, B, C, grid, tab
+
+    sm, _g = env(_rollover_spreadsheet())
     result = sm.rollover_year(2027)
 
     assert result["errors"] == []
-    assert result["created"] == ["Кидс 2_2027"]
-    assert "Zahira guruhi_2027" not in ss.sheets
-    new_ws = ss.sheets["Кидс 2_2027"]
-    values = new_ws.get_all_values()
-    assert values[0][0] == "🔁 2026 → 2027 o'tkazma"
-    flat = [c for r in values for c in r]
-    assert "Chor, Shan" in flat and "Chor 16:30, Shan 13:30" in flat  # schedule
-    assert ["S1", "Ali", "O'qiyapti", "12.10 - 08.11 (Sikl #2)"] in values  # open balance
-    assert ["S2", "Vali", "O'qiyapti", "0"] in values
-    assert "Кидс 2_2026" in flat  # where the running cycle lives
-    assert result["students"] == 2
-    # Carry-forward block is invisible to the cycle parser.
-    assert sm.parse_cycles_from_sheet(new_ws) == []
-    # Annual sheet counterpart with the same header row.
+    assert sorted(result["created"]) == sorted(f"{n}_2027" for n in (A, B, C))
+    titles = [w.title for w in sm._get_spreadsheet().worksheets()]
+    assert not any(t.startswith("Zahira") for t in titles)
+    # Yearly non-group tab: same header row, no data.
     assert result["annual_created"] == ["Kassa_2027"]
-    assert ss.sheets["Kassa_2027"].rows[0] == ["Sana", "Talaba", "Summa"]
-    # Every _2026 tab hidden via updateSheetProperties.
-    hide = [r["updateSheetProperties"] for r in ss.requests if "updateSheetProperties" in r]
-    assert {h["properties"]["sheetId"] for h in hide} == {11, 12}
-    assert all(h["properties"]["hidden"] is True and h["fields"] == "hidden" for h in hide)
-    assert ss.sheets["Кидс 2_2026"].isSheetHidden and ss.sheets["Kassa_2026"].isSheetHidden
-    assert not getattr(ss.sheets["Кидс 2_2027"], "isSheetHidden", False)
-    # Old data is untouched and still readable (hidden != deleted).
-    assert sm.parse_cycles_from_sheet(ss.sheets["Кидс 2_2026"])[0]["cycle_number"] == 3
-    assert sm.archived == [("Кидс 2", 2027)]
+    assert grid(sm, "Kassa_2027") == [["Sana", "Talaba", "Summa"]]
+    assert all(tab(sm, f"{n}_2026").isSheetHidden for n in (A, B, C))
+    assert tab(sm, "Kassa_2026").isSheetHidden and not tab(sm, "Kassa_2027").isSheetHidden
 
 
-def test_year_rollover_is_idempotent(kids_group):
-    sm = _rollover_manager(kids_group)
-    ss = sm._fake_ss
+def test_year_rollover_is_idempotent(env):
+    from tests.test_year_rollover_journal import grid
+
+    sm, _g = env(_rollover_spreadsheet())
     sm.rollover_year(2027)
-    rows_before = [list(r) for r in ss.sheets["Кидс 2_2027"].rows]
-    n_requests = len(ss.requests)
+    rows = {w.title: grid(sm, w.title) for w in sm._get_spreadsheet().worksheets()}
     again = sm.rollover_year(2027)
-    assert again["created"] == [] and again["existing"] == ["Кидс 2_2027"]
-    assert again["annual_created"] == [] and again["hidden"] == []
+    assert again["created"] == again["fixed"] == again["annual_created"] == again["hidden"] == []
     assert again["students"] == 0
-    assert ss.sheets["Кидс 2_2027"].rows == rows_before
-    assert len(ss.requests) == n_requests
+    assert {w.title: grid(sm, w.title) for w in sm._get_spreadsheet().worksheets()} == rows
 
 
 def test_year_rollover_job_scheduled_jan_1_0005_tashkent():

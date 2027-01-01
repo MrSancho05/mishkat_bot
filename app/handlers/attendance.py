@@ -77,6 +77,7 @@ from app.locales import (
 from app.sheets import (
     LessonDateNotFound,
     SheetsManager,
+    cycle_start_year,
     get_group_daily_lessons,
     get_next_lesson_date_after,
     get_sheets_manager,
@@ -585,7 +586,7 @@ def _get_existing_attendance_for_date_sync(
     with sheets._lock:
         ss = sheets._get_spreadsheet()
         date_str = lesson_date.strftime("%d.%m")
-        for year_candidate in (lesson_date.year, lesson_date.year - 1):
+        for year_candidate in (lesson_date.year + 1, lesson_date.year, lesson_date.year - 1):
             try:
                 ws = sheets._open_group_year_ws(ss, group_name, year_candidate)
             except Exception:
@@ -622,7 +623,7 @@ def _extract_last_cycle_date_and_unpaid(
     """(last lesson date, unpaid active student ids, first lesson date or None)."""
     with sheets._lock:
         ss = sheets._get_spreadsheet()
-        for year_candidate in (reference_date.year, reference_date.year - 1):
+        for year_candidate in (reference_date.year + 1, reference_date.year, reference_date.year - 1):
             try:
                 ws = sheets._open_group_year_ws(ss, group_name, year_candidate)
             except Exception:
@@ -632,7 +633,7 @@ def _extract_last_cycle_date_and_unpaid(
                     continue
                 prev_d: Optional[date] = None
                 first_d: Optional[date] = None
-                running_year = year_candidate
+                running_year = cycle_start_year(cycle, year_candidate)
                 for dc in cycle["date_columns"]:
                     try:
                         d_val, m_val = map(int, dc["date_str"].split("."))
